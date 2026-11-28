@@ -2,6 +2,9 @@
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
 
+#include "../kernel/sync/mutex.h"
+#include "tests-common.h"
+
 /* Convenience shorthand for tests: creates a task without noreturn flag. */
 static struct result sched_create_impl(sched_callback_func_t callback,
                                        void *context,
@@ -720,3 +723,92 @@ static i32 test_sched_domain_budget(void)
     return ok ? 0 : 1;
 }
 DEFINE_SELFTEST(sched_domain_budget, test_sched_domain_budget);
+
+/* K2: a priority boost must move a READY task to its new run-queue list. All on
+ * one hart, a REALTIME director creates L (NORMAL), which takes M and then
+ * busy-waits, and H (HIGH), which busy-spins, so L sits READY in the NORMAL
+ * list behind H. The director then blocks on M, boosting L to REALTIME. L must
+ * run within a quantum of the boost; before the fix it stayed in the NORMAL
+ * list until H gave up the hart after 500 ms. The bitmap must also match the
+ * queues afterwards, which a stale bit for L's old level used to break.
+ */
+static struct pi_mutex k2_m;
+static volatile bool k2_l_locked, k2_go, k2_h_stop, k2_done, k2_setup_ok;
+static volatile u64 k2_boost_at, k2_l_resumed;
+
+static void k2_low(void *ctx __unused)
+{
+    pi_mutex_lock(&k2_m);
+    __atomic_store_n(&k2_l_locked, true, __ATOMIC_RELEASE);
+    /* Busy, not sleeping: preemption by H must leave L READY in a queue. */
+    while (!__atomic_load_n(&k2_go, __ATOMIC_ACQUIRE))
+        ;
+    __atomic_store_n(&k2_l_resumed, time_rdtime(), __ATOMIC_RELEASE);
+    pi_mutex_unlock(&k2_m);
+}
+
+static void k2_high(void *ctx __unused)
+{
+    u64 end = time_rdtime() + time_ms_to_ticks(500);
+    while (!__atomic_load_n(&k2_h_stop, __ATOMIC_ACQUIRE) &&
+           time_rdtime() < end)
+        ;
+}
+
+static void k2_director(void *ctx)
+{
+    i32 cpu = (i32) (uptr) ctx;
+    bool ok = !sched_create_impl(k2_low, NULL, SCHED_PRIO_NORMAL, cpu).is_error;
+    for (u32 i = 0; ok && i < 200 && !k2_l_locked; i++)
+        sleep_ms(time_ms_new(1)); /* L runs while this one sleeps */
+    ok = ok && k2_l_locked &&
+         !sched_create_impl(k2_high, NULL, SCHED_PRIO_HIGH, cpu).is_error;
+    sleep_ms(time_ms_new(3)); /* H preempts L, which goes READY */
+
+    __atomic_store_n(&k2_setup_ok, ok, __ATOMIC_RELEASE);
+    __atomic_store_n(&k2_boost_at, time_rdtime(), __ATOMIC_RELEASE);
+    __atomic_store_n(&k2_go, true, __ATOMIC_RELEASE);
+    if (ok) {
+        pi_mutex_lock(&k2_m); /* boosts L above H */
+        pi_mutex_unlock(&k2_m);
+    }
+    __atomic_store_n(&k2_h_stop, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&k2_done, true, __ATOMIC_RELEASE);
+}
+
+static i32 test_pi_boost_requeues_ready_owner(void)
+{
+    i32 cpu = nr_cpus_online > 1 ? 1 : 0;
+    pi_mutex_init(&k2_m);
+    k2_l_locked = k2_go = k2_h_stop = k2_done = k2_setup_ok = false;
+    k2_l_resumed = 0;
+
+    SELFTEST_ASSERT(!sched_create_impl(k2_director, (void *) (uptr) cpu,
+                                       SCHED_PRIO_REALTIME, cpu)
+                         .is_error,
+                    1);
+    SELFTEST_ASSERT(!selftest_poll_flag(&k2_done, 300, 10), 2);
+    SELFTEST_ASSERT(k2_l_locked, 3);
+    /* Without H, L resumes at once and the timing check proves nothing. */
+    SELFTEST_ASSERT(__atomic_load_n(&k2_setup_ok, __ATOMIC_ACQUIRE), 7);
+    u64 resumed = __atomic_load_n(&k2_l_resumed, __ATOMIC_ACQUIRE);
+    SELFTEST_ASSERT(resumed != 0, 4);
+
+    /* One 10 ms quantum, plus slack for QEMU timer jitter. */
+    u64 delay = resumed - __atomic_load_n(&k2_boost_at, __ATOMIC_ACQUIRE);
+    SELFTEST_ASSERT(delay < time_ms_to_ticks(25), 5);
+
+    u64 irq = intr_disable();
+    spin_lock(&pcpu_runq_lock[cpu]);
+    u32 expected = 0;
+    for (u32 p = 0; p < CONFIG_SCHED_NPRIO; p++)
+        if (!list_empty(&pcpu_runq[cpu][p]))
+            expected |= BIT(p);
+    bool consistent = pcpu_runq_bitmap[cpu] == expected;
+    spin_unlock(&pcpu_runq_lock[cpu]);
+    intr_restore(irq);
+    SELFTEST_ASSERT(consistent, 6);
+    return 0;
+}
+DEFINE_SELFTEST(pi_boost_requeues_ready_owner,
+                test_pi_boost_requeues_ready_owner);

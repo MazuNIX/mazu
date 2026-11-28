@@ -108,7 +108,7 @@ static void pi_clear_wait_dependency(struct sched_task *waiter)
 
 static void pi_recompute_prio_locked(struct sched_task *task)
 {
-    task->td_prio = pi_compute_prio_locked(task);
+    sched_set_effective_prio(task, pi_compute_prio_locked(task));
 }
 
 static void pi_recompute_prio(struct sched_task *task)
@@ -540,8 +540,8 @@ void pi_mutex_release_all(struct sched_task *task)
         /* Peek the next held mutex under td_pi_lock(task) so the head read does
          * not race with concurrent walks (e.g. cross-hart priority recompute)
          * that traverse the same list. The peek must be dropped before taking
-         * mtx->lock to preserve the documented lock order (mtx->lock at WAITQ;
-         * td_pi_lock is innermost).
+         * mtx->lock to preserve the documented lock order (mtx->lock at WAITQ,
+         * then td_pi_lock, then the run-queue locks).
          */
         u64 pf = task_pi_lock(task);
         if (list_empty(&task->pi_held_mutexes)) {

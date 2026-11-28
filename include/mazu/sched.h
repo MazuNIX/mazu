@@ -172,8 +172,16 @@ struct sched_task {
     u64 cpu_time_us;     /* accumulated CPU time in microseconds */
     u64 switch_in_ticks; /* rdtime value when this task was last switched in */
 
-    u8 td_prio;        /* current scheduling priority (may be boosted) */
-    u8 td_base_prio;   /* original priority (for inheritance reset) */
+    u8 td_prio;      /* current scheduling priority (may be boosted) */
+    u8 td_base_prio; /* original priority (for inheritance reset) */
+    /* Which priority run queue holds this task, written under that hart's
+     * pcpu_runq_lock: td_rq_slot is the hart's cpuid + 1, or 0 when the task is
+     * in none (so a zeroed task is correctly unqueued), and td_rq_prio is the
+     * list it sits in, which may lag td_prio. Dequeues use these, so a priority
+     * change can never leave a stale bitmap bit.
+     */
+    u32 td_rq_slot;
+    u8 td_rq_prio;
     u16 td_starvation; /* consecutive skips counter for anti-starvation */
 
     u16 td_quantum; /* timer ticks per time slice (0 only for per-hart idle) */
@@ -477,6 +485,12 @@ void sched_enter_secondary(void);
  * callbacks, and new task creation paths.
  */
 void sched_enqueue_ready(struct sched_task *task);
+
+/* Change a task's effective (possibly boosted) priority. A READY task moves to
+ * the matching run-queue list, and the hart running something lower is told to
+ * reschedule. Every td_prio write after creation goes through here.
+ */
+void sched_set_effective_prio(struct sched_task *task, u8 prio);
 
 /* Return the currently running task (wrapper around get_pcpu()->curthread). */
 struct sched_task *sched_current_task(void);

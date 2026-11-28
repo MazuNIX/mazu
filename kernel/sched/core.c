@@ -121,6 +121,55 @@ static u32 sched_select_cpu(struct sched_task *task)
     return get_cpuid();
 }
 
+/* Link task into hart cpu's priority run queue at its current td_prio and
+ * record where it went. Caller holds pcpu_runq_lock[cpu]. The slot is published
+ * before td_prio is read (seq_cst, mirrored in sched_set_effective_prio):
+ * either that function sees this task queued and moves it, or this read sees
+ * its new priority.
+ */
+static void sched_runq_insert_locked(struct sched_task *task, u32 cpu)
+{
+    __atomic_store_n(&task->td_rq_slot, cpu + 1, __ATOMIC_SEQ_CST);
+    u8 prio = __atomic_load_n(&task->td_prio, __ATOMIC_SEQ_CST);
+    task->td_rq_prio = prio;
+    list_add_tail(&pcpu_runq[cpu][prio], &task->sleep_list);
+    pcpu_runq_bitmap[cpu] |= BIT(prio);
+}
+
+/* Unlink task from the run queue it was inserted in. Caller holds
+ * pcpu_runq_lock[cpu].
+ */
+static void sched_runq_remove_locked(struct sched_task *task, u32 cpu)
+{
+    list_del_init(&task->sleep_list);
+    if (list_empty(&pcpu_runq[cpu][task->td_rq_prio]))
+        pcpu_runq_bitmap[cpu] &= ~BIT(task->td_rq_prio);
+    __atomic_store_n(&task->td_rq_slot, 0, __ATOMIC_RELAXED);
+}
+
+/* Tick restart: a second task became runnable at the priority of cur, which
+ * runs on hart cpu. If cur's quantum callout is NOT armed (NO_HZ), arm it now
+ * so preemption is re-enabled. Caller holds pcpu_runq_lock[cpu].
+ */
+static void sched_arm_peer_quantum_locked(struct sched_task *cur, u32 cpu)
+{
+    if (cur->td_quantum == 0 || callout_pending(&cur->td_quantum_callout))
+        return;
+
+    u64 qticks = time_ms_to_ticks((u64) cur->td_quantum * 10);
+    callout_set_ticks(&cur->td_quantum_callout, qticks, quantum_callout_cb,
+                      cur);
+
+    /* Update preemption deadline on local hart only. For remote CPUs the
+     * caller's IPI triggers re-evaluation.
+     */
+    if (cpu == get_cpuid()) {
+        u64 now = time_rdtime();
+        pcpu_array[cpu].preempt_deadline = sched_deadline_saturate(now, qticks);
+        update_pcpu_deadline();
+    }
+}
+
 /* Internal: enqueue task to a specific CPU's run queue. Caller holds
  * pcpu_runq_lock[cpu].
  */
@@ -162,8 +211,7 @@ static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
 
     sched_set_task_state(task, TD_STATE_READY);
 
-    list_add_tail(&pcpu_runq[cpu][task->td_prio], &task->sleep_list);
-    pcpu_runq_bitmap[cpu] |= BIT(task->td_prio);
+    sched_runq_insert_locked(task, cpu);
     if (task->td_prio > SCHED_PRIO_IDLE)
         KTRACE("event=ready_queued cpu=%hu tid=%hu prio=%hu", (u32) cpu,
                (u32) task->id, (u32) task->td_prio);
@@ -183,25 +231,8 @@ static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
     if (cur && task->td_prio > cur->td_prio)
         __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
 
-    /* Tick restart: a second task became runnable at the current task's
-     * priority on the target CPU. If that CPU's current task's quantum callout
-     * is NOT armed, arm it now so preemption is re-enabled.
-     */
-    if (cur && cur->td_quantum > 0 && cur->td_prio == task->td_prio &&
-        !callout_pending(&cur->td_quantum_callout)) {
-        u64 qticks = time_ms_to_ticks((u64) cur->td_quantum * 10);
-        callout_set_ticks(&cur->td_quantum_callout, qticks, quantum_callout_cb,
-                          cur);
-
-        /* Update preemption deadline on local hart only. For remote CPUs the
-         * IPI below will trigger re-evaluation.
-         */
-        if (cpu == get_cpuid()) {
-            u64 now = time_rdtime();
-            pc->preempt_deadline = sched_deadline_saturate(now, qticks);
-            update_pcpu_deadline();
-        }
-    }
+    if (cur && cur->td_prio == task->td_prio)
+        sched_arm_peer_quantum_locked(cur, cpu);
 
 #if CONFIG_SMP
     /* If the target CPU is remote, send an IPI to trigger reschedule. Skip IPI
@@ -260,6 +291,88 @@ void sched_enqueue_ready(struct sched_task *task)
     lockdep_release(LOCK_LEVEL_SCHED);
 }
 
+/* Ask hart cpu to run its scheduler again (it may be this hart). */
+static void sched_kick_cpu(u32 cpu)
+{
+#if CONFIG_SMP
+    if (cpu != get_cpuid()) {
+        ipi_send(cpu, IPI_SCHED);
+        return;
+    }
+#endif
+    __atomic_store_n(&pcpu_array[cpu].need_resched, 1, __ATOMIC_RELEASE);
+}
+
+void sched_set_effective_prio(struct sched_task *task, u8 prio)
+{
+    assert(task);
+    assert(prio < CONFIG_SCHED_NPRIO);
+
+    /* Callers serialize on td_pi_lock, so an unchanged priority means there is
+     * nothing to move and nobody to tell. Kicking anyway would make a running
+     * task rotate behind its equal-priority peers on every PI recompute.
+     */
+    if (__atomic_load_n(&task->td_prio, __ATOMIC_RELAXED) == prio)
+        return;
+
+    /* Store first, then look for a queue (seq_cst, mirrored in
+     * sched_runq_insert_locked): a concurrent enqueue either reads this new
+     * priority or is visible here and gets moved below.
+     */
+    __atomic_store_n(&task->td_prio, prio, __ATOMIC_SEQ_CST);
+    u32 slot = __atomic_load_n(&task->td_rq_slot, __ATOMIC_SEQ_CST);
+    bool moved = false;
+    if (slot != 0) {
+        u32 cpu = slot - 1;
+        u64 irq = intr_disable();
+        lockdep_acquire(LOCK_LEVEL_SCHED);
+        spin_lock(&pcpu_runq_lock[cpu]);
+        u8 np = __atomic_load_n(&task->td_prio, __ATOMIC_SEQ_CST);
+        if (task->td_rq_slot == slot) {
+            moved = true;
+            if (task->td_rq_prio != np) {
+                sched_runq_remove_locked(task, cpu);
+                sched_runq_insert_locked(task, cpu);
+
+                /* Same rules as an enqueue: preempt when the moved task now
+                 * beats what that hart runs, and on a tie arm the running
+                 * task's quantum (NO_HZ may have left it unarmed) instead of
+                 * preempting it. A remote hart cannot arm its own callout from
+                 * here, so it is told to re-evaluate.
+                 */
+                struct sched_task *cur = pcpu_array[cpu].curthread;
+                if (cur && np > cur->td_prio) {
+                    sched_kick_cpu(cpu);
+                } else if (cur && np == cur->td_prio) {
+                    if (cpu == get_cpuid())
+                        sched_arm_peer_quantum_locked(cur, cpu);
+                    else if (np > SCHED_PRIO_IDLE)
+                        sched_kick_cpu(cpu);
+                }
+            }
+        }
+        spin_unlock(&pcpu_runq_lock[cpu]);
+        lockdep_release(LOCK_LEVEL_SCHED);
+        intr_restore(irq);
+    }
+    if (moved)
+        return;
+
+    /* Not queued, or dequeued since the slot was read. A blocked, sleeping, or
+     * throttled task is linked at the new priority when it wakes, so it needs
+     * no kick. Otherwise the task is running or about to run on the hart that
+     * last took it, which chose its quantum and preemption for the old
+     * priority; kick that hart rather than racing its switch-in.
+     */
+    enum td_state st = __atomic_load_n(&task->state, __ATOMIC_RELAXED);
+    if (st != TD_STATE_RUNNING && st != TD_STATE_READY &&
+        st != TD_STATE_YIELDING)
+        return;
+    u32 lc = __atomic_load_n(&task->td_last_cpu, __ATOMIC_SEQ_CST);
+    if (lc < MAX_CPUS)
+        sched_kick_cpu(lc);
+}
+
 /* Dequeue telemetry helper: update counters on the specified CPU. When
  * dequeuing from the local hart, pass get_cpuid(). When stealing from a remote
  * hart, pass the source CPU so the gauge decrements on the correct hart.
@@ -283,9 +396,7 @@ static void sched_dequeue_telemetry(struct sched_task *task, u32 src_cpu)
 static struct sched_task *sched_dequeue_task_locked(struct sched_task *task,
                                                     u32 cpu)
 {
-    list_del_init(&task->sleep_list);
-    if (list_empty(&pcpu_runq[cpu][task->td_prio]))
-        pcpu_runq_bitmap[cpu] &= ~BIT(task->td_prio);
+    sched_runq_remove_locked(task, cpu);
     sched_dequeue_telemetry(task, cpu);
     if (task->td_prio > SCHED_PRIO_IDLE)
         KTRACE("event=ready_dequeued cpu=%hu tid=%hu", (u32) cpu,
@@ -362,10 +473,7 @@ static struct sched_task *sched_pick_next_local(u32 cpuid)
                 /* Skip pinned tasks; can't migrate them. */
                 if (__atomic_load_n(&task->td_affinity, __ATOMIC_RELAXED) >= 0)
                     continue;
-                list_del_init(&task->sleep_list);
-                if (list_empty(&pcpu_runq[i][p]))
-                    pcpu_runq_bitmap[i] &= ~BIT(p);
-                stolen = task;
+                stolen = sched_dequeue_task_locked(task, i);
                 break;
             }
             if (stolen)
@@ -377,12 +485,8 @@ static struct sched_task *sched_pick_next_local(u32 cpuid)
 
         if (stolen) {
             /* Re-enqueue the idle fallback taken from this hart's own queue. */
-            if (idle_fallback) {
-                list_add_tail(&pcpu_runq[cpuid][idle_fallback->td_prio],
-                              &idle_fallback->sleep_list);
-                pcpu_runq_bitmap[cpuid] |= BIT(idle_fallback->td_prio);
-            }
-            sched_dequeue_telemetry(stolen, i);
+            if (idle_fallback)
+                sched_runq_insert_locked(idle_fallback, cpuid);
             return stolen;
         }
     }
@@ -668,6 +772,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
 
     struct sched_task *next = sched_pick_next_local(cpuid);
     MAGIC_CHECK(next, TASK_MAGIC);
+    /* Priority the switch-in decisions below (quantum, rt_active) use. */
+    u8 switch_prio = __atomic_load_n(&next->td_prio, __ATOMIC_SEQ_CST);
     DEBUG_ASSERT(next->td_prio < CONFIG_SCHED_NPRIO);
 
     spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
@@ -714,10 +820,16 @@ struct sched_task *sched_schedule(struct sched_task *old)
 
     /* NO_HZ_FULL: only arm the quantum callout if another task is runnable at
      * the same priority level. If only one task at this priority, no preemption
-     * needed - zero timer interrupts.
+     * needed - zero timer interrupts. Decide once: the run-queue lock is
+     * dropped, so a remote enqueue or a priority change on next can move either
+     * input between two reads.
      */
-    if (next->td_quantum > 0 &&
-        (pcpu_runq_bitmap[cpuid] & BIT(next->td_prio))) {
+    u8 next_prio = __atomic_load_n(&next->td_prio, __ATOMIC_RELAXED);
+    bool arm_quantum =
+        next->td_quantum > 0 &&
+        (__atomic_load_n(&pcpu_runq_bitmap[cpuid], __ATOMIC_RELAXED) &
+         BIT(next_prio));
+    if (arm_quantum) {
         u64 qticks = time_ms_to_ticks((u64) next->td_quantum * 10);
         callout_set_ticks(&next->td_quantum_callout, qticks, quantum_callout_cb,
                           next);
@@ -727,9 +839,7 @@ struct sched_task *sched_schedule(struct sched_task *old)
         pc->preempt_deadline = U64_MAX;
     }
     update_pcpu_deadline();
-    DEBUG_ASSERT((pc->preempt_deadline == U64_MAX) ==
-                 !(next->td_quantum > 0 &&
-                   (pcpu_runq_bitmap[cpuid] & BIT(next->td_prio))));
+    DEBUG_ASSERT((pc->preempt_deadline == U64_MAX) == !arm_quantum);
 
     if (old_needs_free)
         sched_stage_deferred_free(old, cpuid);
@@ -773,7 +883,17 @@ struct sched_task *sched_schedule(struct sched_task *old)
      */
     if (next->td_last_cpu != U32_MAX && next->td_last_cpu != pc->cpuid)
         pc->nr_migrations++;
-    next->td_last_cpu = pc->cpuid;
+
+    /* Publish this hart, then recheck the priority (seq_cst, mirrored in
+     * sched_set_effective_prio): a change that missed the run queue either is
+     * seen here, so this hart reschedules with the new priority, or it reads
+     * td_last_cpu after this store and kicks this hart.
+     */
+    __atomic_store_n(&next->td_last_cpu, pc->cpuid, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&next->td_prio, __ATOMIC_SEQ_CST) != switch_prio) {
+        __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
+        trigger_ssi(); /* reschedule right after this switch completes */
+    }
 
     /* U-mode traps land on the running task's own kernel stack. The trap exit
      * path never restores gp for an S-mode frame and restores the user's own gp
@@ -2276,9 +2396,14 @@ static void sched_load_balance(void *ctx __unused)
             }
         }
         if (victim) {
-            list_del_init(&victim->sleep_list);
-            if (list_empty(&pcpu_runq[busiest_cpu][victim->td_prio]))
-                pcpu_runq_bitmap[busiest_cpu] &= ~BIT(victim->td_prio);
+            /* A migration is not a dispatch: keep the wake stamp out of the
+             * wait-time sample so the dequeue that runs the task on the idlest
+             * hart records the whole wait once.
+             */
+            u64 woke = victim->td_wakeup_ticks;
+            victim->td_wakeup_ticks = 0;
+            (void) sched_dequeue_task_locked(victim, busiest_cpu);
+            victim->td_wakeup_ticks = woke;
         }
         spin_unlock_irqrestore(&pcpu_runq_lock[busiest_cpu], flags);
         lockdep_release(LOCK_LEVEL_SCHED);
