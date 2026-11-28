@@ -310,6 +310,24 @@ struct result_paddr_t virt_to_phys(vaddr_t vaddr)
 struct byte_array paging_init(struct addr_mapping code_addrs,
                               struct addr_mapping dyn_addrs)
 {
+    /* The configured dynamic region may run past the end of DRAM, and OpenSBI
+     * places the DTB near the top of DRAM. Clamp the region to whichever ends
+     * first so kvalloc never hands out missing or occupied memory.
+     */
+    u64 dyn_limit = (u64) dyn_addrs.pbase + (u64) dyn_addrs.len;
+    if (board_info.dram_size)
+        dyn_limit = MIN(dyn_limit, board_info.dram_base + board_info.dram_size);
+    u64 fdt_end = _fdt_addr + board_info.fdt_size;
+    if (_fdt_addr && _fdt_addr < dyn_limit && fdt_end > (u64) dyn_addrs.pbase) {
+        /* The page tables are carved from the front of the region, so a DTB
+         * there cannot be skipped; only cutting the tail at it is supported.
+         */
+        ALWAYS_ASSERT(_fdt_addr > (u64) dyn_addrs.pbase);
+        dyn_limit = ALIGN_DOWN(_fdt_addr, (u64) PAGE_SIZE);
+    }
+    assert(dyn_limit > (u64) dyn_addrs.pbase);
+    dyn_addrs.len = (sz) (dyn_limit - (u64) dyn_addrs.pbase);
+
     /* Register identity mappings in the software table. */
     code_addrs.perms = PT_FLAG_RW;
     dyn_addrs.perms = PT_FLAG_RW;

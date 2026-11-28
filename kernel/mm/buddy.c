@@ -52,6 +52,8 @@ static inline sz length_of_order(sz ord)
     return ((sz) 1LL) << ord;
 }
 
+static void push_free_block(struct buddy *buddy, struct block *block, sz ord);
+
 struct buddy *buddy_init(struct byte_array ba, struct arena *arn)
 {
     ALWAYS_ASSERT(ba.dat != NULL);
@@ -66,43 +68,53 @@ struct buddy *buddy_init(struct byte_array ba, struct arena *arn)
     if (avail <= 0)
         return NULL;
 
-    /* The maximum usable length is the biggest power of two that is not greater
-     * than 'avail'.
+    /* Manage every whole page in the range. The largest power of two that fits
+     * sets the top order; the pages past it are seeded below as smaller aligned
+     * blocks instead of being discarded.
      */
-    sz n_pages = max_power_of_two_leq(avail) / PAGE_SIZE;
+    sz n_pages = avail / PAGE_SIZE;
     if (n_pages <= 0)
         return NULL;
 
     byte *base = ba.dat + padding;
     sz bitmap_len = (n_pages + BYTE_WIDTH - 1) / BYTE_WIDTH;
 
-    if (bitmap_len <= 0 || bitmap_len > avail)
-        return NULL;
-
     struct buddy *buddy = arena_alloc(arn, sizeof(*buddy));
     if (!buddy)
         return NULL;
 
     buddy->bitmap = byte_array_from_arena(bitmap_len, arn);
-    if (buddy->bitmap.dat == NULL || buddy->bitmap.len <= 0)
+    if (buddy->bitmap.dat == NULL)
         return NULL;
+    byte_array_set(buddy->bitmap, 0);
 
     for (sz i = 0; i < N_FREE_LISTS; i++)
         list_init(&buddy->avail[i].link);
 
-    buddy->max_ord = order_of(n_pages);
+    buddy->max_ord = order_of(max_power_of_two_leq(n_pages));
+    if (buddy->max_ord >= (sz) N_FREE_LISTS)
+        return NULL;
+    buddy->n_pages = n_pages;
+    buddy->free_pages = n_pages;
     buddy->base = base;
 
-    struct block *block = (struct block *) base;
-    block->ord = buddy->max_ord;
+    /* Seed the free lists with the binary decomposition of 'n_pages', largest
+     * block first. Each block then starts at the sum of the larger powers of
+     * two before it, so it is aligned to its own size relative to 'base', and
+     * its buddy at that order would end past 'n_pages'.
+     */
+    sz off = 0;
+    for (sz ord = buddy->max_ord; ord >= 0; ord--) {
+        if (n_pages - off < length_of_order(ord))
+            continue;
+        struct block *block = (struct block *) (base + off * PAGE_SIZE);
+        push_free_block(buddy, block, ord);
+        off += length_of_order(ord);
+    }
+    assert(off == n_pages);
 
-    if (buddy->max_ord >= N_FREE_LISTS || buddy->max_ord < 0)
-        return NULL;
-
-    list_add(&buddy->avail[buddy->max_ord].link, &block->link);
-
-    pr_debug(STR("Initialized buddy: base=0x%lx max_ord=%ld\n"), buddy->base,
-             buddy->max_ord);
+    pr_debug(STR("Initialized buddy: base=0x%lx pages=%ld max_ord=%ld\n"),
+             buddy->base, buddy->n_pages, buddy->max_ord);
     return buddy;
 }
 
@@ -130,6 +142,19 @@ static inline void set_avail(struct buddy *buddy, void *addr, sz ord)
 static inline void set_not_avail(struct buddy *buddy, void *addr, sz ord)
 {
     set_bitmap(buddy, addr, ord, 0);
+}
+
+/* Put 'block' on the order 'ord' free list and mark its pages available. The
+ * header is written over whatever the pages held before, such as a freed
+ * caller's data, so reset the node first; debug list checks would otherwise
+ * read a stale node state.
+ */
+static void push_free_block(struct buddy *buddy, struct block *block, sz ord)
+{
+    block->ord = ord;
+    set_avail(buddy, block, ord);
+    list_init(&block->link);
+    list_add(&buddy->avail[ord].link, &block->link);
 }
 
 static inline struct block *split_block(struct block *block, sz ord)
@@ -169,6 +194,7 @@ static void *buddy_alloc_raw(struct buddy *buddy, sz req_ord)
 
     set_not_avail(buddy, ret, ord);
     list_del(buddy->avail[ord].link.next);
+    buddy->free_pages -= length_of_order(req_ord);
 
     if (ord == req_ord) {
         printk(KERN_VERBOSE,
@@ -184,9 +210,7 @@ static void *buddy_alloc_raw(struct buddy *buddy, sz req_ord)
         ord--;
         struct block *rem = split_block(ret, ord);
 
-        set_avail(buddy, rem, ord);
-        rem->ord = ord;
-        list_add(&buddy->avail[ord].link, &rem->link);
+        push_free_block(buddy, rem, ord);
         printk(KERN_VERBOSE,
                STR("buddy: Split blocks: block=0x%08lx remainder=0x%08lx "
                    "ord=%ld\n"),
@@ -200,22 +224,22 @@ static void *buddy_alloc_raw(struct buddy *buddy, sz req_ord)
     return ret;
 }
 
+/* Returns the buddy of 'block' at order 'ord', or NULL when that buddy would
+ * extend past the managed range. Blocks in the tail past the largest power of
+ * two have no buddy at the order they were seeded at, so they never merge.
+ */
 static inline struct block *get_buddy(struct buddy *buddy,
                                       struct block *block,
                                       sz ord)
 {
-    ptr base_offset = (ptr) block - (ptr) buddy->base;
-    assert(length_of_order(ord + 1) <= SZ_MAX / PAGE_SIZE);
-    sz mod = length_of_order(ord + 1) * PAGE_SIZE;
-    assert(length_of_order(ord) <= SZ_MAX / PAGE_SIZE);
-    sz halfway_offset = length_of_order(ord) * PAGE_SIZE;
-    if (base_offset % mod == 0) {
-        return (struct block *) ((ptr) block + halfway_offset);
-    } else if (base_offset % mod == halfway_offset) {
-        return (struct block *) ((ptr) block - halfway_offset);
-    } else {
+    sz page = ((byte *) block - buddy->base) / PAGE_SIZE;
+    sz len = length_of_order(ord);
+    if (page % len != 0)
         crash("Invalid block pointer\n");
-    }
+    sz buddy_page = page % (2 * len) == 0 ? page + len : page - len;
+    if (buddy_page + len > buddy->n_pages)
+        return NULL;
+    return (struct block *) (buddy->base + buddy_page * PAGE_SIZE);
 }
 
 static inline bool is_avail(struct buddy *buddy, void *addr, sz ord)
@@ -250,13 +274,15 @@ static void buddy_free_raw(struct buddy *buddy, void *ptr, sz ord)
     if (is_avail(buddy, block, ord)) {
         crash("buddy_free_raw: double-free detected\n");
     }
+    buddy->free_pages += length_of_order(ord);
 
     struct block *buddy_block = get_buddy(buddy, block, ord);
 
     printk(KERN_VERBOSE, STR("buddy: Freeing block: block=0x%08lx ord=%ld\n"),
            (uptr) block, ord);
 
-    while (ord < buddy->max_ord && is_avail(buddy, buddy_block, ord)) {
+    while (ord < buddy->max_ord && buddy_block &&
+           is_avail(buddy, buddy_block, ord)) {
         printk(KERN_VERBOSE,
                STR("buddy: Coalescing blocks: block=0x%08lx "
                    "buddy_block=0x%08lx ord=%ld\n"),
@@ -268,9 +294,7 @@ static void buddy_free_raw(struct buddy *buddy, void *ptr, sz ord)
         buddy_block = get_buddy(buddy, block, ord);
     }
 
-    block->ord = ord;
-    set_avail(buddy, block, ord);
-    list_add(&buddy->avail[ord].link, &block->link);
+    push_free_block(buddy, block, ord);
 }
 
 struct option_byte_array buddy_alloc(struct buddy *buddy, sz size)
@@ -310,20 +334,10 @@ void buddy_free(struct buddy *buddy, struct byte_array ba)
 struct buddy_stats buddy_stats_get(struct buddy *buddy)
 {
     assert(buddy);
-    struct buddy_stats stats = {
-        .total_pages = length_of_order(buddy->max_ord),
-        .free_pages = 0,
+    return (struct buddy_stats) {
+        .total_pages = buddy->n_pages,
+        .free_pages = buddy->free_pages,
     };
-    struct block *blk __unused;
-    for (sz i = 0; i <= buddy->max_ord; i++) {
-        if (list_empty(&buddy->avail[i].link))
-            continue;
-        list_for_each_entry_safe (&buddy->avail[i].link, blk, struct block,
-                                  link) {
-            stats.free_pages += length_of_order(i);
-        }
-    }
-    return stats;
 }
 
 #include __INC_TEST(buddy)

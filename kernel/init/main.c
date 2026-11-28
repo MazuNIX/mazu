@@ -94,7 +94,7 @@ static void mem_init(void)
     struct byte_array dyn = paging_init(code_addrs, dyn_addrs);
 
     struct result res = kvalloc_init(dyn);
-    assert(!res.is_error);
+    ALWAYS_ASSERT(!res.is_error); /* no heap: nothing else can run */
 
     pr_info(STR("Initialized paging and virtual memory allocator\n"));
 }

@@ -165,6 +165,7 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     /* Zero output */
     for (sz i = 0; i < sizeof(*info); i++)
         ((u8 *) info)[i] = 0;
+    info->fdt_size = hdr.totalsize;
 
     const u8 *fdt_base = (const u8 *) fdt_addr;
     const u8 *dt_struct = fdt_base + hdr.off_dt_struct;

@@ -26,7 +26,7 @@ struct pipe {
     sz tail;                      /* write position (advances on write) */
     struct wait_queue_head rd_wq; /* readers block here */
     struct wait_queue_head wr_wq; /* writers block here */
-    u8 buf[PIPE_BUF_SIZE];
+    u8 *buf;                      /* PIPE_BUF_SIZE-byte ring, one page */
 };
 
 /* Allocate a new pipe with readers=1, writers=1. */

@@ -36,6 +36,7 @@ struct fdt_board_info {
     u32 nr_harts;               /* enabled cpu@ nodes recorded */
     u32 hartids[FDT_MAX_HARTS]; /* hart IDs from cpu@ reg, in FDT order */
     u64 timebase_freq;
+    u32 fdt_size; /* totalsize from the DTB header */
 };
 
 /* Parse the FDT at fdt_addr. Fills 'info' with discovered values; unrecognized

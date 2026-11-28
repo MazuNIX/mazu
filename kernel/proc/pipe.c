@@ -31,9 +31,65 @@ static inline sz pipe_space(struct pipe *p)
     return PIPE_BUF_SIZE - pipe_used(p);
 }
 
+/* Pipe headers are small, so carve them out of whole pages instead of giving
+ * each one its own page. Pages come from kvalloc on demand and stay on the free
+ * list for reuse, so the cache grows only to the peak pipe count. The ring is a
+ * separate one-page kvalloc block. A struct holding both header and ring is
+ * just over 4 KiB and would round up to an 8 KiB buddy block. This is not a
+ * struct pool because a pool covers one fixed region and cannot grow.
+ */
+struct pipe_hdr_slot {
+    struct pipe_hdr_slot *next;
+};
+
+static_assert(sizeof(struct pipe) <= PAGE_SIZE, "pipe header exceeds a page");
+static_assert(PIPE_BUF_SIZE == PAGE_SIZE, "pipe ring is one kvalloc page");
+
+static spinlock_t pipe_hdr_lock = SPINLOCK_INITIALIZER;
+static struct pipe_hdr_slot *pipe_hdr_free_list;
+
+static void pipe_hdr_push_locked(struct pipe_hdr_slot *slot)
+{
+    slot->next = pipe_hdr_free_list;
+    pipe_hdr_free_list = slot;
+}
+
+static struct pipe *pipe_hdr_alloc(void)
+{
+    u64 flags = spin_lock_irqsave(&pipe_hdr_lock);
+    struct pipe_hdr_slot *slot = pipe_hdr_free_list;
+    if (slot)
+        pipe_hdr_free_list = slot->next;
+    spin_unlock_irqrestore(&pipe_hdr_lock, flags);
+    if (slot)
+        return (struct pipe *) slot;
+
+    /* Refill outside the lock: kvalloc takes its own ALLOC-level lock. */
+    struct option_byte_array ba = kvalloc_alloc(PAGE_SIZE, alignof(void *));
+    if (ba.is_none)
+        return NULL;
+    byte *page = option_byte_array_checked(ba).dat;
+
+    sz n = PAGE_SIZE / (sz) sizeof(struct pipe);
+    flags = spin_lock_irqsave(&pipe_hdr_lock);
+    for (sz i = 1; i < n; i++)
+        pipe_hdr_push_locked(
+            (struct pipe_hdr_slot *) (page + i * (sz) sizeof(struct pipe)));
+    spin_unlock_irqrestore(&pipe_hdr_lock, flags);
+    return (struct pipe *) page;
+}
+
+static void pipe_hdr_free(struct pipe *p)
+{
+    u64 flags = spin_lock_irqsave(&pipe_hdr_lock);
+    pipe_hdr_push_locked((struct pipe_hdr_slot *) p);
+    spin_unlock_irqrestore(&pipe_hdr_lock, flags);
+}
+
 static void pipe_free(struct pipe *p)
 {
-    kvalloc_free(byte_array_new((byte *) p, sizeof(struct pipe)));
+    kvalloc_free(byte_array_new(p->buf, PIPE_BUF_SIZE));
+    pipe_hdr_free(p);
 }
 
 static void pipe_close_end(struct pipe *p, bool close_reader)
@@ -69,13 +125,17 @@ static void pipe_close_end(struct pipe *p, bool close_reader)
 
 struct pipe *pipe_alloc(void)
 {
-    struct option_byte_array ba = kvalloc_alloc(sizeof(struct pipe), 8);
+    struct option_byte_array ba = kvalloc_alloc(PIPE_BUF_SIZE, PAGE_SIZE);
     if (ba.is_none)
         return NULL;
-    struct byte_array bytes = option_byte_array_checked(ba);
-    struct pipe *p = (struct pipe *) bytes.dat;
+    struct pipe *p = pipe_hdr_alloc();
+    if (!p) {
+        kvalloc_free(option_byte_array_checked(ba));
+        return NULL;
+    }
 
     memset(p, 0, sizeof(*p));
+    p->buf = option_byte_array_checked(ba).dat;
     p->lock = (spinlock_t) SPINLOCK_INITIALIZER;
     p->readers = 1;
     p->writers = 1;
