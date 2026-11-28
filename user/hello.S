@@ -2,7 +2,8 @@
  * Minimal user-space hello program.
  *
  * Writes "hello\n" to stdout (fd 1) via SYS_WRITE, then exits via SYS_EXIT.
- * Built as a flat binary loaded at USER_CODE_BASE (0x10000).
+ * Built as a flat binary, loaded at its process's code base (position
+ * independent).
  */
 
 #include <mazu/syscall.h>

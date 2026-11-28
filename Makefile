@@ -177,7 +177,7 @@ $(BUILD_DIR)/%.c.o: %.c $(HEADER_CONFIG) | $(BUILD_DIR)
 # --- User-space programs ------------------------------------------------------
 
 # Each user/<name>.S becomes the flat binary rootfs/bin/<name>, linked at
-# 0x10000 and loaded at the process's own code base (so it must be PIC).
+# 0x10000 and loaded at the process's own code base, so it must be PIC.
 USER_ASM_SRCS := $(wildcard user/*.S)
 USER_BINS := $(patsubst user/%.S,rootfs/bin/%,$(USER_ASM_SRCS))
 

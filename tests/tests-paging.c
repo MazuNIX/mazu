@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include <mazu/kvalloc.h>
 #include <mazu/paging.h>
+#include <mazu/proc.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
+#include <mazu/uaccess.h>
 
 #include "tests-common.h"
 
@@ -28,7 +30,7 @@ static i32 selftest_user_page_mapping(void)
     assert(!pa.is_error);
     paddr_t paddr = result_paddr_t_checked(pa);
 
-    vaddr_t uaddr = 0x10000; /* USER_CODE_BASE */
+    vaddr_t uaddr = USER_CODE_BASE;
     assert(
         !paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_EXEC).is_error);
 
@@ -55,7 +57,7 @@ static i32 selftest_wxn_enforcement(void)
     assert(!pa.is_error);
     paddr_t paddr = result_paddr_t_checked(pa);
 
-    vaddr_t uaddr = 0x10000; /* USER_CODE_BASE */
+    vaddr_t uaddr = USER_CODE_BASE;
 
     /* Start from an unmapped address, so the check below proves that a rejected
      * W+X request installs nothing.
@@ -555,3 +557,55 @@ static i32 selftest_kernel_image_wx(void)
     return 0;
 }
 DEFINE_SELFTEST(kernel_image_wx, selftest_kernel_image_wx);
+
+/* Every process's address range must lie outside every kernel mapping (TODO
+ * X11): a user stack or guard page placed over an identity-mapped device window
+ * would replace the kernel's view of those registers. Allocates every free
+ * process slot and walks its real [va_code_base, va_stack_top) in the live page
+ * table, at 2 MiB steps plus each stack and guard page, for any kernel (non-U)
+ * leaf.
+ */
+static bool user_va_has_kernel_leaf(u64 va)
+{
+    pte_t leaf;
+    return sv39_lookup_leaf(root_pt, va, &leaf) && (leaf & PTE_V) &&
+           !(leaf & PTE_U);
+}
+
+static i32 user_range_check(u64 lo, u64 hi)
+{
+    if (lo < USER_CODE_BASE || hi > USER_STACK_TOP || lo >= hi)
+        return 2;
+    for (u64 va = ALIGN_DOWN(lo, SV39_SUPERPAGE); va < hi; va += SV39_SUPERPAGE)
+        if (user_va_has_kernel_leaf(MAX(va, lo)))
+            return 3;
+    for (u64 k = 1; k <= USER_STACK_SIZE / PAGE_SIZE + 1; k++)
+        if (user_va_has_kernel_leaf(hi - k * PAGE_SIZE))
+            return 4;
+    return 0;
+}
+
+static i32 test_user_slots_avoid_kernel_maps(void)
+{
+    struct proc *procs[PROC_MAX];
+    u32 n = 0;
+    while (n < PROC_MAX && (procs[n] = proc_alloc()) != NULL)
+        n++;
+    i32 rc = n > 0 ? 0 : 1;
+
+    /* Slots already in use are not returned by proc_alloc; check every slot's
+     * layout from the formula proc_alloc uses as well.
+     */
+    for (u64 i = 0; i < PROC_MAX && rc == 0; i++)
+        rc = user_range_check(USER_CODE_BASE + i * PROC_SLOT_SIZE,
+                              USER_CODE_BASE + (i + 1) * PROC_SLOT_SIZE);
+    for (u32 i = 0; i < n && rc == 0; i++)
+        rc = user_range_check((u64) procs[i]->va_code_base,
+                              (u64) procs[i]->va_stack_top);
+    for (u32 i = 0; i < n; i++)
+        proc_free(procs[i]);
+    SELFTEST_ASSERT(rc == 0, rc);
+    return 0;
+}
+DEFINE_SELFTEST(user_slots_avoid_kernel_maps,
+                test_user_slots_avoid_kernel_maps);

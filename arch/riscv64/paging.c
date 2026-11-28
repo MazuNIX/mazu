@@ -23,6 +23,7 @@
 #include <mazu/paging.h>
 #include <mazu/print.h>
 #include <mazu/spinlock.h>
+#include <mazu/uaccess.h>
 
 /* Sv39 PTE format */
 
@@ -615,6 +616,12 @@ struct byte_array paging_init(struct addr_mapping code_addrs,
 
     printk(KERN_INFO, STR("Sv39 paging enabled (identity map, %ld PT pages)\n"),
            (sz) ((pt_pool_cursor - pt_pool_base) / PAGE_SIZE));
+
+    /* User processes get the whole second GiB (see uaccess.h). No kernel
+     * mapping may share it: a user stack or guard page would otherwise replace
+     * an identity-mapped device window.
+     */
+    ALWAYS_ASSERT(!(root_pt[vpn2(USER_CODE_BASE)] & PTE_V));
 
     /* Return dynamic region past the PT page pool. */
     u64 trimmed = pt_pool_end;

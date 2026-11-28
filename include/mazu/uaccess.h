@@ -15,10 +15,20 @@
 
 struct trap_frame;
 
-/* User-space address range.  Any address outside this window is rejected. */
-#define USER_CODE_BASE 0x00010000UL
-#define USER_DATA_BASE 0x00020000UL
-#define USER_STACK_TOP 0x40000000UL
+/* User-space address range. Any address outside this window is rejected.
+ *
+ * The window is the second GiB of the address space (Sv39 root index 1), which
+ * the kernel never maps on QEMU virt: the first GiB holds the identity-mapped
+ * PLIC, UART, and virtio windows, and DRAM starts at 0x80000000. paging_init
+ * asserts that the window is empty. NULL and every small offset from it lie
+ * below USER_CODE_BASE, so uaccess rejects them; the 64 KiB at the bottom of
+ * the window are simply left unused.
+ */
+#define USER_CODE_BASE 0x40010000UL
+#define USER_DATA_BASE 0x40020000UL
+#define USER_STACK_TOP 0x80000000UL
+static_assert(USER_CODE_BASE >> 30 == (USER_STACK_TOP - 1) >> 30,
+              "user window must fit in one Sv39 root entry (1 GiB)");
 #define USER_STACK_SIZE (4UL * PAGE_SIZE)
 
 /* Check whether [uaddr, uaddr+len) is a valid user-accessible range.

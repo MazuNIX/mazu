@@ -123,7 +123,7 @@ enum proc_state {
  * [USER_CODE_BASE + i*PROC_SLOT_SIZE, USER_CODE_BASE + (i+1)*PROC_SLOT_SIZE).
  */
 #define PROC_SLOT_SIZE \
-    (((0x40000000UL - 0x00010000UL) / PROC_MAX) & ~(0x1000UL - 1))
+    (((USER_STACK_TOP - USER_CODE_BASE) / PROC_MAX) & ~(0x1000UL - 1))
 
 struct proc {
     u64 watchdog_heartbeat_ms;
