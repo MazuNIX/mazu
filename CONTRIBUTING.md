@@ -47,27 +47,30 @@ However, participation requires adherence to fundamental ground rules:
   For instance, opt for "initialize" over "initialise" and "color" rather than "colour".
 
 Software requirement:
-* [clang-format](https://clang.llvm.org/docs/ClangFormat.html) version 22 or later.
+* [commentflow](https://github.com/sysprog21/commentflow), the comment normalizer for C, headers, and assembly.
+* [clang-format](https://clang.llvm.org/docs/ClangFormat.html) version 22 (CI pins major version 22).
 * [shfmt](https://github.com/mvdan/sh).
 * [black](https://github.com/psf/black) version 25.1.0.
-* [dtsfmt](https://github.com/mskelton/dtsfmt).
+
+C sources are formatted by a two-pass pipeline: `commentflow` first, then `clang-format`.
+`commentflow` owns comment shape (block form, wrap column, continuation lines, closing delimiter);
+`clang-format` then owns code layout. Always run them in that order.
+Running `clang-format` first leaves `commentflow` re-wrapping text that was already laid out,
+which produces churn that the next `clang-format` run undoes.
+Both tools wrap at 80 columns. `commentflow` takes the wrap column from `ColumnLimit` in `.clang-format`
+and otherwise defaults to 80; `.clang-format` sets `ColumnLimit: 80` explicitly so both tools agree.
+Use clang-format version 22, which CI pins; other major versions lay code out differently.
 
 To maintain a uniform style across languages, run:
-* `clang-format -i *.{c,h}` to apply the project’s C/C++ formatting rules from the up-to-date .clang-format file.
-* `shfmt -w $(find . -type f -name "*.sh")` to clean and standardize all shell scripts.
-* `black .` to enforce a consistent, idiomatic layout for Python code.
-* `dtsfmt ./src/devices/` to enforce a consistent layout for device tree source (and include).
-* `make format` to automatically run all four formatters.
+* `make indent` to run commentflow and clang-format (twice, which reaches a fixed point) on C, header,
+  and assembly files, then black, shfmt, and the linker-script indenter. Assembly gets the commentflow pass only.
+* `make check-indent` to verify without rewriting. It lists every drifting file and exits non-zero.
+  CI runs the same two checks on every tracked C, header, and assembly file and fails when either tool is missing.
+  The pre-commit hook runs them on staged files only, and skips a check with a warning
+  when commentflow or clang-format 22 is not installed.
 
-## Coding Style for Device Tree Source and Device Tree Source Include
-
-Device Tree Source (and Include) must be clean, consistent, and portable. The following `dtsfmt` rules(check `.dtsfmtrc.toml` file) are enforced project-wide:
-* Use spaces for indentation.
-* Indent with 4 spaces.
-* Use multi-line comments.
-* Use Unix-style line endings (LF).
-* Remove trailing whitespace at the end of lines.
-* Ensure the file ends with a newline.
+The one-time tree reformat that introduced commentflow is listed in `.git-blame-ignore-revs`.
+Run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so that `git blame` skips it.
 
 ## Coding Style for Shell Script
 
@@ -131,15 +134,59 @@ This practice is supported by several valid rationales:
 
 ### Comments
 
-Multi-line comments should have the opening and closing characters on separate lines,
-with the content lines prefixed by a space and an asterisk (`*`) for alignment, e.g.,
+Comment shape is enforced mechanically by `commentflow`. Let it normalize comments
+instead of shaping them by hand, and treat its output as the authority when it disagrees
+with an example in this document.
+
+Use `/* ... */` comments throughout C sources, headers, and assembly.
+Do not introduce `//` comments; `commentflow --to-blocks` rewrites standalone ones,
+and a trailing `//` after code is not rewritten, so do not write one.
+
+A comment that fits on one line stays on one line:
+```c
+/* fence.i is hart-local; the SBI remote broadcast follows. */
+```
+
+A multi-line comment puts its first sentence on the opening line,
+continues each following line with ` * `, and closes with `*/` on its own line.
+The closing delimiter goes on its own line even when the last text line has room for it.
+Pack each line up to the 80-column limit before wrapping.
+```c
+/* Deliver SIGALRM. Validate the owner is still a live process (proc_exit
+ * sets state to ZOMBIE before detaching its tasks).
+ */
+```
+
+Do not write a one-sentence comment as a three-line block;
+`commentflow` collapses it to the single-line form:
 ```c
 /*
- * This is a multi-line comment.
+ * Avoid this shape for a comment that fits on one line.
  */
-
-/* One line comment. */
 ```
+
+The file banner is the only exception. That is the first block comment in the file,
+after the SPDX line when there is one.
+Its opening delimiter stands alone, and the text starts on the next line:
+```c
+/* SPDX-License-Identifier: MIT */
+/*
+ * POSIX interval timer implementation.
+ *
+ * Pool-allocated timers backed by the callout engine.
+ */
+```
+
+`commentflow` inserts a blank line before a multi-line comment that directly follows a line of code,
+such as a statement, a declaration, or a `#define`. Keep it; the comment describes what follows, not the line above.
+When reflowing, `commentflow` also collapses two spaces after a period to one.
+
+Beyond shape, which the tool enforces, follow these rules by hand:
+* Do not use backticks inside comments. Quote identifiers, type names, and filenames with straight double quotes.
+* Do not use decorative separator rulers such as long runs of `====` or `----`. Use a short section comment instead.
+* Avoid weak or vague comments such as `Step 1`, `simple`, or `just`,
+  and comments that only restate the next statement.
+  Replace them with the reason, invariant, or compatibility note they stand for.
 
 Use multi-line comments for more elaborate descriptions or before significant logical blocks of code.
 
