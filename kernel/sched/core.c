@@ -2217,11 +2217,20 @@ static void sched_load_balance(void *ctx __unused)
         for (u32 i = 0; i < ncpus; i++) {
             if (!pcpu_array[i].online)
                 continue;
-            if (!spin_trylock(&pcpu_runq_lock[i]))
+
+            /* This runs as a task with interrupts on. A timer interrupt that
+             * wakes a sleeper while this hart holds its own run-queue lock
+             * would spin on it forever, so keep interrupts off while held.
+             */
+            u64 irq = intr_disable();
+            if (!spin_trylock(&pcpu_runq_lock[i])) {
+                intr_restore(irq);
                 continue;
+            }
             u64 load = sched_hart_load_locked(i);
             pcpu_array[i].hart_load = load;
             spin_unlock(&pcpu_runq_lock[i]);
+            intr_restore(irq);
 
             if (load > max_load) {
                 max_load = load;
