@@ -18,6 +18,7 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/ipi.h>
+#include <mazu/paging.h>
 #include <mazu/pcpu.h>
 #include <mazu/spinlock.h>
 #include <mazu/string.h>
@@ -248,7 +249,8 @@ void callout_cancel_sync(struct callout *c)
         callout_cancel(c);
 
         /* Spin-wait for in-flight callback to complete. Pairs with
-         * __ATOMIC_RELEASE in callout_process.
+         * __ATOMIC_RELEASE in callout_process. The callback may be waiting on a
+         * TLB shootdown that needs this hart's acknowledgment.
          */
         if (!(__atomic_load_n(&c->flags, __ATOMIC_ACQUIRE) &
               CALLOUT_FLAG_RUNNING))
@@ -256,7 +258,7 @@ void callout_cancel_sync(struct callout *c)
 
         while (__atomic_load_n(&c->flags, __ATOMIC_ACQUIRE) &
                CALLOUT_FLAG_RUNNING)
-            ;
+            paging_tlb_poll();
     }
 }
 

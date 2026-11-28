@@ -233,6 +233,8 @@ static struct result vblk_do_io(struct virtio_blk_dev *dev,
     u64 deadline = time_rdtime() + VBLK_IO_TIMEOUT_TICKS;
     bool timed_out = false;
     while (!__atomic_load_n(&dev->io_done, __ATOMIC_ACQUIRE)) {
+        /* SSIE is masked here, so IPI_TLB cannot reach this hart. */
+        paging_tlb_poll();
         if (time_rdtime() > deadline) {
             timed_out = true;
             break;

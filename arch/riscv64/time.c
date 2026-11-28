@@ -22,6 +22,7 @@
 #include <mazu/asm.h>
 #include <mazu/assert.h>
 #include <mazu/callout.h>
+#include <mazu/paging.h>
 #include <mazu/pcpu.h>
 #include <mazu/time.h>
 #include <sbi.h>
@@ -263,6 +264,11 @@ void time_handle_timer_interrupt(void)
 {
     struct pcpu *pc = get_pcpu();
 
+    /* An idle hart skips TLB shootdowns. Go busy, which catches up, so callouts
+     * see current translations and no shootdown skips this hart while they run.
+     */
+    bool lazy = paging_tlb_set_lazy(false);
+
     /* current_deadline may be U64_MAX if a cancel/reprogram raced with an
      * already-pending timer IRQ. The handler safely ignores this: no deadline
      * source will match, and update_pcpu_deadline re-arms or disarms as needed.
@@ -286,4 +292,5 @@ void time_handle_timer_interrupt(void)
      */
 
     callout_process();
+    (void) paging_tlb_set_lazy(lazy);
 }

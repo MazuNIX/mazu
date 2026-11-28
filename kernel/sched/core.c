@@ -529,6 +529,12 @@ struct sched_task *sched_schedule(struct sched_task *old)
     MAGIC_CHECK(old, TASK_MAGIC);
     DEBUG_ASSERT(old == pc->curthread);
 
+    /* Leaving the idle task: catch up on skipped TLB shootdowns before touching
+     * any task, callout, or freed memory. The lazy state is set again below
+     * once next is known.
+     */
+    (void) paging_tlb_set_lazy(false);
+
     /* Stamp per-hart heartbeat unconditionally. Reaching sched_schedule()
      * proves the hart's timer, interrupt, and scheduler machinery are all
      * functioning -- this is what the per-hart watchdog detects. A single
@@ -848,7 +854,14 @@ static void sched_idle_thread(void *ctx __unused)
             else
                 pcpu_idle_enter(PCPU_IDLE_SHALLOW);
 
+            /* Skip TLB shootdowns only across wfi itself. The rest of this loop
+             * (sleep_ms, callouts) touches dynamic memory that a skipped
+             * shootdown may have remapped. Interrupt handlers go busy for their
+             * bodies and sched_schedule() goes busy on entry.
+             */
+            (void) paging_tlb_set_lazy(true);
             hlt();
+            (void) paging_tlb_set_lazy(false);
             pcpu_idle_exit();
         }
         sleep_ms(time_ms_new(0));

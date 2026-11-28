@@ -20,6 +20,7 @@
 #include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/ipi.h>
+#include <mazu/paging.h>
 #include <mazu/pcpu.h>
 #include <mazu/print.h>
 #include <mazu/sched.h>
@@ -309,8 +310,16 @@ void ipi_handle(void)
                      : "r"(&pc->pending_ipis)
                      : "memory");
 
+    /* An idle hart skips TLB shootdowns. Go busy, which catches up, so the
+     * callout work below sees current translations.
+     */
+    bool lazy = paging_tlb_set_lazy(false);
+
+    /* Leaving lazy mode already flushed and acknowledged; poll flushes only if
+     * a shootdown is still unacknowledged.
+     */
     if (pending & IPI_TLB)
-        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+        paging_tlb_poll();
 
     if (pending & IPI_SCHED) {
         /* Signal need_resched so trap_dispatch handles the preemption. This
@@ -326,4 +335,6 @@ void ipi_handle(void)
          */
         callout_reprogram_local();
     }
+
+    (void) paging_tlb_set_lazy(lazy);
 }

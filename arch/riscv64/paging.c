@@ -16,6 +16,8 @@
 #include <mazu/asm.h>
 #include <mazu/assert.h>
 #include <mazu/byte.h>
+#include <mazu/cpumask.h>
+#include <mazu/critical.h>
 #include <mazu/ipi.h>
 #include <mazu/paging.h>
 #include <mazu/print.h>
@@ -155,21 +157,18 @@ static pte_t *sv39_walk_l0(pte_t *root, u64 vaddr)
     if (pte_is_leaf(l1[i1])) {
         sv39_shatter_2m(&l1[i1]);
 
-        /* Flush the stale 2 MiB TLB entry on this hart and broadcast to others.
-         * A 4 KiB sfence.vma may not invalidate a megapage entry on hardware
-         * with split TLBs, so use the 2 MiB-aligned base.
+        /* Flush the stale 2 MiB TLB entry on this hart. The L1 entry turned
+         * from a leaf into a non-leaf PTE, and only an sfence.vma with rs1 = x0
+         * is guaranteed to drop cached non-leaf state, so flush the whole local
+         * TLB.
          *
-         * The IPI is asynchronous (fire-and-forget). This is safe because
-         * shattering only occurs during task setup (guard page creation, user
-         * page mapping) before the affected address range is accessed by tasks
-         * on other harts. The shattered 4 KiB pages initially map the same
-         * physical addresses with the same permissions as the original
-         * superpage, so a stale 2 MiB TLB entry produces correct translations
-         * until the remote hart processes the IPI.
+         * Other harts need no flush here. The shattered 4 KiB pages map the
+         * same physical addresses with the same permissions as the original
+         * superpage, so a stale 2 MiB entry still translates correctly, and
+         * every caller that then changes a 4 KiB PTE ends with
+         * paging_flush_remote(), which flushes each target's whole TLB.
          */
-        u64 mega_base = vaddr & ~((u64) SV39_SUPERPAGE - 1);
-        __asm__ volatile("sfence.vma %0, zero" : : "r"(mega_base) : "memory");
-        ipi_send_broadcast(IPI_TLB);
+        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
     } else if (!(l1[i1] & PTE_V)) {
         /* Allocate an L0 table for a fresh user-space mapping range. */
         pte_t *l0 = pt_alloc_page();
@@ -232,6 +231,116 @@ static inline void sfence_vma_page(u64 vaddr)
 {
     __asm__ volatile("sfence.vma %0, zero" : : "r"(vaddr) : "memory");
 }
+
+/* Remote TLB shootdown
+ *
+ * A requester bumps tlb_flush_seq after its PTE store, sends IPI_TLB to every
+ * other active hart, and spins until each target's tlb_flush_ack reaches the
+ * new sequence. A target records the sequence it observed before it flushes, so
+ * an ack implies the flush covered every PTE store ordered before that
+ * sequence.
+ *
+ * Lazy harts: a hart sitting in wfi in its idle loop touches no memory, so it
+ * sets its bit in tlb_lazy_cpus just before wfi and is neither interrupted nor
+ * waited for. It clears the bit and catches up as soon as wfi returns, and the
+ * timer, external, and IPI entry points and sched_schedule() go busy first, so
+ * no code on that hart runs with a skipped shootdown outstanding. The sequence
+ * increment and the lazy-mask read on the requester side, and the lazy-bit
+ * clear and sequence read on the idle side, are all seq_cst, so either the
+ * requester sees the hart as busy and waits for it, or the hart sees the new
+ * sequence when it leaves idle.
+ *
+ * Deadlock avoidance: a requester may hold interrupts off, so it may itself be
+ * the target of another hart's request. The requester's ack wait, the spin_lock
+ * contention loop, and other interrupts-off busy-waits call paging_tlb_poll(),
+ * which services a pending request without taking the trap.
+ */
+#if CONFIG_SMP
+static u64 tlb_flush_seq;
+static u64 tlb_flush_ack[MAX_CPUS];
+static cpumask_t tlb_lazy_cpus;
+
+void paging_tlb_flush_ack(void)
+{
+    /* Interrupts off so a nested IPI cannot store a newer ack that this frame
+     * then overwrites with an older one.
+     */
+    u64 flags = intr_disable();
+    u64 seq = __atomic_load_n(&tlb_flush_seq, __ATOMIC_SEQ_CST);
+    __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    __atomic_store_n(&tlb_flush_ack[get_cpuid()], seq, __ATOMIC_RELEASE);
+    intr_restore(flags);
+}
+
+void paging_tlb_poll(void)
+{
+    u64 seq = __atomic_load_n(&tlb_flush_seq, __ATOMIC_RELAXED);
+
+    /* Zero until the first shootdown, which cannot happen before every active
+     * hart has a valid gp, so get_cpuid() is safe past this check.
+     */
+    if (seq == 0)
+        return;
+    if (__atomic_load_n(&tlb_flush_ack[get_cpuid()], __ATOMIC_RELAXED) != seq)
+        paging_tlb_flush_ack();
+}
+
+bool paging_tlb_set_lazy(bool lazy)
+{
+    cpumask_t bit = cpumask_bit(get_cpuid());
+    bool was_lazy =
+        (__atomic_load_n(&tlb_lazy_cpus, __ATOMIC_RELAXED) & bit) != 0;
+    if (lazy == was_lazy)
+        return was_lazy;
+    if (lazy) {
+        __atomic_fetch_or(&tlb_lazy_cpus, bit, __ATOMIC_SEQ_CST);
+        return was_lazy;
+    }
+    __atomic_fetch_and(&tlb_lazy_cpus, ~bit, __ATOMIC_SEQ_CST);
+
+    /* A request that skipped this hart bumped tlb_flush_seq before reading the
+     * lazy mask, and the clear above precedes this sequence read (both
+     * seq_cst), so the read sees any such request. With no request since this
+     * hart's last ack there is nothing to flush, which spares every idle-hart
+     * interrupt a full TLB flush.
+     */
+    u64 seq = __atomic_load_n(&tlb_flush_seq, __ATOMIC_SEQ_CST);
+    if (seq != 0 &&
+        __atomic_load_n(&tlb_flush_ack[get_cpuid()], __ATOMIC_RELAXED) != seq)
+        paging_tlb_flush_ack();
+    return was_lazy;
+}
+
+void paging_flush_remote(vaddr_t vaddr)
+{
+    /* Interrupts off pin the caller to one hart, so the local flush below and
+     * the target mask cover every hart. The caller's own earlier local flush is
+     * not enough: it may have migrated since, and the hart it runs on now is
+     * excluded from the targets. Targets flush their whole TLB, and vaddr = 0
+     * asks for a whole local flush too.
+     */
+    u64 flags = intr_disable();
+    if (vaddr)
+        sfence_vma_page((u64) vaddr);
+    else
+        __asm__ volatile("sfence.vma zero, zero" ::: "memory");
+    cpumask_t targets =
+        cpumask_andnot(mp_get_active_cpus(), cpumask_bit(get_cpuid()));
+    if (targets != CPUMASK_NONE) {
+        u64 seq = __atomic_add_fetch(&tlb_flush_seq, 1, __ATOMIC_SEQ_CST);
+        targets = cpumask_andnot(
+            targets, __atomic_load_n(&tlb_lazy_cpus, __ATOMIC_SEQ_CST));
+        ipi_send_mask(targets, IPI_TLB);
+        u32 cpu;
+        cpumask_for_each(targets, cpu)
+        {
+            while (__atomic_load_n(&tlb_flush_ack[cpu], __ATOMIC_ACQUIRE) < seq)
+                paging_tlb_poll();
+        }
+    }
+    intr_restore(flags);
+}
+#endif /* CONFIG_SMP */
 
 /* Virtual <-> physical address mapping table (software, for DMA) */
 
@@ -404,16 +513,28 @@ struct byte_array paging_init(struct addr_mapping code_addrs,
     return byte_array_new((byte *) trimmed, trimmed_len);
 }
 
-void paging_unmap_page(vaddr_t vaddr)
+void paging_unmap_page_nosync(vaddr_t vaddr)
 {
     assert(root_pt);
     assert(IS_ALIGNED(vaddr, PAGE_SIZE));
-    spin_lock(&pt_lock);
+    u64 flags = spin_lock_irqsave(&pt_lock);
     pte_t *pte = sv39_walk_l0(root_pt, (u64) vaddr);
     *pte = 0;
     __atomic_add_fetch(&user_validation_gen, 1, __ATOMIC_RELAXED);
     spin_unlock(&pt_lock);
     sfence_vma_page((u64) vaddr);
+    intr_restore(flags);
+}
+
+void paging_unmap_page(vaddr_t vaddr)
+{
+    paging_unmap_page_nosync(vaddr);
+
+    /* Callers free the backing page or run a guarded stack next, so no hart may
+     * keep a stale translation. Flush even if the PTE was already clear: a
+     * concurrent unmap may still be waiting for its acknowledgments.
+     */
+    paging_flush_remote(vaddr);
 }
 
 /* W^X enforcement: user-space pages must not be simultaneously writable and
@@ -454,12 +575,19 @@ void paging_map_page(vaddr_t vaddr, paddr_t paddr, u16 perms)
     if (wxn_reject(vaddr, perms))
         return;
 
-    spin_lock(&pt_lock);
+    u64 flags = spin_lock_irqsave(&pt_lock);
     pte_t *pte = sv39_walk_l0(root_pt, (u64) vaddr);
     *pte = pte_make((u64) paddr, perms_to_pte_flags(perms));
     __atomic_add_fetch(&user_validation_gen, 1, __ATOMIC_RELAXED);
     spin_unlock(&pt_lock);
     sfence_vma_page((u64) vaddr);
+    intr_restore(flags);
+
+    /* Replacing a live mapping leaves the old one cached on other harts, and
+     * without Svvptc a hart may also cache the invalid PTE a restored guard
+     * page had, so every change is shot down.
+     */
+    paging_flush_remote(vaddr);
 }
 
 void paging_update_page_perms(vaddr_t vaddr, u16 perms)
@@ -470,10 +598,10 @@ void paging_update_page_perms(vaddr_t vaddr, u16 perms)
     if (wxn_reject(vaddr, perms))
         return;
 
-    spin_lock(&pt_lock);
+    u64 flags = spin_lock_irqsave(&pt_lock);
     pte_t *pte = sv39_walk_l0(root_pt, (u64) vaddr);
     if (!(*pte & PTE_V)) {
-        spin_unlock(&pt_lock);
+        spin_unlock_irqrestore(&pt_lock, flags);
         return; /* page not mapped */
     }
 
@@ -481,6 +609,9 @@ void paging_update_page_perms(vaddr_t vaddr, u16 perms)
     __atomic_add_fetch(&user_validation_gen, 1, __ATOMIC_RELAXED);
     spin_unlock(&pt_lock);
     sfence_vma_page((u64) vaddr);
+    intr_restore(flags);
+    /* A W^X downgrade must reach every hart before the page runs as code. */
+    paging_flush_remote(vaddr);
 }
 
 /* Check that every page in [vaddr, vaddr+len) has the required PTE flags. */

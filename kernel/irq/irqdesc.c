@@ -19,6 +19,7 @@
 #include <mazu/barrier.h>
 #include <mazu/irqchip.h>
 #include <mazu/irqdesc.h>
+#include <mazu/paging.h>
 #include <mazu/print.h>
 #include <mazu/random.h>
 
@@ -71,7 +72,7 @@ void free_irq(int irq)
     irq_desc[irq].disabled_nack = false;
 }
 
-void irq_dispatch(u32 irq)
+static void irq_dispatch_one(u32 irq)
 {
     if (irq >= NR_IRQS)
         return;
@@ -96,6 +97,17 @@ void irq_dispatch(u32 irq)
                     desc->unhandled_count);
         }
     }
+}
+
+void irq_dispatch(u32 irq)
+{
+    /* An idle hart skips TLB shootdowns. Go busy, which catches up, so the
+     * handler sees current translations and no shootdown skips this hart while
+     * it runs.
+     */
+    bool lazy = paging_tlb_set_lazy(false);
+    irq_dispatch_one(irq);
+    (void) paging_tlb_set_lazy(lazy);
 }
 
 const struct irq_desc *irq_get_desc(int irq)

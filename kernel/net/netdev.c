@@ -3,6 +3,7 @@
 #include <mazu/kvalloc.h>
 #include <mazu/net/ethernet.h>
 #include <mazu/net/netdev.h>
+#include <mazu/paging.h>
 #include <mazu/print.h>
 #include <mazu/random.h>
 #include <mazu/spinlock.h>
@@ -120,7 +121,7 @@ void netdev_unregister_device(struct netdev *dev)
              * so the caller can safely free the device.
              */
             while (__atomic_load_n(&dev->refcnt, __ATOMIC_ACQUIRE) > 0)
-                ;
+                paging_tlb_poll();
             return;
         }
     }

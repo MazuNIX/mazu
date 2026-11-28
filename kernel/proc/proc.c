@@ -645,8 +645,14 @@ bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
 void proc_free_user_pages(struct proc *p)
 {
     assert(p);
+
+    /* Unmap everything, then one shootdown for the whole teardown, then free:
+     * no page returns to kvalloc while another hart can still reach it.
+     */
+    for (sz i = 0; i < p->n_user_pages; i++)
+        paging_unmap_page_nosync(p->user_pages[i].vaddr);
+    paging_flush_remote(0);
     for (sz i = 0; i < p->n_user_pages; i++) {
-        paging_unmap_page(p->user_pages[i].vaddr);
         /* Convert paddr back to vaddr for kvalloc_free (identity-mapped). */
         struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
         if (!va.is_error) {
