@@ -13,6 +13,11 @@ syntaxError:arch/riscv64/semihost.c
 # 'sstatus_mid & 2' is identical to the first.
 identicalConditionAfterEarlyExit:tests/tests-sbi.c
 
+# mmio_read8/32 return a variable written only by an asm "=r" output, which
+# cppcheck does not model as an initialization.
+uninitvar:arch/riscv64/include/mazu/asm.h
+unassignedVariable:arch/riscv64/include/mazu/asm.h
+
 # Platform-specific #error is intentional (guards unsupported sizeof(sz))
 preprocessorErrorDirective:include/mazu/arena.h
 

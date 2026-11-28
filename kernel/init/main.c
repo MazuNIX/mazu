@@ -16,6 +16,7 @@
 #include <mazu/print.h>
 #include <mazu/proc.h>
 #include <mazu/ramfs.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
 #include <mazu/string.h>
@@ -187,6 +188,9 @@ extern void stack_chk_init(void);
 
 __noreturn void kernel_init(void)
 {
+    /* Seed the generator first: the stack canary is drawn from it. */
+    random_init_early();
+
 #if CONFIG_STACK_PROTECTOR
     stack_chk_init();
 #endif

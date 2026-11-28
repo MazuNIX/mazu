@@ -13,11 +13,6 @@
 /* FDT magic and token constants. */
 #define FDT_MAGIC 0xd00dfeedU
 #define FDT_MIN_VERSION 17
-#define FDT_BEGIN_NODE 0x00000001U
-#define FDT_END_NODE 0x00000002U
-#define FDT_PROP 0x00000003U
-#define FDT_NOP 0x00000004U
-#define FDT_END 0x00000009U
 
 /* Global board info. */
 struct fdt_board_info board_info;
@@ -26,13 +21,6 @@ struct fdt_board_info board_info;
 u64 _fdt_addr __attribute__((section(".data"))) = 0;
 
 /* Big-endian read helpers */
-
-static inline u32 fdt32(const void *p)
-{
-    const u8 *b = p;
-    return ((u32) b[0] << 24) | ((u32) b[1] << 16) | ((u32) b[2] << 8) |
-           (u32) b[3];
-}
 
 static inline u64 fdt64(const void *p)
 {
@@ -462,6 +450,61 @@ done:
            (u64) info->virtio_count, info->timebase_freq, (u64) info->nr_harts);
 
     return 0;
+}
+
+/* Walk the structure block for an "rng-seed" property whose whole value lies
+ * inside the first 'len' bytes and is at least min_len bytes long, and return
+ * that value in place, or an empty array. Only the name is matched, not the
+ * /chosen path; the property is defined nowhere else.
+ */
+struct byte_array fdt_find_rng_seed(u8 *fdt, u32 len, u32 min_len)
+{
+    const struct byte_array none = byte_array_new(NULL, 0);
+    static const char seed_name[] = "rng-seed"; /* match the NUL too */
+    if (!fdt || len < 40)                       /* the v17 header is 40 bytes */
+        return none;
+    u32 off_struct = fdt32(fdt + 8);
+    u32 off_strings = fdt32(fdt + 12);
+    u32 size_struct = fdt32(fdt + 36);
+    if (off_struct >= len || off_strings >= len)
+        return none;
+
+    /* Walk only the structure block, so bytes past it (a blob missing its
+     * FDT_END) are never taken for a property. The caller may pass a prefix of
+     * a large blob, so a block that runs past len is walked up to len.
+     */
+    u32 end = size_struct > len - off_struct ? len : off_struct + size_struct;
+    u32 pos = off_struct;
+    while (pos + 4 <= end) {
+        u32 tok = fdt32(fdt + pos);
+        pos += 4;
+        if (tok == FDT_BEGIN_NODE) {
+            while (pos < end && fdt[pos] != 0)
+                pos++;
+            pos = (pos + 4) & ~3U; /* skip the NUL and pad */
+        } else if (tok == FDT_PROP) {
+            if (pos + 8 > end)
+                return none;
+            u32 plen = fdt32(fdt + pos);
+            u32 nameoff = fdt32(fdt + pos + 4);
+            pos += 8;
+            if (plen > end - pos)
+                return none;
+            if (nameoff < len - off_strings &&
+                len - off_strings - nameoff >= sizeof(seed_name)) {
+                const u8 *name = fdt + off_strings + nameoff;
+                bool eq = true;
+                for (u32 i = 0; i < sizeof(seed_name); i++)
+                    eq = eq && name[i] == (u8) seed_name[i];
+                if (eq && plen >= min_len)
+                    return byte_array_new(fdt + pos, (sz) plen);
+            }
+            pos += (plen + 3) & ~3U;
+        } else if (tok != FDT_END_NODE && tok != FDT_NOP) {
+            return none; /* FDT_END or garbage */
+        }
+    }
+    return none;
 }
 
 #if CONFIG_SEMIHOSTING

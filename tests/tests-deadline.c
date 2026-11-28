@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <mazu/critical.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
 #include <mazu/time.h>
@@ -154,13 +155,19 @@ static i32 test_dl_charge_throttle(void)
     /* Charge more than the remaining budget. This sets dl_throttled and arms
      * the replenishment callout. The task state is only overwritten to
      * DL_THROTTLED if it is currently RUNNING -- which it is, since this is the
-     * current task.
+     * current task. Charging marks this running task DL_THROTTLED. Keep
+     * interrupts off until the state is reverted: a timer interrupt in between
+     * would switch the test task out as throttled, racing the replenishment
+     * callout.
      */
+    u64 irq = intr_disable();
     sched_dl_charge(cur, saved_remaining + 1);
+    bool throttled = cur->dl.dl_throttled;
+    u64 remaining = cur->dl.dl_remaining;
+    sched_set_task_state(cur, TD_STATE_RUNNING);
+    intr_restore(irq);
 
-    if (!cur->dl.dl_throttled)
-        goto out;
-    if (cur->dl.dl_remaining != 0)
+    if (!throttled || remaining != 0)
         goto out;
 
     struct sched_dl_stats mid;
@@ -168,11 +175,9 @@ static i32 test_dl_charge_throttle(void)
     if (mid.nr_throttles <= before.nr_throttles)
         goto out;
 
-    /* Revert state to RUNNING so the scheduler doesn't try to handle us as
-     * DL_THROTTLED on the next yield. Wait for the replenishment callout to
-     * fire (period is 100ms, 200ms is generous for QEMU).
+    /* Wait for the replenishment callout to fire (period is 100ms, 200ms is
+     * generous for QEMU).
      */
-    sched_set_task_state(cur, TD_STATE_RUNNING);
     sleep_ms(time_ms_new(200));
 
     if (cur->dl.dl_throttled)

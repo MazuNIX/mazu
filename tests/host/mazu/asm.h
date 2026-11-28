@@ -20,14 +20,6 @@
 
 static inline void hlt(void) {}
 
-static inline bool pseudo_rand_u64(u64 *result)
-{
-    if (!result)
-        return false;
-    *result = ((u64) rand() << 32) | (u64) rand();
-    return true;
-}
-
 static inline void disable_interrupts(void) {}
 static inline void enable_interrupts(void) {}
 

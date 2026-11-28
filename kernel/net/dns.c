@@ -16,6 +16,7 @@
 #include <mazu/net/udp.h>
 #include <mazu/pcpu.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include <mazu/time.h>
@@ -288,12 +289,12 @@ struct result_ipv4_addr dns_resolve(struct ipv4_addr nameserver,
     dns_response_len = 0;
     spin_unlock_irqrestore(&dns_lock, gflags);
 
-    /* Pick an ephemeral source port and transaction ID using PRNG to resist DNS
-     * cache poisoning (wider port range + less predictable ID).
+    /* Draw the source port and transaction ID from the CSPRNG to resist cache
+     * poisoning (RFC 5452): together about 30 unguessable bits.
      */
-    u64 rand_val;
-    pseudo_rand_u64(&rand_val);
+    u64 rand_val = random_u64();
     u16 ephemeral_port = (u16) (49152 + (rand_val & 0x3FFF));
+    u16 tx_id = (u16) (rand_val >> 16);
 
     struct result reg = udp_register(ephemeral_port, dns_udp_handler);
     if (reg.is_error) {
@@ -302,8 +303,6 @@ struct result_ipv4_addr dns_resolve(struct ipv4_addr nameserver,
     }
 
     /* Build query */
-    pseudo_rand_u64(&rand_val);
-    u16 tx_id = (u16) (rand_val & 0xFFFF);
     u8 query[DNS_MAX_PACKET];
     sz qlen = dns_build_query(hostname, tx_id, query, sizeof(query));
     if (qlen == 0) {

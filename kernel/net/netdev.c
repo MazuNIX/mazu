@@ -4,6 +4,7 @@
 #include <mazu/net/ethernet.h>
 #include <mazu/net/netdev.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 #include <mazu/spinlock.h>
 
 /* Device registration and lookup */
@@ -386,6 +387,12 @@ static void netdev_intr_receive_ethernet(struct netdev *netdev,
 void netdev_intr_receive(struct netdev *netdev, struct byte_view frame)
 {
     assert(global_input_queue_is_initialized);
+
+    /* Stir in arrival time, frame length, and the last few frame bytes. */
+    u64 tag = (u64) frame.len << 48;
+    for (sz i = 0; i < 6 && i < frame.len; i++)
+        tag ^= (u64) frame.dat[frame.len - 1 - i] << (8 * i);
+    random_add_event(tag);
 
     /* The receive path currently handles Ethernet frames only. */
     if (netdev->link_type != NETDEV_LINK_TYPE_ETHERNET) {

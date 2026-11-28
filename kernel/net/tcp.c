@@ -13,6 +13,7 @@
 #include <mazu/net/netorder.h>
 #include <mazu/pool.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include <mazu/string.h>
@@ -1039,17 +1040,34 @@ struct str tcp_conn_format(struct tcp_conn *conn, struct arena *arn)
                                conn->host_port, conn->peer_port, arn);
 }
 
-static struct result_u32 tcp_generate_isn(void)
+/* RFC 6528 initial sequence number: ISN = M + F(4-tuple, secretkey), where M is
+ * a timer ticking every 4 microseconds and F is SipHash-2-4 under a secret
+ * boot-time key. Each 4-tuple gets its own unguessable offset, and the sequence
+ * space of one 4-tuple still advances with time, so a new incarnation of a
+ * connection starts above the old one.
+ */
+static u32 tcp_generate_isn(struct ipv4_addr host_addr,
+                            u16 host_port,
+                            struct ipv4_addr peer_addr,
+                            u16 peer_port)
 {
-    u64 isn_raw;
-    bool success = pseudo_rand_u64(&isn_raw);
-    if (!success)
-        return result_u32_error(EIO);
-    return result_u32_ok((u32) isn_raw);
+    u8 tuple[12];
+    memcpy(tuple, host_addr.addr, 4);
+    memcpy(tuple + 4, peer_addr.addr, 4);
+    tuple[8] = (u8) (host_port >> 8);
+    tuple[9] = (u8) host_port;
+    tuple[10] = (u8) (peer_port >> 8);
+    tuple[11] = (u8) peer_port;
+
+    u32 m = (u32) (time_ticks_to_us(time_rdtime()) >> 2);
+    u32 f = (u32) random_keyed_hash(byte_view_new(tuple, sizeof(tuple)));
+    return m + f;
 }
 
 static struct tcp_conn *tcp_conn_alloc_and_init(struct ipv4_addr host_addr,
                                                 u16 host_port,
+                                                struct ipv4_addr peer_addr,
+                                                u16 peer_port,
                                                 sz mss,
                                                 enum tcp_conn_state state)
 {
@@ -1065,19 +1083,10 @@ static struct tcp_conn *tcp_conn_alloc_and_init(struct ipv4_addr host_addr,
         return NULL;
     }
 
-    struct result_u32 isn_res = tcp_generate_isn();
-    if (isn_res.is_error) {
-        pr_debug(STR("TCP: Failed to generate ISN for %s:%hu: err=%d\n"),
-                 ipv4_addr_format(host_addr, &addr_fmt_arn), host_port,
-                 isn_res.code);
-        tcp_free_conn(conn);
-        return NULL;
-    }
-
     conn->host_addr = host_addr;
-    conn->peer_addr = IPV4_ADDR_ANY;
+    conn->peer_addr = peer_addr;
     conn->host_port = host_port;
-    conn->peer_port = 0;
+    conn->peer_port = peer_port;
     conn->state = state;
     conn->listener = NULL;
 
@@ -1092,7 +1101,7 @@ static struct tcp_conn *tcp_conn_alloc_and_init(struct ipv4_addr host_addr,
     conn->recv_buf.tail = 0;
     conn->recv_window_size_real = TCP_CONN_DEFAULT_RECV_WINDOW_SIZE;
 
-    conn->iss = result_u32_checked(isn_res);
+    conn->iss = tcp_generate_isn(host_addr, host_port, peer_addr, peer_port);
     conn->send_unack = conn->iss;
     conn->send_next = conn->iss;
     conn->send_window_real = 0;
@@ -2124,9 +2133,9 @@ static struct result tcp_handle_receive_listen(struct tcp_conn *listen_conn,
             net_u16_from_u16(0), 0, 0, false, sb, tmp);
     }
 
-    struct tcp_conn *conn =
-        tcp_conn_alloc_and_init(listen_conn->host_addr, listen_conn->host_port,
-                                listen_conn->mss, TCP_CONN_STATE_SYN_RCVD);
+    struct tcp_conn *conn = tcp_conn_alloc_and_init(
+        listen_conn->host_addr, listen_conn->host_port, peer_addr, peer_port,
+        listen_conn->mss, TCP_CONN_STATE_SYN_RCVD);
     if (!conn) {
         __atomic_fetch_add(&global_tcp_stats_pool_exhaustion, 1,
                            __ATOMIC_RELAXED);
@@ -2139,8 +2148,6 @@ static struct result tcp_handle_receive_listen(struct tcp_conn *listen_conn,
     list_add(&listen_conn->accept_queue, &conn->accept_queue);
     conn->listener = listen_conn;
 
-    conn->peer_addr = peer_addr;
-    conn->peer_port = peer_port;
     tcp_hash_insert(conn);
 
     /* The SYN in the incoming header has consumed one sequence number, so add
@@ -2869,8 +2876,8 @@ struct tcp_conn *tcp_conn_listen(struct ipv4_addr addr,
         return conn;
     }
 
-    conn = tcp_conn_alloc_and_init(addr, port, TCP_CONN_DEFAULT_MSS,
-                                   TCP_CONN_STATE_LISTEN);
+    conn = tcp_conn_alloc_and_init(addr, port, IPV4_ADDR_ANY, 0,
+                                   TCP_CONN_DEFAULT_MSS, TCP_CONN_STATE_LISTEN);
     if (!conn) {
         spin_unlock_irqrestore(&tcp_pool_lock, flags);
         pr_err(STR("TCP: Failed to allocate LISTEN connection for %s:%hu: "
@@ -2911,15 +2918,14 @@ struct tcp_conn *tcp_conn_connect(struct ipv4_addr remote_addr,
     }
 
     struct tcp_conn *conn = tcp_conn_alloc_and_init(
-        local_addr, local_port, TCP_CONN_DEFAULT_MSS, TCP_CONN_STATE_SYN_SENT);
+        local_addr, local_port, remote_addr, remote_port, TCP_CONN_DEFAULT_MSS,
+        TCP_CONN_STATE_SYN_SENT);
     if (!conn) {
         spin_unlock_irqrestore(&tcp_pool_lock, flags);
         pr_err(STR("TCP connect: connection pool full\n"));
         return NULL;
     }
 
-    conn->peer_addr = remote_addr;
-    conn->peer_port = remote_port;
     conn->use_window_scale = true;
 
     tcp_hash_insert(conn);

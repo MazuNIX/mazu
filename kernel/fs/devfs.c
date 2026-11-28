@@ -13,6 +13,7 @@
 #include <mazu/error.h>
 #include <mazu/fmt.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 #include <mazu/string.h>
 #include <mazu/time.h>
 #include <mazu/vfs.h>
@@ -44,6 +45,17 @@ static struct result_sz dev_null_write(struct byte_view data, sz off __unused)
 static struct result_sz dev_zero_read(struct byte_buf *buf, sz off __unused)
 {
     sz n = byte_buf_append_n(buf, buf->cap - buf->len, 0);
+    return result_sz_ok(n);
+}
+
+/* /dev/random: reads fill the buffer from the kernel CSPRNG. There is no
+ * blocking pool, so /dev/random and /dev/urandom behave the same.
+ */
+static struct result_sz dev_random_read(struct byte_buf *buf, sz off __unused)
+{
+    sz n = buf->cap - buf->len;
+    random_bytes(byte_array_new(buf->dat + buf->len, n));
+    buf->len += n;
     return result_sz_ok(n);
 }
 
@@ -103,6 +115,8 @@ static struct result_sz dev_osversion_read(struct byte_buf *buf, sz off)
 static struct dev_entry dev_table[] = {
     {STR_STATIC("null"), dev_null_read, dev_null_write},
     {STR_STATIC("zero"), dev_zero_read, NULL},
+    {STR_STATIC("random"), dev_random_read, NULL},
+    {STR_STATIC("urandom"), dev_random_read, NULL},
     {STR_STATIC("console"), dev_console_read, dev_console_write},
     {STR_STATIC("time"), dev_time_read, NULL},
     {STR_STATIC("sysname"), dev_sysname_read, NULL},

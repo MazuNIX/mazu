@@ -32,24 +32,6 @@ static inline void hlt(void)
     __asm__ volatile("wfi");
 }
 
-/* Pseudo-random number generator seeded from the hardware time CSR. Not
- * cryptographically secure; suitable only for non-security uses such as ISN
- * generation jitter and hash table salting.
- */
-static inline bool pseudo_rand_u64(u64 *result)
-{
-    if (!result)
-        return false;
-    u64 t;
-    __asm__ volatile("csrr %0, time" : "=r"(t));
-    /* Xorshift mix: extract entropy from the hardware time counter. */
-    t ^= t << 21;
-    t ^= t >> 35;
-    t ^= t << 4;
-    *result = t;
-    return true;
-}
-
 static inline void disable_interrupts(void)
 {
     __asm__ volatile("csrci sstatus, 2" : : : "memory");

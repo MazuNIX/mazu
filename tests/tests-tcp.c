@@ -186,6 +186,31 @@ static i32 test_tcp_ephemeral_port(void)
 }
 DEFINE_SELFTEST(tcp_ephemeral_port, test_tcp_ephemeral_port);
 
+/* RFC 6528 ISNs: one 4-tuple advances with the 4 us clock, while a different
+ * 4-tuple lands at an unrelated offset.
+ */
+static i32 test_tcp_isn_rfc6528(void)
+{
+    struct ipv4_addr host = ipv4_addr_new(192, 168, 100, 2);
+    struct ipv4_addr peer = ipv4_addr_new(192, 168, 100, 1);
+
+    u32 a1 = tcp_generate_isn(host, 80, peer, 40000);
+    u32 b = tcp_generate_isn(host, 80, peer, 40001);
+    u32 c = tcp_generate_isn(peer, 40000, host, 80);
+    u32 a2 = tcp_generate_isn(host, 80, peer, 40000);
+
+    /* Same tuple: only the clock moved, so the gap is under 100 ms. */
+    if ((i32) (a2 - a1) < 0 || a2 - a1 > 25000)
+        return 1;
+    /* Other tuples: far from a1 (false failure odds about 2^-16). */
+    if (b - a1 + 25000 < 50000)
+        return 2;
+    if (c - a1 + 25000 < 50000)
+        return 3;
+    return 0;
+}
+DEFINE_SELFTEST(tcp_isn_rfc6528, test_tcp_isn_rfc6528);
+
 /* Test 5: SYN_SENT state name string. */
 static i32 test_tcp_syn_sent_state_name(void)
 {

@@ -20,6 +20,7 @@
 #include <mazu/irqchip.h>
 #include <mazu/irqdesc.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 
 static struct irq_desc irq_desc[NR_IRQS];
 
@@ -80,6 +81,7 @@ void irq_dispatch(u32 irq)
         return;
 
     desc->count++;
+    random_add_event(irq);
     int ret = desc->handler((int) irq, desc->arg);
 
     if (ret == IRQ_HANDLED) {

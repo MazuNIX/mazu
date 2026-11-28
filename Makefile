@@ -89,6 +89,9 @@ kernel_files-y += kernel/klog.c
 # Structured event log (KTRACE) -- selftest host file
 kernel_files-y += kernel/eventlog.c
 
+# Random number generator (ChaCha20)
+kernel_files-y += kernel/random.c
+
 # User-space process support
 kernel_files-y += kernel/proc/uaccess.c kernel/proc/proc.c \
     kernel/proc/syscall.c kernel/proc/loader.c kernel/proc/spawn.c \

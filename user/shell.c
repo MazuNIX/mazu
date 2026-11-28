@@ -12,6 +12,7 @@
 #include <mazu/net/ip_addr.h>
 #include <mazu/net/tcp.h>
 #include <mazu/proc.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/time.h>
 #include <mazu/vfs.h>
@@ -80,7 +81,7 @@ static struct shell_session *shell_alloc_slot(u32 sid)
     slot->active = true;
     slot->sid = sid;
     slot->write_total = 0;
-    pseudo_rand_u64(&slot->token);
+    slot->token = random_u64();
     return slot;
 }
 

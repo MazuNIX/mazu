@@ -11,6 +11,7 @@
 #define MAZU_FDT_H
 
 #include <mazu/base.h>
+#include <mazu/byte.h>
 
 #define FDT_MAX_VIRTIO_SLOTS 8
 
@@ -50,5 +51,26 @@ extern struct fdt_board_info board_info;
 
 /* FDT physical address saved by _start before BSS zeroing. */
 extern u64 _fdt_addr;
+
+/* Structure-block tokens (devicetree specification, section 5.4.1). */
+#define FDT_BEGIN_NODE 0x00000001U
+#define FDT_END_NODE 0x00000002U
+#define FDT_PROP 0x00000003U
+#define FDT_NOP 0x00000004U
+#define FDT_END 0x00000009U
+
+/* Read a big-endian u32 from an unaligned FDT byte offset. */
+static inline u32 fdt32(const void *p)
+{
+    const u8 *b = p;
+    return ((u32) b[0] << 24) | ((u32) b[1] << 16) | ((u32) b[2] << 8) |
+           (u32) b[3];
+}
+
+/* Locate an "rng-seed" property of at least min_len bytes in the first len
+ * bytes of the blob, returning its value in place or an empty array. Works on a
+ * raw blob, before fdt_parse runs; the caller may wipe the value after use.
+ */
+struct byte_array fdt_find_rng_seed(u8 *fdt, u32 len, u32 min_len);
 
 #endif /* MAZU_FDT_H */
