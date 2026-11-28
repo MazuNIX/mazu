@@ -16,11 +16,19 @@ SECTIONS
 {
     . = 0x80200000;
 
+    /* Section boundaries for the W^X kernel mapping in paging.c. Each is
+     * 4 KiB aligned so text, rodata, and data never share a page.
+     */
+    _text_start = .;
+
     .text : {
         /* Trap entry must be first so stvec (direct mode) hits it near start. */
         *(.text.entry)
         *(.text*)
     } :text
+
+    . = ALIGN(4096);
+    _etext = .;
 
     .rodata : {
         *(.rodata*)
@@ -51,7 +59,8 @@ SECTIONS
         PROVIDE(__selftest_end = .);
     } :text
 
-    . = ALIGN(8);
+    . = ALIGN(4096);
+    _rodata_end = .; /* also where .data starts */
 
     .data : {
         /* __global_pointer$ is placed 0x800 bytes into .data so that the
@@ -65,6 +74,7 @@ SECTIONS
     .bss : {
         . = ALIGN(8);
         _bss_start = .;
+        *(.sbss*)
         *(.bss*)
         *(COMMON)
         . = ALIGN(8);   /* ensure _bss_end is 8-byte aligned for sd zeroing */

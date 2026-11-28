@@ -43,8 +43,14 @@ typedef u64 pte_t;
 #define SATP_MODE_SV39 (8ULL << 60)
 
 /* Kernel leaf PTE flags.  A and D pre-set to avoid hardware faults. */
-#define PTE_KERN_RWX (PTE_V | PTE_R | PTE_W | PTE_X | PTE_G | PTE_A | PTE_D)
+#define PTE_KERN_RX (PTE_V | PTE_R | PTE_X | PTE_G | PTE_A | PTE_D)
+#define PTE_KERN_R (PTE_V | PTE_R | PTE_G | PTE_A | PTE_D)
 #define PTE_KERN_RW (PTE_V | PTE_R | PTE_W | PTE_G | PTE_A | PTE_D)
+
+/* Kernel image layout from kernel.ld, each boundary 4 KiB aligned. */
+extern byte _text_start[];
+extern byte _etext[];
+extern byte _rodata_end[]; /* also the start of .data */
 
 static inline pte_t pte_make(u64 paddr, u64 flags)
 {
@@ -151,6 +157,51 @@ static void sv39_map_2m(pte_t *root, u64 addr, u64 flags)
     ALWAYS_ASSERT(l1_ok);
     pte_t *l1 = (pte_t *) pte_ppn_addr(root[i2]);
     l1[vpn1(addr)] = pte_make(addr, flags);
+}
+
+/* Leaf flags for one 4 KiB page of the kernel image region: text is RX, rodata
+ * (with the linker tables that follow it) is R, and data, bss, the embedded
+ * rootfs, and the slack up to the dynamic region are RW.
+ */
+static u64 kern_image_flags(u64 addr)
+{
+    if (addr >= (u64) (uptr) _text_start && addr < (u64) (uptr) _etext)
+        return PTE_KERN_RX;
+    if (addr >= (u64) (uptr) _etext && addr < (u64) (uptr) _rodata_end)
+        return PTE_KERN_R;
+    return PTE_KERN_RW;
+}
+
+/* Map one 2 MiB superpage of the kernel image region. A superpage whose pages
+ * all share one permission stays a superpage; one that straddles a section
+ * boundary gets an L0 table with per-page permissions. Boot only.
+ */
+static bool sv39_shatter_2m(pte_t *l1_entry);
+
+static void sv39_map_kern_image_2m(pte_t *root, u64 base)
+{
+    u64 flags = kern_image_flags(base);
+    bool uniform = true;
+    for (u64 a = base; a < base + SV39_SUPERPAGE && uniform; a += PAGE_SIZE)
+        uniform = kern_image_flags(a) == flags;
+    if (uniform) {
+        sv39_map_2m(root, base, flags);
+        return;
+    }
+
+    /* Map the superpage, shatter it, then give each page its own flags. The L0
+     * must come from the boot pool: kvalloc is not initialized yet.
+     */
+    ALWAYS_ASSERT(pt_pool_cursor + PAGE_SIZE <= pt_pool_end);
+    sv39_map_2m(root, base, PTE_KERN_RW);
+    pte_t *l1 = (pte_t *) pte_ppn_addr(root[vpn2(base)]);
+    bool shattered = sv39_shatter_2m(&l1[vpn1(base)]); /* boot pool */
+    ALWAYS_ASSERT(shattered);
+    pte_t *l0 = (pte_t *) pte_ppn_addr(l1[vpn1(base)]);
+    for (u64 k = 0; k < PT_ENTRIES; k++) {
+        u64 a = base + k * PAGE_SIZE;
+        l0[k] = pte_make(a, kern_image_flags(a));
+    }
 }
 
 /* Shatter a 2 MiB superpage into 512 individual 4 KiB PTEs.
@@ -497,15 +548,29 @@ struct byte_array paging_init(struct addr_mapping code_addrs,
     root_pt = pt_alloc_page();
     assert(root_pt);
 
-    /* Map the kernel code region with 2 MiB superpages. */
+    /* Map the kernel image region W^X: text RX, rodata R, the rest RW. Only
+     * superpages that straddle a section boundary are split into 4 KiB pages,
+     * which with the current layout is just the first one.
+     */
     u64 code_base = ALIGN_DOWN((u64) code_addrs.pbase, SV39_SUPERPAGE);
     u64 code_end =
         ALIGN_UP((u64) code_addrs.pbase + (u64) code_addrs.len, SV39_SUPERPAGE);
+    assert((u64) (uptr) _text_start >= code_base);
+    assert((u64) (uptr) _rodata_end <= code_end);
+    assert((u64) (uptr) _etext <= (u64) (uptr) _rodata_end);
+    assert(IS_ALIGNED((u64) (uptr) _etext, PAGE_SIZE));
+    assert(IS_ALIGNED((u64) (uptr) _rodata_end, PAGE_SIZE));
     for (u64 a = code_base; a < code_end; a += SV39_SUPERPAGE)
-        sv39_map_2m(root_pt, a, PTE_KERN_RWX);
+        sv39_map_kern_image_2m(root_pt, a);
 
     /* Map the dynamic region with 2 MiB superpages. */
     u64 dyn_base = ALIGN_DOWN((u64) dyn_addrs.pbase, SV39_SUPERPAGE);
+
+    /* A superpage shared with the image is already mapped, RW past _rodata_end;
+     * remapping it as one RW leaf would drop its W^X split.
+     */
+    assert((u64) (uptr) _rodata_end <= (u64) dyn_addrs.pbase);
+    dyn_base = MAX(dyn_base, code_end);
     u64 dyn_end =
         ALIGN_UP((u64) dyn_addrs.pbase + (u64) dyn_addrs.len, SV39_SUPERPAGE);
     for (u64 a = dyn_base; a < dyn_end; a += SV39_SUPERPAGE)

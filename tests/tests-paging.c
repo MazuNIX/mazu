@@ -524,3 +524,34 @@ static i32 selftest_pt_pool_distinct_regions(void)
     return 0;
 }
 DEFINE_SELFTEST(pt_pool_distinct_regions, selftest_pt_pool_distinct_regions);
+
+/* W^X for the kernel image: text must not be writable, rodata must be neither
+ * writable nor executable, and data must not be executable.
+ */
+static const u8 kimage_rodata_probe[32] = {1};
+static u64 kimage_data_probe = 1;
+
+static i32 selftest_kernel_image_wx(void)
+{
+    pte_t leaf;
+    SELFTEST_ASSERT(sv39_lookup_leaf(root_pt, (u64) (uptr) &paging_init, &leaf),
+                    1);
+    SELFTEST_ASSERT((leaf & PTE_X) && !(leaf & PTE_W), 2);
+
+    u64 ro = ALIGN_DOWN((u64) (uptr) kimage_rodata_probe, PAGE_SIZE);
+    SELFTEST_ASSERT(sv39_lookup_leaf(root_pt, ro, &leaf), 3);
+    SELFTEST_ASSERT((leaf & PTE_R) && !(leaf & (PTE_W | PTE_X)), 4);
+
+    /* The store keeps the compiler from promoting the probe to rodata. */
+    __atomic_add_fetch(&kimage_data_probe, 1, __ATOMIC_RELAXED);
+    u64 rw = ALIGN_DOWN((u64) (uptr) &kimage_data_probe, PAGE_SIZE);
+    SELFTEST_ASSERT(sv39_lookup_leaf(root_pt, rw, &leaf), 5);
+    SELFTEST_ASSERT((leaf & PTE_W) && !(leaf & PTE_X), 6);
+
+    /* The selftest table itself is read-only after link. */
+    u64 st = ALIGN_DOWN((u64) (uptr) &__selftest_user_page_mapping, PAGE_SIZE);
+    SELFTEST_ASSERT(sv39_lookup_leaf(root_pt, st, &leaf), 7);
+    SELFTEST_ASSERT(!(leaf & (PTE_W | PTE_X)), 8);
+    return 0;
+}
+DEFINE_SELFTEST(kernel_image_wx, selftest_kernel_image_wx);
