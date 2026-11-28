@@ -197,8 +197,12 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     bool in_memory = false;
     bool in_cpus = false;
     bool in_cpu = false;
-    int in_cpu_depth = 0; /* depth at which in_cpu was set */
-    bool has_reg = false; /* deferred reg data valid for this node */
+    int in_cpu_depth = 0;     /* depth at which in_cpu was set */
+    bool cpu_has_reg = false; /* reg seen on the current cpu@ node */
+    bool cpu_enabled = true;  /* status absent, "okay", or "ok" */
+    u64 cpu_hartid = 0;
+    u32 harts_dropped = 0; /* enabled harts beyond FDT_MAX_HARTS */
+    bool has_reg = false;  /* deferred reg data valid for this node */
     u64 node_reg_base = 0;
     u64 node_reg_size = 0;
     u32 node_interrupt = 0;
@@ -250,6 +254,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
             if (in_cpus && depth == 3 && str_starts_with(node_name, "cpu@")) {
                 in_cpu = true;
                 in_cpu_depth = depth;
+                cpu_has_reg = false;
+                cpu_enabled = true;
+                cpu_hartid = 0;
             }
 
             /* Detect /memory or /memory@<addr> node by name. */
@@ -287,8 +294,17 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
             if (in_plic && node_ndev != 0)
                 info->plic_nr_sources = node_ndev;
 
+            /* Record the hart ID from the cpu node's reg. Harts that are
+             * disabled (OpenSBI marks harts outside the S-mode domain this way)
+             * or whose ID does not fit in u32 are skipped.
+             */
             if (in_cpu && depth == in_cpu_depth) {
-                info->nr_harts++;
+                if (cpu_has_reg && cpu_enabled && cpu_hartid <= 0xffffffffULL) {
+                    if (info->nr_harts < FDT_MAX_HARTS)
+                        info->hartids[info->nr_harts++] = (u32) cpu_hartid;
+                    else
+                        harts_dropped++;
+                }
                 in_cpu = false;
             }
 
@@ -375,6 +391,14 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
                     break;
                 read_reg(prop_data, ac, sc, &node_reg_base, &node_reg_size);
                 has_reg = true;
+
+                /* has_reg is reset by the cpu node's interrupt-controller
+                 * child, so keep the hart ID in its own slot.
+                 */
+                if (in_cpu && depth == in_cpu_depth) {
+                    cpu_hartid = node_reg_base;
+                    cpu_has_reg = true;
+                }
                 break;
             }
 
@@ -387,6 +411,15 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
             /* Defer interrupts, committed at FDT_END_NODE. */
             if (str_eq(prop_name, "interrupts") && prop_len >= 4) {
                 node_interrupt = fdt32(prop_data);
+                break;
+            }
+
+            /* status on a cpu@ node. */
+            if (str_eq(prop_name, "status") && in_cpu &&
+                depth == in_cpu_depth) {
+                const char *st = (const char *) prop_data;
+                cpu_enabled = str_eq_n(st, prop_len, "okay") ||
+                              str_eq_n(st, prop_len, "ok");
                 break;
             }
 
@@ -418,6 +451,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     }
 
 done:
+    if (harts_dropped)
+        printk(KERN_WARNING, STR("fdt: %lu harts beyond %lu ignored\n"),
+               (u64) harts_dropped, (u64) FDT_MAX_HARTS);
     printk(KERN_INFO,
            STR("fdt: PLIC=0x%lx UART=0x%lx CLINT=0x%lx "
                "virtio=%lu timebase=%lu harts=%lu\n"),
@@ -426,3 +462,7 @@ done:
 
     return 0;
 }
+
+#if CONFIG_SEMIHOSTING
+#include __INC_TEST(fdt)
+#endif /* CONFIG_SEMIHOSTING */

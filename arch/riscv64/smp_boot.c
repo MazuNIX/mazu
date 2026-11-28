@@ -3,8 +3,9 @@
  * SMP secondary hart boot.
  *
  * _secondary_start() is the SBI HSM entry point for secondary harts.
- * smp_boot_secondaries() is called from kernel_init() after full init to bring
- * up secondary harts via SBI HSM.
+ * smp_map_harts() is called from kernel_init() right after fdt_parse() to bind
+ * logical CPU IDs to the hart IDs listed in the FDT. smp_boot_secondaries() is
+ * called after full init to bring those harts up via SBI HSM.
  *
  * Secondaries initialize their per-hart state and park in wfi until the CPU
  * scheduler is SMP-aware and assigns them runnable tasks.
@@ -33,6 +34,19 @@ static u64 _shared_satp;
 struct pcpu pcpu_array[MAX_CPUS] __aligned(64);
 char intr_stacks[MAX_CPUS][INTR_STACK_SIZE] __aligned(16);
 volatile u32 nr_cpus_online = 1; /* BSP is always online */
+
+/* Logical CPUs bound to a hart by smp_map_harts(), BSP included. Every hart
+ * below this index may come online, so the PLIC enable path covers them all.
+ */
+u32 nr_cpus_possible = 1;
+
+/* The PLIC has at most 15872 contexts and the S-mode context of hart h is 2 * h
+ * + 1, so a hart above this ID has no PLIC context to enable.
+ */
+#define SMP_MAX_PLIC_HARTID 7935U
+
+/* Wait at most this long for started secondaries to report online. */
+#define SECONDARY_ONLINE_TIMEOUT_MS 1000
 
 /* C portion of secondary init, called from _secondary_start asm. */
 static void __used secondary_init_c(struct pcpu *pc)
@@ -123,6 +137,33 @@ __attribute__((naked, section(".text"), noreturn)) void _secondary_start(void)
         "j     1b\n");
 }
 
+void smp_map_harts(void)
+{
+    /* _bsp_hartid is saved by _start (entry.c) - OpenSBI may pick any hart as
+     * the boot hart, not necessarily hart 0. pcpu_array[0] already holds it.
+     * Hart IDs need not be contiguous, so walk the FDT list rather than
+     * assuming hart i is logical CPU i.
+     */
+    extern u64 _bsp_hartid;
+    u32 bsp = (u32) _bsp_hartid;
+
+    u32 cpuid = 1;
+    for (u32 i = 0; i < board_info.nr_harts && cpuid < MAX_CPUS; i++) {
+        u32 h = board_info.hartids[i];
+        if (h == bsp || h > SMP_MAX_PLIC_HARTID)
+            continue;
+        bool dup = false;
+        for (u32 c = 1; c < cpuid && c < MAX_CPUS; c++)
+            dup = dup || pcpu_array[c].hartid == h;
+        if (dup)
+            continue; /* malformed FDT listing a hart twice */
+        pcpu_array[cpuid].hartid = h;
+        pcpu_array[cpuid].cpuid = cpuid;
+        cpuid++;
+    }
+    nr_cpus_possible = cpuid;
+}
+
 void smp_boot_secondaries(void)
 {
     if (!sbi_has_hsm) {
@@ -134,20 +175,9 @@ void smp_boot_secondaries(void)
     /* Save BSP's satp for secondaries to load. */
     __asm__ volatile("csrr %0, satp" : "=r"(_shared_satp));
 
-    u32 nr_harts = board_info.nr_harts;
-    if (nr_harts == 0)
-        nr_harts = 1; /* FDT parse may have failed */
-    if (nr_harts > MAX_CPUS)
-        nr_harts = MAX_CPUS;
-
-    /* _bsp_hartid is saved by _start (entry.c) - OpenSBI may pick any hart as
-     * the boot hart, not necessarily hart 0.
-     */
-    extern u64 _bsp_hartid;
-    u32 bsp = (u32) _bsp_hartid;
-
     printk(KERN_INFO, STR("SMP: %u harts, BSP=hart %u, MAX_CPUS=%u\n"),
-           (unsigned) nr_harts, (unsigned) bsp, (unsigned) MAX_CPUS);
+           (unsigned) board_info.nr_harts, (unsigned) pcpu_array[0].hartid,
+           (unsigned) MAX_CPUS);
 
     /* __boot_ap is the entry.c fallback array - secondaries that lost the hart
      * lottery spin on __boot_ap[hartid] until the BSP writes their pcpu pointer
@@ -155,60 +185,67 @@ void smp_boot_secondaries(void)
      */
     extern volatile u64 __boot_ap[];
 
+    /* Logical IDs stay dense: a hart that fails to start gives its slot to the
+     * next one, because nr_cpus_online-bounded loops assume CPUs
+     * 0..nr_cpus_online-1 are the online ones.
+     */
     u32 started = 0;
-    u32 cpuid = 1; /* logical CPU index for secondaries */
-    for (u32 i = 0; i < nr_harts; i++) {
-        if (i == bsp)
-            continue; /* skip the BSP */
+    u32 cpuid = 1;
+    for (u32 slot = 1; slot < nr_cpus_possible && slot < MAX_CPUS; slot++) {
+        u32 h = pcpu_array[slot].hartid; /* bound by smp_map_harts() */
+        struct pcpu *pc = &pcpu_array[cpuid];
 
-        if (cpuid >= MAX_CPUS || i >= 128)
-            break;
+        pc->hartid = h;
+        pc->cpuid = cpuid;
+        pc->intr_stack_top = (u64 *) &intr_stacks[cpuid][INTR_STACK_SIZE];
+        pc->online = false;
+        pc->idle = false;
+        pc->critnest = 0;
+        pc->pending_ipis = 0;
 
-        /* Initialize pcpu for this hart. */
-        pcpu_array[cpuid].hartid = i;
-        pcpu_array[cpuid].cpuid = cpuid;
-        pcpu_array[cpuid].intr_stack_top =
-            (u64 *) &intr_stacks[cpuid][INTR_STACK_SIZE];
-        pcpu_array[cpuid].online = false;
-        pcpu_array[cpuid].idle = false;
-        pcpu_array[cpuid].critnest = 0;
-        pcpu_array[cpuid].pending_ipis = 0;
-
-        struct sbiret ret = sbi_hart_start(i, (u64) (uptr) _secondary_start,
-                                           (u64) (uptr) &pcpu_array[cpuid]);
+        struct sbiret ret =
+            sbi_hart_start(h, (u64) (uptr) _secondary_start, (u64) (uptr) pc);
 
         if (ret.error == SBI_SUCCESS) {
             started++;
-        } else if (ret.error == SBI_ERR_ALREADY_AVAILABLE) {
+            cpuid++;
+        } else if (ret.error == SBI_ERR_ALREADY_AVAILABLE &&
+                   h < BOOT_AP_SLOTS) {
             /* Hart is running (spinning in the entry lottery loop). Release it
              * via __boot_ap.
              */
-            __atomic_store_n(&__boot_ap[i], (u64) (uptr) &pcpu_array[cpuid],
-                             __ATOMIC_RELEASE);
+            __atomic_store_n(&__boot_ap[h], (u64) (uptr) pc, __ATOMIC_RELEASE);
             started++;
+            cpuid++;
         } else {
             printk(KERN_WARNING, STR("SBI hart_start(%u) failed: %ld\n"),
-                   (unsigned) i, (long) ret.error);
+                   (unsigned) h, (long) ret.error);
         }
-        cpuid++;
     }
+
+    /* Harts that failed to start no longer need PLIC enables. Only the BSP and
+     * the harts just started are running, and every slot below cpuid holds one
+     * of them.
+     */
+    __atomic_store_n(&nr_cpus_possible, cpuid, __ATOMIC_RELEASE);
 
     if (started == 0) {
         printk(KERN_INFO, STR("SMP: no secondary harts started\n"));
         return;
     }
 
-    /* Busy-wait for secondaries to come online (timeout ~1s). */
+    /* Busy-wait for secondaries to come online, bounded by the timebase. */
     u32 expected = 1 + started;
-    for (u32 t = 0; t < 10000; t++) {
-        if (nr_cpus_online >= expected)
-            break;
-        for (volatile u32 d = 0; d < 10000; d++)
-            ; /* short spin delay */
-    }
+    u64 deadline =
+        time_rdtime() + time_ms_to_ticks(SECONDARY_ONLINE_TIMEOUT_MS);
+    while (__atomic_load_n(&nr_cpus_online, __ATOMIC_ACQUIRE) < expected &&
+           time_rdtime() < deadline)
+        ;
 
-    printk(KERN_INFO, STR("SMP: %u/%u harts online\n"),
-           (unsigned) nr_cpus_online, (unsigned) nr_harts);
+    u32 online = __atomic_load_n(&nr_cpus_online, __ATOMIC_ACQUIRE);
+    printk(online < nr_cpus_possible ? KERN_WARNING : KERN_INFO,
+           STR("SMP: %u/%u harts online\n"), (unsigned) online,
+           (unsigned) nr_cpus_possible);
 }
 
 /* IPI implementation */

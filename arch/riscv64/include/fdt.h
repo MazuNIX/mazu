@@ -14,6 +14,15 @@
 
 #define FDT_MAX_VIRTIO_SLOTS 8
 
+/* Secondaries that lose the entry.c hart lottery spin on __boot_ap[hartid],
+ * which has this many slots. A hart above it can still start through SBI HSM,
+ * but cannot be released from the lottery.
+ */
+#define BOOT_AP_SLOTS 128
+
+/* Hart IDs recorded from /cpus. */
+#define FDT_MAX_HARTS BOOT_AP_SLOTS
+
 struct fdt_board_info {
     u64 dram_base;
     u64 dram_size;
@@ -24,7 +33,8 @@ struct fdt_board_info {
     u64 virtio_base[FDT_MAX_VIRTIO_SLOTS];
     u32 virtio_irq[FDT_MAX_VIRTIO_SLOTS];
     u32 virtio_count;
-    u32 nr_harts;
+    u32 nr_harts;               /* enabled cpu@ nodes recorded */
+    u32 hartids[FDT_MAX_HARTS]; /* hart IDs from cpu@ reg, in FDT order */
     u64 timebase_freq;
 };
 

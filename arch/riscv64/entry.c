@@ -21,11 +21,15 @@
  * robustness against firmware that starts multiple harts.
  */
 
+#include <fdt.h>
 #include <mazu/base.h>
 
 extern void kernel_init(void) __attribute__((noreturn));
 
 #define BOOT_DATA(align) __section(".data") __aligned(align) __used
+
+/* Expand a macro before stringifying it, for use inside asm strings. */
+#define BOOT_XSTR(x) STRINGIFY(x)
 
 /* Boot stack: 16 KiB, 16-byte aligned, in .data. Stacks grow downward; sp is
  * initialized to &_boot_stack[sizeof(_boot_stack)].
@@ -54,7 +58,7 @@ u64 _bsp_hartid __asm__("_bsp_hartid") = 0;
  * .data to survive BSS zeroing.
  */
 BOOT_DATA(8)
-volatile u64 __boot_ap[128] __asm__("__boot_ap") = {0};
+volatile u64 __boot_ap[BOOT_AP_SLOTS] __asm__("__boot_ap") = {0};
 #endif
 
 /* Placed first in .text.entry so it lands exactly at the kernel load address
@@ -149,8 +153,8 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
          */
         "_secondary_spin:\n"
 #if CONFIG_SMP
-        /* Bounds check: __boot_ap has 128 slots.  Park if hartid >= 128. */
-        "li    t0, 128\n"
+        /* Bounds check: park if hartid >= BOOT_AP_SLOTS. */
+        "li    t0, " BOOT_XSTR(BOOT_AP_SLOTS) "\n"
         "bgeu  a0, t0, 5f\n"
         ".option push\n"
         ".option norelax\n"

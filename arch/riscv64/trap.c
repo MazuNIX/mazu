@@ -119,18 +119,20 @@ void trap_dump_diagnostic(const struct trap_frame *tf,
 #define PLIC_DEFAULT_BASE 0x0c000000UL
 
 /* PLIC context: each hart has 2 contexts (M-mode=2*hartid, S-mode=2*hartid+1).
- * The kernel runs in S-mode, so context = 2*hartid + 1.
+ * The kernel runs in S-mode, so context = 2*hartid + 1, where hartid is the
+ * physical hart ID in pcpu->hartid, not the logical CPU index.
  *
  * This matches QEMU virt layout used by kernel. Hardware with different PLIC
  * context layout would need FDT-driven discovery instead of fixed mapping.
  */
+static inline i32 plic_hart_context(u32 hartid)
+{
+    return (i32) (2 * hartid + 1);
+}
+
 static inline int plic_context(void)
 {
-#if CONFIG_SMP
-    return 2 * (int) get_hartid() + 1;
-#else
-    return 1; /* hart 0, S-mode */
-#endif
+    return plic_hart_context(get_hartid());
 }
 
 /* Runtime PLIC base, set from FDT or fallback in interrupt_init(). */
@@ -374,9 +376,10 @@ __attribute__((naked, aligned(4))) void _trap_entry(void)
 /* PLIC source management, used via the irqchip vtable. */
 
 /* Shared RMW helper for the PLIC enable bitmap. When 'enable' is true the bit
- * is set; otherwise it is cleared. On SMP, updates all S-mode contexts under
- * plic_enable_lock so concurrent calls on different IRQs in the same 32-bit
- * word do not lose updates.
+ * is set; otherwise it is cleared. On SMP, updates the S-mode context of every
+ * possible CPU's hart (pcpu->hartid, bound by smp_map_harts() before any source
+ * is enabled) under plic_enable_lock so concurrent calls on different IRQs in
+ * the same 32-bit word do not lose updates.
  */
 static void plic_set_enable(int irq, bool enable)
 {
@@ -386,14 +389,11 @@ static void plic_set_enable(int irq, bool enable)
     u32 word = (u32) irq / 32;
     u32 mask = (u32) BIT((u32) irq % 32);
 #if CONFIG_SMP
-    u32 nr = board_info.nr_harts;
-    if (nr == 0)
-        nr = 1;
-    if (nr > MAX_CPUS)
-        nr = MAX_CPUS;
+    extern u32 nr_cpus_possible;
     u64 lflags = spin_lock_irqsave(&plic_enable_lock);
-    for (u32 h = 0; h < nr; h++) {
-        int ctx = 2 * (int) h + 1;
+    u32 nr = __atomic_load_n(&nr_cpus_possible, __ATOMIC_ACQUIRE);
+    for (u32 c = 0; c < nr; c++) {
+        int ctx = plic_hart_context(pcpu_array[c].hartid);
         u32 old = mmio_read32(plic_enable(ctx, (int) word));
         u32 val = enable ? (old | mask) : (old & ~mask);
         mmio_write32(plic_enable(ctx, (int) word), val);

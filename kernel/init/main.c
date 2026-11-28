@@ -69,6 +69,7 @@ struct result virtio_blk_probe(void);
 #endif
 
 #if CONFIG_SMP
+void smp_map_harts(void);
 void smp_boot_secondaries(void);
 #endif
 
@@ -205,6 +206,12 @@ __noreturn void kernel_init(void)
      * Failure is non-fatal: consumers fall back to QEMU-virt defaults.
      */
     fdt_parse((void *) (uptr) _fdt_addr, &board_info);
+#if CONFIG_SMP
+    /* Bind logical CPUs to FDT hart IDs before arch_init enables any PLIC
+     * source, so the enable path sees every hart that may come online.
+     */
+    smp_map_harts();
+#endif
 
     /* arch_init() initializes the serial port / UART (so printk works
      * immediately after), the interrupt controller, and CSR hardening.
