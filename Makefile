@@ -13,7 +13,7 @@
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
-.PHONY: all clean distclean run check check-selftest check-smp indent
+.PHONY: all clean distclean run check check-selftest check-smp indent check-indent
 .PHONY: config defconfig oldconfig savedefconfig analyze install-hooks test-host
 
 DEBUG      ?= 0
@@ -37,7 +37,7 @@ include mk/kconfig.mk
 # Configuration (via Kconfiglib)
 ifeq ($(wildcard .config),)
 # Allow config targets to run without .config; all others require it.
-ifeq ($(filter config defconfig oldconfig clean distclean indent,$(MAKECMDGOALS)),)
+ifeq ($(filter config defconfig oldconfig clean distclean indent check-indent,$(MAKECMDGOALS)),)
 $(info No .config found; run 'make defconfig' first.)
 $(error .config required — see configs/ for available defconfigs)
 endif
@@ -466,18 +466,71 @@ analyze: $(HEADER_CONFIG) $(COMPDB)
 	@bash ./scripts/analyze.sh
 
 # --- Code formatting ----------------------------------------------------------
+#
+# C sources go through two passes: commentflow owns comment shape, then
+# clang-format owns code layout. Running each pass twice reaches a fixed
+# point. Assembly gets the commentflow pass only; clang-format never runs on
+# it. clang-format layout differs between major versions, so only version 22
+# (the one CI pins) is accepted.
 
-INDENT_C   := $(shell find arch drivers include kernel lib user tests -name '*.c' -o -name '*.h')
-INDENT_PY  := $(shell find scripts -maxdepth 1 -name '*.py')
-INDENT_SH  := $(shell find scripts -maxdepth 1 -name '*.sh')
-INDENT_LD  := $(shell find arch -name '*.ld')
+INDENT_C   = $(shell find arch drivers include kernel lib user tests -name '*.c' -o -name '*.h')
+INDENT_ASM = $(shell find arch drivers kernel lib user tests -name '*.S')
+INDENT_PY  = $(shell find scripts -maxdepth 1 -name '*.py')
+INDENT_SH  = $(shell find scripts -maxdepth 1 -name '*.sh')
+INDENT_LD  = $(shell find arch -name '*.ld')
+
+# check-indent covers tracked files only, so local scratch sources do not
+# report drift; outside a git checkout it falls back to the find lists.
+CHECK_SRC_DIRS := arch drivers include kernel lib user tests
+CHECK_C   = $(or $(wildcard $(shell git ls-files -- $(foreach d,$(CHECK_SRC_DIRS),'$(d)/*.c' '$(d)/*.h') 2>/dev/null)),$(INDENT_C))
+CHECK_ASM = $(or $(wildcard $(shell git ls-files -- $(foreach d,$(CHECK_SRC_DIRS),'$(d)/*.S') 2>/dev/null)),$(INDENT_ASM))
+
+# find_clang_format tries $$CLANG_FORMAT first and then falls back, so a stale
+# non-22 CLANG_FORMAT in the environment does not mask an installed 22. A
+# command-line CLANG_FORMAT=... still takes precedence.
+CLANG_FORMAT := $(shell bash -c '. scripts/common.sh && find_clang_format')
+COMMENTFLOW ?= $(shell command -v commentflow 2>/dev/null)
+COMMENTFLOW_HINT := commentflow not found; install it from https://github.com/sysprog21/commentflow
+
+define require-formatters
+	@if ! $(CLANG_FORMAT) --version 2>/dev/null | grep -qE 'version 22\.'; then \
+		echo "ERROR: clang-format 22 is required (install clang-format-22)" >&2; exit 1; \
+	fi
+	@if [ -z "$(COMMENTFLOW)" ]; then echo "ERROR: $(COMMENTFLOW_HINT)" >&2; exit 1; fi
+endef
 
 indent:
+	$(require-formatters)
 	@echo "  Formatting ..."
-	$(Q)clang-format -i $(INDENT_C)
+	$(Q)for pass in 1 2; do \
+		$(COMMENTFLOW) --to-blocks $(INDENT_C) $(INDENT_ASM) || exit 1; \
+		$(CLANG_FORMAT) -i $(INDENT_C) || exit 1; \
+	done
 	$(Q)black -q $(INDENT_PY)
 	$(Q)shfmt -i 4 -ci -w $(INDENT_SH)
 	$(Q)python3 scripts/indent_ld.py $(INDENT_LD)
+
+check-indent:
+	$(require-formatters)
+	$(Q)cfout=$$($(COMMENTFLOW) --to-blocks --dry-run $(CHECK_C) $(CHECK_ASM) 2>&1); \
+	cfrc=$$?; \
+	ckout=$$($(CLANG_FORMAT) --dry-run --Werror $(CHECK_C) 2>&1); \
+	ckrc=$$?; \
+	cf=$$(printf '%s\n' "$$cfout" | \
+		sed -n '/^commentflow: /d; /: no changes$$/d; s/^\([^:]*\):.*/\1/p'); \
+	ck=$$(printf '%s\n' "$$ckout" | \
+		sed -n 's/^\([^:]*\):[0-9]*:[0-9]*: error: .*/\1/p' | sort -u); \
+	for f in $$cf; do echo "  commentflow drift: $$f"; done; \
+	for f in $$ck; do echo "  clang-format drift: $$f"; done; \
+	if [ $$cfrc -ne 0 ]; then \
+		printf '%s\n' "$$cfout" | grep '^commentflow: ' >&2; \
+		echo "ERROR: commentflow failed (exit $$cfrc)" >&2; exit 1; \
+	fi; \
+	if [ $$ckrc -ne 0 ] && [ -z "$$ck" ]; then \
+		printf '%s\n' "$$ckout" >&2; \
+		echo "ERROR: clang-format failed (exit $$ckrc)" >&2; exit 1; \
+	fi; \
+	if [ -n "$$cf$$ck" ]; then echo "fix: make indent" >&2; exit 1; fi
 
 # --- Git hooks ----------------------------------------------------------------
 
