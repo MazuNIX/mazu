@@ -6,6 +6,15 @@
 
 #include "tests-common.h"
 
+/* L0 PTE for a mapped test address, without creating tables. */
+static pte_t *pt_test_pte(vaddr_t va)
+{
+    pte_t *pte;
+    assert(!sv39_walk_l0(root_pt, (u64) va, false, &pte).is_error);
+    assert(pte);
+    return pte;
+}
+
 static i32 selftest_user_page_mapping(void)
 {
     /* Allocates a physical page from kvalloc, maps it at a user address,
@@ -20,15 +29,16 @@ static i32 selftest_user_page_mapping(void)
     paddr_t paddr = result_paddr_t_checked(pa);
 
     vaddr_t uaddr = 0x10000; /* USER_CODE_BASE */
-    paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_EXEC);
+    assert(
+        !paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_EXEC).is_error);
 
-    pte_t *pte = sv39_walk_l0(root_pt, (u64) uaddr);
+    pte_t *pte = pt_test_pte(uaddr);
     assert(*pte & PTE_V);
     assert(*pte & PTE_U);
     assert(!(*pte & PTE_G));
     assert(*pte & PTE_X);
 
-    paging_unmap_page(uaddr);
+    assert(!paging_unmap_page(uaddr).is_error);
     kvalloc_free(page);
     return 0;
 }
@@ -47,22 +57,26 @@ static i32 selftest_wxn_enforcement(void)
 
     vaddr_t uaddr = 0x10000; /* USER_CODE_BASE */
 
-    /* W+X mapping for user pages should be rejected by W^X check.
-     * paging_map_page returns without mapping when W^X is violated.
+    /* Start from an unmapped address, so the check below proves that a rejected
+     * W+X request installs nothing.
      */
-    paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_RW | PT_FLAG_EXEC);
-
-    /* The page should NOT be mapped (W^X rejection). */
+    (void) paging_unmap_page(uaddr);
     pte_t leaf;
+    assert(!sv39_lookup_leaf(root_pt, (u64) uaddr, &leaf) || !(leaf & PTE_V));
+
+    /* W+X mapping for user pages should be rejected by W^X check, with EINVAL
+     * and without mapping anything.
+     */
+    struct result wx =
+        paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_RW | PT_FLAG_EXEC);
+    assert(wx.is_error && wx.code == EINVAL);
     bool found = sv39_lookup_leaf(root_pt, (u64) uaddr, &leaf);
-    if (found && (leaf & PTE_V)) {
-        /* If it was mapped from a prior test, clean up. */
-        paging_unmap_page(uaddr);
-    }
+    assert(!found || !(leaf & PTE_V));
 
     /* R+X (no W) should succeed. */
-    paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_EXEC);
-    pte_t *pte = sv39_walk_l0(root_pt, (u64) uaddr);
+    assert(
+        !paging_map_page(uaddr, paddr, PT_FLAG_USER | PT_FLAG_EXEC).is_error);
+    pte_t *pte = pt_test_pte(uaddr);
     assert(*pte & PTE_V);
     assert(*pte & PTE_X);
     assert(!(*pte & PTE_W));
@@ -73,7 +87,7 @@ static i32 selftest_wxn_enforcement(void)
     assert(*pte & PTE_W);
     assert(!(*pte & PTE_X));
 
-    paging_unmap_page(uaddr);
+    assert(!paging_unmap_page(uaddr).is_error);
     kvalloc_free(page);
     return 0;
 }
@@ -219,7 +233,8 @@ static bool tlb_round_start(paddr_t paddr, sched_callback_func_t fn)
     tlb_released = false;
     tlb_unmap_started = false;
     tlb_main_cpu = get_cpuid();
-    paging_map_page((vaddr_t) TLB_TEST_VA, paddr, PT_FLAG_RW);
+    if (paging_map_page((vaddr_t) TLB_TEST_VA, paddr, PT_FLAG_RW).is_error)
+        return false;
     return !sched_create_task(fn, NULL).is_error;
 }
 
@@ -285,9 +300,227 @@ static i32 selftest_tlb_remote_shootdown(void)
     /* paging_unmap_page returns only after every busy hart acknowledged, so the
      * page may go back to kvalloc.
      */
-    paging_unmap_page((vaddr_t) TLB_TEST_VA);
+    SELFTEST_ASSERT(!paging_unmap_page((vaddr_t) TLB_TEST_VA).is_error, 14);
     kvalloc_free(page);
     return rc;
 }
 DEFINE_SELFTEST(tlb_remote_shootdown, selftest_tlb_remote_shootdown);
 #endif /* CONFIG_SMP */
+
+/* Unmapping an address that has no tables must not allocate any. */
+static i32 selftest_pt_unmap_no_alloc(void)
+{
+    sz before = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+    /* vpn2 = 255 is outside every identity, user, and test window. */
+    SELFTEST_ASSERT(!paging_unmap_page((vaddr_t) 0x3fc0000000ULL).is_error, 1);
+    SELFTEST_ASSERT(__atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED) == before,
+                    2);
+    return 0;
+}
+DEFINE_SELFTEST(pt_unmap_no_alloc, selftest_pt_unmap_no_alloc);
+
+
+/* Create and destroy 100 kernel tasks whose stacks fall in distinct 2 MiB
+ * regions. Before each task, task-sized fillers are allocated until the next
+ * block of that size lands in a new region; that block is freed so the task
+ * takes it. Each task records its guard address, and the test counts how many
+ * distinct regions the guards actually spanned. Every new region shatters a
+ * superpage for the guard hole, far past the old 32-page pool.
+ */
+#define PT_TASKS 100
+
+static u64 pt_task_guard[PT_TASKS];
+static volatile bool pt_task_release;
+static volatile i32 pt_task_started;
+static volatile i32 pt_task_finished;
+static byte *pt_filler_head; /* fillers chained through their first word */
+
+static void pt_task_cb(void *ctx)
+{
+    sz idx = (sz) (uptr) ctx;
+    pt_task_guard[idx] = (u64) (uptr) get_pcpu()->curthread->guard;
+    __atomic_add_fetch(&pt_task_started, 1, __ATOMIC_RELEASE);
+    /* Rare wakeups: the main task runs at idle priority. */
+    while (!__atomic_load_n(&pt_task_release, __ATOMIC_ACQUIRE))
+        sleep_ms(time_ms_new(100));
+    __atomic_add_fetch(&pt_task_finished, 1, __ATOMIC_RELEASE);
+}
+
+static u64 pt_guard_region(byte *task_mem)
+{
+    return ALIGN_DOWN(
+        (u64) (uptr) task_mem + offsetof(struct sched_task, guard),
+        SV39_SUPERPAGE);
+}
+
+/* Allocate fillers until a task-sized block would put the guard outside every
+ * region in [0, n).
+ *
+ * Returns false if memory runs out first.
+ */
+static bool pt_fill_to_new_region(sz n)
+{
+    for (i32 tries = 0; tries < 1024; tries++) {
+        struct option_byte_array ba = kvalloc_alloc(sizeof(struct sched_task),
+                                                    alignof(struct sched_task));
+        if (ba.is_none)
+            return false;
+        byte *mem = option_byte_array_checked(ba).dat;
+        u64 r = pt_guard_region(mem);
+        bool seen = false;
+        for (sz j = 0; j < n && !seen; j++)
+            seen = ALIGN_DOWN(pt_task_guard[j], SV39_SUPERPAGE) == r;
+        if (!seen) {
+            kvalloc_free(option_byte_array_checked(ba));
+            return true;
+        }
+        *(byte **) mem = pt_filler_head;
+        pt_filler_head = mem;
+    }
+    return false;
+}
+
+static void pt_free_fillers(void)
+{
+    while (pt_filler_head) {
+        byte *mem = pt_filler_head;
+        pt_filler_head = *(byte **) mem;
+        kvalloc_free(byte_array_new(mem, sizeof(struct sched_task)));
+    }
+}
+
+static sz pt_task_distinct_regions(sz n)
+{
+    sz distinct = 0;
+    for (sz i = 0; i < n; i++) {
+        u64 r = ALIGN_DOWN(pt_task_guard[i], SV39_SUPERPAGE);
+        bool seen = false;
+        for (sz j = 0; j < i && !seen; j++)
+            seen = ALIGN_DOWN(pt_task_guard[j], SV39_SUPERPAGE) == r;
+        distinct += !seen;
+    }
+    return distinct;
+}
+
+/* Number of recorded guards that are mapped again, i.e. whose task has been
+ * finalized.
+ */
+static sz pt_task_guards_mapped(sz n)
+{
+    sz mapped = 0;
+    for (sz i = 0; i < n; i++) {
+        pte_t leaf;
+        mapped += sv39_lookup_leaf(root_pt, pt_task_guard[i], &leaf);
+    }
+    return mapped;
+}
+
+static i32 selftest_pt_task_regions(void)
+{
+    pt_task_release = false;
+    pt_task_started = 0;
+    pt_task_finished = 0;
+    pt_filler_head = NULL;
+    sz before = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+
+    sz n = 0;
+    i32 rc = 0;
+    for (; n < PT_TASKS; n++) {
+        pt_task_guard[n] = 0;
+        if (!pt_fill_to_new_region(n) ||
+            sched_create_task(pt_task_cb, (void *) (uptr) n).is_error)
+            break;
+        /* The guard address is known once the task has run. */
+        if (selftest_poll_count(&pt_task_started, (i32) n + 1, 400, 1)) {
+            n++;
+            break;
+        }
+    }
+    if (n != PT_TASKS || pt_task_started != (i32) n)
+        rc = 1;
+    sz distinct = pt_task_distinct_regions(n);
+    sz peak = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+
+    /* Destroy: release the tasks and wait until they have been reaped, which
+     * sched_task_finalize_free makes visible by mapping the guard page back
+     * before the memory returns to kvalloc. Each hart parks its most recent
+     * dead task in a one-slot deferred-free queue until the next exit there, so
+     * up to one task per hart may still be pending.
+     */
+    __atomic_store_n(&pt_task_release, true, __ATOMIC_RELEASE);
+    if (selftest_poll_count(&pt_task_finished, pt_task_started, 400, 5) && !rc)
+        rc = 2;
+    bool reaped = false;
+    for (i32 i = 0; i < 400 && !reaped; i++) {
+        reaped = pt_task_guards_mapped(n) + nr_cpus_online >= n;
+        if (!reaped)
+            sleep_ms(time_ms_new(5));
+    }
+    if (!reaped && !rc)
+        rc = 3;
+    sz after = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+    pt_free_fillers();
+    SELFTEST_ASSERT(rc == 0, rc);
+
+    /* Every stack must have landed in its own region, or the test proves less
+     * than it claims about pool pressure.
+     */
+    SELFTEST_ASSERT(distinct == PT_TASKS, 4);
+
+    /* Bounded: at most one new L0 per region the stacks touched, and tearing
+     * the tasks down allocates nothing.
+     */
+    SELFTEST_ASSERT(peak - before <= distinct, 5);
+    SELFTEST_ASSERT(after == peak, 6);
+    return 0;
+}
+DEFINE_SELFTEST(pt_task_regions, selftest_pt_task_regions);
+
+/* Page-table pool pressure: punch one guard-style hole in each of 100 distinct
+ * 2 MiB regions, as task stacks spread across the heap would. Each hole
+ * shatters a superpage and needs its own L0 table, three times the size of the
+ * boot pool. Usage must grow by at most one table per region, and a second pass
+ * over the same regions must not grow it at all. Defined after pt_task_regions
+ * so that test does its own shattering.
+ */
+#define PT_GATE_REGIONS 100
+
+static struct byte_array pt_gate_blocks[PT_GATE_REGIONS];
+
+static i32 pt_gate_punch_holes(sz n)
+{
+    for (sz i = 0; i < n; i++) {
+        /* Disjoint 2 MiB blocks start in distinct 2 MiB regions. */
+        vaddr_t va = (vaddr_t) pt_gate_blocks[i].dat;
+        SELFTEST_ASSERT(!paging_unmap_page(va).is_error, 2);
+        SELFTEST_ASSERT(!paging_map_page(va, (paddr_t) va, PT_FLAG_RW).is_error,
+                        3);
+    }
+    return 0;
+}
+
+static i32 selftest_pt_pool_distinct_regions(void)
+{
+    sz n = 0;
+    for (; n < PT_GATE_REGIONS; n++) {
+        struct option_byte_array ba = kvalloc_alloc(SV39_SUPERPAGE, PAGE_SIZE);
+        if (ba.is_none)
+            break;
+        pt_gate_blocks[n] = option_byte_array_checked(ba);
+    }
+
+    sz before = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+    i32 rc = n == PT_GATE_REGIONS ? pt_gate_punch_holes(n) : 1;
+    sz after_first = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+    if (rc == 0)
+        rc = pt_gate_punch_holes(n);
+    sz after_second = __atomic_load_n(&pt_pages_used, __ATOMIC_RELAXED);
+
+    for (sz i = 0; i < n; i++)
+        kvalloc_free(pt_gate_blocks[i]);
+    SELFTEST_ASSERT(rc == 0, rc);
+    SELFTEST_ASSERT(after_first - before <= PT_GATE_REGIONS, 4);
+    SELFTEST_ASSERT(after_second == after_first, 5);
+    return 0;
+}
+DEFINE_SELFTEST(pt_pool_distinct_regions, selftest_pt_pool_distinct_regions);

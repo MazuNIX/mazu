@@ -41,23 +41,30 @@ struct addr_mapping {
 struct byte_array paging_init(struct addr_mapping code_addrs,
                               struct addr_mapping dyn_addrs);
 
-/* Unmap a single 4 KiB page. Shatters the enclosing 2 MiB superpage if needed.
- * Returns only after every hart has dropped its translation, so the caller may
- * free the backing page.
+/* Unmap a single 4 KiB page. Shatters the enclosing 2 MiB superpage if needed
+ * but never creates tables for an unmapped range. On success it returns only
+ * after every hart has dropped its translation, so the caller may free the
+ * backing page.
+ *
+ * Returns ENOMEM, leaving the page mapped, if a shatter needs a page-table page
+ * that cannot be allocated.
  */
-void paging_unmap_page(vaddr_t vaddr);
+struct result paging_unmap_page(vaddr_t vaddr);
 
 /* Unmap and flush only this hart. The caller must call paging_flush_remote()
  * before freeing the backing page; batch teardown uses this to pay one
- * shootdown for many pages.
+ * shootdown for many pages. Same errors as paging_unmap_page().
  */
-void paging_unmap_page_nosync(vaddr_t vaddr);
+struct result paging_unmap_page_nosync(vaddr_t vaddr);
 
-/* Re-map a single 4 KiB page with the given permissions (PT_FLAG_* bits).
- * Shatters the enclosing superpage on demand if not already shattered. Only R/W
- * permissions are supported; mappings are always non-executable.
+/* Map a single 4 KiB page with the given permissions (PT_FLAG_* bits),
+ * shattering a covering superpage or creating tables on demand.
+ *
+ * Returns ENOMEM if a page-table page cannot be allocated and EINVAL for a user
+ * W+X request. Cannot fail when the page's L0 table already exists, as when
+ * restoring a guard page that was unmapped earlier.
  */
-void paging_map_page(vaddr_t vaddr, paddr_t paddr, u16 perms);
+struct result paging_map_page(vaddr_t vaddr, paddr_t paddr, u16 perms);
 
 /* Update the permission flags of an already-mapped 4 KiB page without changing
  * the physical address. Used by the loader to transition code pages from R+W

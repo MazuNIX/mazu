@@ -440,13 +440,23 @@ static void sched_task_cancel_runtime(struct sched_task *dead)
 #endif
 }
 
+/* Map a task's guard page back before its memory returns to kvalloc. The
+ * guard's L0 table was created when it was unmapped, so this cannot fail.
+ */
+static void sched_task_restore_guard(struct sched_task *task)
+{
+    ALWAYS_ASSERT(!paging_map_page((vaddr_t) task->guard, (paddr_t) task->guard,
+                                   PT_FLAG_RW)
+                       .is_error);
+}
+
 /* Final teardown: poison magic, restore the guard page, free the task struct.
  * Caller must guarantee no other reader holds a reference.
  */
 static void sched_task_finalize_free(struct sched_task *dead)
 {
     dead->magic = 0xDEADDEADU;
-    paging_map_page((vaddr_t) dead->guard, (paddr_t) dead->guard, PT_FLAG_RW);
+    sched_task_restore_guard(dead);
     kvalloc_free(byte_array_new((void *) dead, sizeof(*dead)));
 }
 
@@ -985,9 +995,14 @@ static struct sched_task *sched_task_alloc_init(void)
         0);
 
     /* Unmap the guard page at the bottom of the stack allocation. Stack
-     * overflow now triggers a page fault instead of silent corruption.
+     * overflow now triggers a page fault instead of silent corruption. The
+     * unmap shatters a superpage the first time a stack lands in a 2 MiB region
+     * and fails only if that page-table page cannot be allocated.
      */
-    paging_unmap_page((vaddr_t) task->guard);
+    if (paging_unmap_page((vaddr_t) task->guard).is_error) {
+        kvalloc_free(option_byte_array_checked(task_mem_opt));
+        return NULL;
+    }
 
     task->magic = TASK_MAGIC;
     task->td_affinity = -1;
@@ -1156,7 +1171,8 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
      */
     vaddr_t guard_va = (vaddr_t) stack_bottom - PAGE_SIZE;
     if ((uptr) guard_va >= (uptr) p->va_code_base)
-        paging_unmap_page(guard_va);
+        /* Never allocates: a missing L0 means no PTE to clear. */
+        ALWAYS_ASSERT(!paging_unmap_page(guard_va).is_error);
 
     /* Register stack VMA for user-pointer validation. */
     i32 vma_rc = proc_add_vma(p, stack_bottom, USER_STACK_SIZE,
@@ -1199,8 +1215,7 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
         proc_table_unlock_irqrestore(pflags);
         if (!ok) {
             task->proc = NULL;
-            paging_map_page((vaddr_t) task->guard, (paddr_t) task->guard,
-                            PT_FLAG_RW);
+            sched_task_restore_guard(task);
             kvalloc_free(byte_array_new((void *) task, sizeof(*task)));
             return result_error(EAGAIN);
         }
@@ -1216,8 +1231,7 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
         proc_table_unlock_irqrestore(pflags);
         if (token >= 0)
             (void) cap_drop_token(p, (u64) token);
-        paging_map_page((vaddr_t) task->guard, (paddr_t) task->guard,
-                        PT_FLAG_RW);
+        sched_task_restore_guard(task);
         kvalloc_free(byte_array_new((void *) task, sizeof(*task)));
         return result_error((u16) (-thread_handle));
     }
@@ -1275,7 +1289,8 @@ i32 sched_create_user_thread(struct proc *p,
     }
     vaddr_t guard_va = (vaddr_t) stack_bottom - PAGE_SIZE;
     if ((uptr) guard_va >= (uptr) p->va_code_base)
-        paging_unmap_page(guard_va);
+        /* Never allocates: a missing L0 means no PTE to clear. */
+        ALWAYS_ASSERT(!paging_unmap_page(guard_va).is_error);
 
     i32 vma_rc = proc_add_vma(p, stack_bottom, USER_STACK_SIZE,
                               VMA_PERM_READ | VMA_PERM_WRITE);
@@ -1327,8 +1342,7 @@ i32 sched_create_user_thread(struct proc *p,
         proc_table_unlock_irqrestore(pflags);
         if (!ok) {
             task->proc = NULL;
-            paging_map_page((vaddr_t) task->guard, (paddr_t) task->guard,
-                            PT_FLAG_RW);
+            sched_task_restore_guard(task);
             kvalloc_free(byte_array_new((void *) task, sizeof(*task)));
             rollback_user_thread_stack(p, stack_bottom, stack_top_va);
             return -(i32) EAGAIN;
@@ -1344,8 +1358,7 @@ i32 sched_create_user_thread(struct proc *p,
         proc_table_unlock_irqrestore(pflags);
         if (token >= 0)
             (void) cap_drop_token(p, (u64) token);
-        paging_map_page((vaddr_t) task->guard, (paddr_t) task->guard,
-                        PT_FLAG_RW);
+        sched_task_restore_guard(task);
         kvalloc_free(byte_array_new((void *) task, sizeof(*task)));
         return thread_handle;
     }

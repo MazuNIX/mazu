@@ -610,7 +610,11 @@ struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)
     }
     paddr_t pa = result_paddr_t_checked(pa_res);
 
-    paging_map_page(vaddr, pa, perms);
+    struct result mr = paging_map_page(vaddr, pa, perms);
+    if (mr.is_error) {
+        kvalloc_free(page_ba);
+        return mr;
+    }
 
     p->user_pages[p->n_user_pages].paddr = pa;
     p->user_pages[p->n_user_pages].vaddr = vaddr;
@@ -626,9 +630,13 @@ bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
         if (p->user_pages[i].vaddr != vaddr)
             continue;
 
-        paging_unmap_page(vaddr);
+        /* A user page sits in an existing L0 table, so the unmap cannot need a
+         * shatter. If it ever fails, leak the page rather than free it while it
+         * is still mapped.
+         */
+        bool unmapped = !paging_unmap_page(vaddr).is_error;
         struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
-        if (!va.is_error) {
+        if (unmapped && !va.is_error) {
             vaddr_t kva = result_vaddr_t_checked(va);
             kvalloc_free(byte_array_new((byte *) kva, PAGE_SIZE));
         }
@@ -647,12 +655,19 @@ void proc_free_user_pages(struct proc *p)
     assert(p);
 
     /* Unmap everything, then one shootdown for the whole teardown, then free:
-     * no page returns to kvalloc while another hart can still reach it.
+     * no page returns to kvalloc while another hart can still reach it. A page
+     * whose unmap failed stays mapped, so it is leaked rather than freed (see
+     * proc_unmap_user_page); clearing its paddr marks it.
      */
-    for (sz i = 0; i < p->n_user_pages; i++)
-        paging_unmap_page_nosync(p->user_pages[i].vaddr);
-    paging_flush_remote(0);
     for (sz i = 0; i < p->n_user_pages; i++) {
+        if (paging_unmap_page_nosync(p->user_pages[i].vaddr).is_error)
+            p->user_pages[i].paddr = 0;
+    }
+    if (p->n_user_pages != 0) /* an empty or failed process mapped nothing */
+        paging_flush_remote(0);
+    for (sz i = 0; i < p->n_user_pages; i++) {
+        if (p->user_pages[i].paddr == 0)
+            continue;
         /* Convert paddr back to vaddr for kvalloc_free (identity-mapped). */
         struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
         if (!va.is_error) {
