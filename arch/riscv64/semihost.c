@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit semihosting implementation.
+/*
+ * RISC-V 64-bit semihosting implementation.
  *
  * The RISC-V semihosting specification mandates a 3-instruction trap sequence
  * (slli/ebreak/srai) aligned to 16 bytes. QEMU recognizes this pattern as a
@@ -13,8 +14,8 @@
 /* Trap primitives
  *
  * Use extended asm with explicit register constraints so the compiler cannot
- * eliminate the parameter stores via dead-store elimination. The .align 4
- * (= 16-byte) inside the asm satisfies the semihosting alignment requirement.
+ * eliminate the parameter stores via dead-store elimination. The .align 4 (=
+ * 16-byte) inside the asm satisfies the semihosting alignment requirement.
  */
 
 u64 semihost_call(u64 op, void *params)

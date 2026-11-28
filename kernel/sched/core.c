@@ -25,20 +25,20 @@
  *   wq->lock  ->  pcpu_runq_lock[cpu]  (never reversed)
  *   sched_lock  ->  pcpu_runq_lock[cpu]  (never reversed)
  *
- * pcpu_runq_lock[cpu] protects: pcpu_runq[cpu][], pcpu_runq_bitmap[cpu],
- * and run-queue membership on that CPU.
+ * pcpu_runq_lock[cpu] protects: pcpu_runq[cpu][], pcpu_runq_bitmap[cpu], and
+ * run-queue membership on that CPU.
  *
  * sched_lock protects: global_sleep_list, global_next_id.
  *
- * Per-hart fields (curthread, idle, need_resched, sched_deferred_free)
- * are accessed without lock - each hart writes only its own slot.
+ * Per-hart fields (curthread, idle, need_resched, sched_deferred_free) are
+ * accessed without lock - each hart writes only its own slot.
  *
- * Idle-steal: a hart may spin_trylock another hart's pcpu_runq_lock
- * to pull migratable tasks.  trylock prevents deadlock when two harts
- * attempt to steal from each other simultaneously.
+ * Idle-steal: a hart may spin_trylock another hart's pcpu_runq_lock to pull
+ * migratable tasks. trylock prevents deadlock when two harts attempt to steal
+ * from each other simultaneously.
  *
- * ISR context may acquire pcpu_runq_lock via spin_lock (not irqsave)
- * because ISRs already run with interrupts disabled on this hart.
+ * ISR context may acquire pcpu_runq_lock via spin_lock (not irqsave) because
+ * ISRs already run with interrupts disabled on this hart.
  */
 static bool global_sched_initialized;
 spinlock_t sched_lock = SPINLOCK_INITIALIZER;
@@ -47,9 +47,9 @@ static struct sched_task global_main_task;
 static u16 global_next_id;
 static struct list_head global_sleep_list;
 
-/* Per-CPU run queues and bitmaps.  Each hart has its own set of priority-
- * sorted run queues, protected by pcpu_runq_lock[cpu].  This eliminates
- * the global sched_lock bottleneck on the scheduler hot path.
+/* Per-CPU run queues and bitmaps. Each hart has its own set of priority-sorted
+ * run queues, protected by pcpu_runq_lock[cpu]. This eliminates the global
+ * sched_lock bottleneck on the scheduler hot path.
  */
 static struct list_head pcpu_runq[MAX_CPUS][CONFIG_SCHED_NPRIO];
 static u32 pcpu_runq_bitmap[MAX_CPUS];
@@ -59,16 +59,16 @@ static_assert(CONFIG_SCHED_NPRIO <= U32_WIDTH,
               "CONFIG_SCHED_NPRIO must fit "
               "runq_bitmap width");
 
-/* Per-hart idle tasks.  BSP uses idle_tasks[0], secondaries use
- * idle_tasks[cpuid].  Statically allocated so they don't need
- * guard-page unmapping.
+/* Per-hart idle tasks. BSP uses idle_tasks[0], secondaries use
+ * idle_tasks[cpuid]. Statically allocated so they don't need guard-page
+ * unmapping.
  */
 static struct sched_task idle_tasks[MAX_CPUS];
 
-/* Deferred cleanup: a terminating task can't free its own memory (the
- * trapframe is still referenced on return from trap_dispatch).  The
- * next context switch via sched_schedule() does the actual free.
- * Per-hart slot avoids SMP races (each hart only writes its own).
+/* Deferred cleanup: a terminating task can't free its own memory (the trapframe
+ * is still referenced on return from trap_dispatch). The next context switch
+ * via sched_schedule() does the actual free. Per-hart slot avoids SMP races
+ * (each hart only writes its own).
  */
 static struct sched_task *sched_deferred_free[MAX_CPUS];
 
@@ -78,8 +78,8 @@ static struct sched_task *sched_deferred_free[MAX_CPUS];
 static u64 sched_wakeup_latency_max_us;
 static u64 sched_wakeup_latency_hist[6];
 
-/* Default time-slice quanta per priority level (in timer ticks, ~10ms each).
- * 0 is reserved for the per-hart idle thread; all runnable work is
+/* Default time-slice quanta per priority level (in timer ticks, ~10ms each). 0
+ * is reserved for the per-hart idle thread; all runnable work is
  * timer-preemptible.
  */
 static const u16 sched_default_quantum[CONFIG_SCHED_NPRIO] = {
@@ -106,10 +106,10 @@ static inline u64 sched_deadline_saturate(u64 now, u64 qticks)
 }
 
 /* Per-CPU run queue ops
-
- * Select the best CPU for a task that needs to be enqueued.
- * Pinned tasks go to their affinity CPU.  Previously-run tasks go back
- * to their last CPU for cache warmth.  New tasks go to the caller's CPU.
+ *
+ * Select the best CPU for a task that needs to be enqueued. Pinned tasks go to
+ * their affinity CPU. Previously-run tasks go back to their last CPU for cache
+ * warmth. New tasks go to the caller's CPU.
  */
 static u32 sched_select_cpu(struct sched_task *task)
 {
@@ -121,18 +121,17 @@ static u32 sched_select_cpu(struct sched_task *task)
     return get_cpuid();
 }
 
-/* Internal: enqueue task to a specific CPU's run queue.
- * Caller holds pcpu_runq_lock[cpu].
+/* Internal: enqueue task to a specific CPU's run queue. Caller holds
+ * pcpu_runq_lock[cpu].
  */
 static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
 {
     assert(task->td_prio < CONFIG_SCHED_NPRIO);
 
-    /* Guard against double-enqueue: if the node is already linked into
-     * a run queue (e.g., a callout callback enqueued this task during
-     * the current ISR), skip the insert.  After list_del_init in
-     * sched_pick_next_local, the node is self-referential; after
-     * list_add_tail it points elsewhere.
+    /* Guard against double-enqueue: if the node is already linked into a run
+     * queue (e.g., a callout callback enqueued this task during the current
+     * ISR), skip the insert. After list_del_init in sched_pick_next_local, the
+     * node is self-referential; after list_add_tail it points elsewhere.
      */
     if (task->sleep_list.next != &task->sleep_list)
         return;
@@ -145,9 +144,9 @@ static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
     }
 #endif
 
-    /* Domain budget check: don't enqueue if the task's domain is
-     * depleted.  The refill callout will re-enqueue when active.
-     * Cache the pointer: concurrent sched_domain_detach may clear it.
+    /* Domain budget check: don't enqueue if the task's domain is depleted. The
+     * refill callout will re-enqueue when active. Cache the pointer: concurrent
+     * sched_domain_detach may clear it.
      */
     struct sched_domain *dom = __atomic_load_n(&task->domain, __ATOMIC_RELAXED);
     if (dom &&
@@ -178,23 +177,24 @@ static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
     if (pc->nr_sched_ops > pc->max_sched_ops)
         pc->max_sched_ops = pc->nr_sched_ops;
 
-    /* Signal reschedule on the target CPU if the enqueued task has
-     * higher priority than what that CPU is currently running.
+    /* Signal reschedule on the target CPU if the enqueued task has higher
+     * priority than what that CPU is currently running.
      */
     if (cur && task->td_prio > cur->td_prio)
         __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
 
     /* Tick restart: a second task became runnable at the current task's
-     * priority on the target CPU.  If that CPU's current task's quantum
-     * callout is NOT armed, arm it now so preemption is re-enabled.
+     * priority on the target CPU. If that CPU's current task's quantum callout
+     * is NOT armed, arm it now so preemption is re-enabled.
      */
     if (cur && cur->td_quantum > 0 && cur->td_prio == task->td_prio &&
         !callout_pending(&cur->td_quantum_callout)) {
         u64 qticks = time_ms_to_ticks((u64) cur->td_quantum * 10);
         callout_set_ticks(&cur->td_quantum_callout, qticks, quantum_callout_cb,
                           cur);
-        /* Update preemption deadline on local hart only.  For remote
-         * CPUs the IPI below will trigger re-evaluation.
+
+        /* Update preemption deadline on local hart only. For remote CPUs the
+         * IPI below will trigger re-evaluation.
          */
         if (cpu == get_cpuid()) {
             u64 now = time_rdtime();
@@ -204,17 +204,16 @@ static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
     }
 
 #if CONFIG_SMP
-    /* If the target CPU is remote, send an IPI to trigger reschedule.
-     * Skip IPI for idle-priority tasks to avoid ping-pong between
-     * idle harts.  Track remote wakeups for telemetry.
+    /* If the target CPU is remote, send an IPI to trigger reschedule. Skip IPI
+     * for idle-priority tasks to avoid ping-pong between idle harts. Track
+     * remote wakeups for telemetry.
      */
     if (task->td_prio > SCHED_PRIO_IDLE && cpu != get_cpuid()) {
 #if CONFIG_SCHED_DEADLINE
-        /* RT-aware IPI filtering: skip IPI if the target hart
-         * is running an RT task, unless:
-         * (a) the new task is a DL task with an earlier deadline, or
-         * (b) the new task has higher fixed priority, or
-         * (c) the new task is also DL (always worth re-evaluating).
+        /* RT-aware IPI filtering: skip IPI if the target hart is running an RT
+         * task, unless: (a) the new task is a DL task with an earlier deadline,
+         * or (b) the new task has higher fixed priority, or (c) the new task is
+         * also DL (always worth re-evaluating).
          */
         struct pcpu *tpc = &pcpu_array[cpu];
         bool skip = false;
@@ -241,15 +240,15 @@ static void sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
 #endif
 }
 
-/* Public: enqueue a task to an appropriate CPU's run queue.
- * Handles locking internally.  Called from waitqueue wake, sleep
- * callout callback, and new task creation paths.
+/* Public: enqueue a task to an appropriate CPU's run queue. Handles locking
+ * internally. Called from waitqueue wake, sleep callout callback, and new task
+ * creation paths.
  */
 void sched_enqueue_ready(struct sched_task *task)
 {
 #if CONFIG_SMP
-    /* Decay load_avg for time spent sleeping/blocked so the load
-     * balancer doesn't treat I/O-bound tasks as CPU-heavy.
+    /* Decay load_avg for time spent sleeping/blocked so the load balancer
+     * doesn't treat I/O-bound tasks as CPU-heavy.
      */
     sched_decay_sleeping_load(task);
 #endif
@@ -261,10 +260,9 @@ void sched_enqueue_ready(struct sched_task *task)
     lockdep_release(LOCK_LEVEL_SCHED);
 }
 
-/* Dequeue telemetry helper: update counters on the specified CPU.
- * When dequeuing from the local hart, pass get_cpuid().  When
- * stealing from a remote hart, pass the source CPU so the gauge
- * decrements on the correct hart.
+/* Dequeue telemetry helper: update counters on the specified CPU. When
+ * dequeuing from the local hart, pass get_cpuid(). When stealing from a remote
+ * hart, pass the source CPU so the gauge decrements on the correct hart.
  */
 static void sched_dequeue_telemetry(struct sched_task *task, u32 src_cpu)
 {
@@ -279,8 +277,8 @@ static void sched_dequeue_telemetry(struct sched_task *task, u32 src_cpu)
     }
 }
 
-/* Dequeue a specific task from its priority queue on the given CPU.
- * Caller holds pcpu_runq_lock[cpu].
+/* Dequeue a specific task from its priority queue on the given CPU. Caller
+ * holds pcpu_runq_lock[cpu].
  */
 static struct sched_task *sched_dequeue_task_locked(struct sched_task *task,
                                                     u32 cpu)
@@ -295,11 +293,12 @@ static struct sched_task *sched_dequeue_task_locked(struct sched_task *task,
     return task;
 }
 
-/* Pick the highest-priority runnable task from a specific CPU's queue.
- * Caller holds pcpu_runq_lock[cpu].  Returns NULL if no suitable task.
- * Priority levels still dominate: a higher-priority task always wins,
- * and equal-priority tasks rotate FIFO by quantum expiry or voluntary
- * yield.
+/* Pick the highest-priority runnable task from a specific CPU's queue. Caller
+ * holds pcpu_runq_lock[cpu].
+ *
+ * Returns NULL if no suitable task. Priority levels still dominate: a
+ * higher-priority task always wins, and equal-priority tasks rotate FIFO by
+ * quantum expiry or voluntary yield.
  */
 static struct sched_task *sched_pick_from_cpu_locked(u32 cpu)
 {
@@ -323,13 +322,12 @@ static struct sched_task *sched_pick_from_cpu_locked(u32 cpu)
     return NULL;
 }
 
-/* Pick the highest-priority task from the local CPU's queue.
- * If only the idle task remains, attempt to steal a non-idle,
- * non-pinned task from another hart's queue (pull migration).
- * Caller holds pcpu_runq_lock[cpuid].
+/* Pick the highest-priority task from the local CPU's queue. If only the idle
+ * task remains, attempt to steal a non-idle, non-pinned task from another
+ * hart's queue (pull migration). Caller holds pcpu_runq_lock[cpuid].
  *
- * The per-hart idle task guarantees at least one task is always
- * runnable, so this function never returns NULL.
+ * The per-hart idle task guarantees at least one task is always runnable, so
+ * this function never returns NULL.
  */
 static struct sched_task *sched_pick_next_local(u32 cpuid)
 {
@@ -337,14 +335,14 @@ static struct sched_task *sched_pick_next_local(u32 cpuid)
     if (next && next->td_prio > SCHED_PRIO_IDLE)
         return next;
 
-    /* Only idle-priority task available locally.  Keep it as fallback
-     * and attempt idle-steal from other harts.
+    /* Only idle-priority task available locally. Keep it as fallback and
+     * attempt idle-steal from other harts.
      */
     struct sched_task *idle_fallback = next;
 
 #if CONFIG_SMP
-    /* Try to steal a non-idle, migratable task from another hart.
-     * Use spin_trylock to avoid deadlock with concurrent stealers.
+    /* Try to steal a non-idle, migratable task from another hart. Use
+     * spin_trylock to avoid deadlock with concurrent stealers.
      */
     struct sched_task *task;
     for (u32 i = 0; i < MAX_CPUS; i++) {
@@ -397,16 +395,17 @@ static struct sched_task *sched_pick_next_local(u32 cpuid)
     crash("sched_pick_next: no runnable task\n");
 }
 
-/* Quantum expiry callout: fires when the current task's time slice is up.
- * Runs in ISR context; sets need_resched so the trap exit path forces a
- * context switch.
+/* Quantum expiry callout: fires when the current task's time slice is up. Runs
+ * in ISR context; sets need_resched so the trap exit path forces a context
+ * switch.
  */
 static void quantum_callout_cb(void *arg)
 {
     (void) arg;
-    /* Only signal - let trap_dispatch set td->state = READY.
-     * Setting both state and need_resched would cause need_resched
-     * to leak (trap_dispatch only clears it when state == RUNNING).
+
+    /* Only signal - let trap_dispatch set td->state = READY. Setting both state
+     * and need_resched would cause need_resched to leak (trap_dispatch only
+     * clears it when state == RUNNING).
      */
     __atomic_store_n(&get_pcpu()->need_resched, 1, __ATOMIC_RELEASE);
 }
@@ -427,11 +426,10 @@ static inline void sched_stage_deferred_free(struct sched_task *task, u32 cpuid)
     sched_deferred_free[cpuid] = task;
 }
 
-/* Cancel callouts and tear down DL state. Safe to call multiple times
- * because callout_cancel_sync is idempotent and sched_dl_task_destroy
- * removes the DL entity if present. Separated from the final
- * kvalloc_free so a joinable user thread can be cancelled at exit
- * but reaped later by SYS_THREAD_JOIN.
+/* Cancel callouts and tear down DL state. Safe to call multiple times because
+ * callout_cancel_sync is idempotent and sched_dl_task_destroy removes the DL
+ * entity if present. Separated from the final kvalloc_free so a joinable user
+ * thread can be cancelled at exit but reaped later by SYS_THREAD_JOIN.
  */
 static void sched_task_cancel_runtime(struct sched_task *dead)
 {
@@ -442,8 +440,8 @@ static void sched_task_cancel_runtime(struct sched_task *dead)
 #endif
 }
 
-/* Final teardown: poison magic, restore the guard page, free the task
- * struct. Caller must guarantee no other reader holds a reference.
+/* Final teardown: poison magic, restore the guard page, free the task struct.
+ * Caller must guarantee no other reader holds a reference.
  */
 static void sched_task_finalize_free(struct sched_task *dead)
 {
@@ -452,26 +450,25 @@ static void sched_task_finalize_free(struct sched_task *dead)
     kvalloc_free(byte_array_new((void *) dead, sizeof(*dead)));
 }
 
-/* Free a dead task's stack and callouts. Synchronization resources
- * (PI mutexes, block cleanup, kres) were already released
- * immediately in sched_schedule() to avoid latency under NO_HZ.
+/* Free a dead task's stack and callouts. Synchronization resources (PI mutexes,
+ * block cleanup, kres) were already released immediately in sched_schedule() to
+ * avoid latency under NO_HZ.
  *
- * For user threads, this is the sole place the JOIN_JOINABLE ->
- * JOIN_EXITED transition happens. Running here (on the cleanup
- * hart, after the dying thread has fully descheduled) guarantees
- * any joiner observing EXITED is safe to reap: no remaining hart
- * is executing the task body. Joinable threads skip the final
- * kvalloc_free; the joiner finishes that step via
- * sched_reap_user_thread once it claims the REAPED transition.
+ * For user threads, this is the sole place the JOIN_JOINABLE -> JOIN_EXITED
+ * transition happens. Running here (on the cleanup hart, after the dying thread
+ * has fully descheduled) guarantees any joiner observing EXITED is safe to
+ * reap: no remaining hart is executing the task body. Joinable threads skip the
+ * final kvalloc_free; the joiner finishes that step via sched_reap_user_thread
+ * once it claims the REAPED transition.
  */
 static void sched_destroy_dead_task(struct sched_task *dead)
 {
     assert(dead);
     sched_task_cancel_runtime(dead);
     if (dead->proc && dead->td_join_state == TD_JOIN_JOINABLE) {
-        /* Atomic flip JOINABLE -> EXITED so a concurrent
-         * sys_thread_detach observing JOINABLE cannot also try to
-         * mark EXITED. After the flip, wake any pending joiners.
+        /* Atomic flip JOINABLE -> EXITED so a concurrent sys_thread_detach
+         * observing JOINABLE cannot also try to mark EXITED. After the flip,
+         * wake any pending joiners.
          */
         u8 prev = (u8) TD_JOIN_JOINABLE;
         u8 next = (u8) TD_JOIN_EXITED;
@@ -482,8 +479,8 @@ static void sched_destroy_dead_task(struct sched_task *dead)
             wake_up(&dead->proc->thread_event_wq, I32_MAX);
             return; /* leave the struct allocated for the joiner */
         }
-        /* Lost the race to detach: state is now DETACHED, fall
-         * through to free.
+
+        /* Lost the race to detach: state is now DETACHED, fall through to free.
          */
     }
     if (dead->proc && dead->td_join_state == TD_JOIN_DETACHED)
@@ -492,18 +489,17 @@ static void sched_destroy_dead_task(struct sched_task *dead)
 }
 
 /* Reap a user thread that exited in JOINABLE state. The caller (the
- * SYS_THREAD_JOIN handler or proc_exit) must have already won the
- * transition from TD_JOIN_EXITED to TD_JOIN_REAPED via
- * __atomic_compare_exchange_n so only one reaper runs the final
- * kvalloc_free.
+ * SYS_THREAD_JOIN handler or proc_exit) must have already won the transition
+ * from TD_JOIN_EXITED to TD_JOIN_REAPED via __atomic_compare_exchange_n so only
+ * one reaper runs the final kvalloc_free.
  */
 void sched_reap_user_thread(struct sched_task *dead)
 {
     if (!dead)
         return;
-    /* Cancellation already ran in sched_destroy_dead_task. Calling
-     * again is idempotent (callout_cancel_sync handles already-
-     * cancelled callouts).
+
+    /* Cancellation already ran in sched_destroy_dead_task. Calling again is
+     * idempotent (callout_cancel_sync handles already-cancelled callouts).
      */
     sched_task_cancel_runtime(dead);
     sched_task_finalize_free(dead);
@@ -533,9 +529,9 @@ struct sched_task *sched_schedule(struct sched_task *old)
     MAGIC_CHECK(old, TASK_MAGIC);
     DEBUG_ASSERT(old == pc->curthread);
 
-    /* Stamp per-hart heartbeat unconditionally.  Reaching sched_schedule()
+    /* Stamp per-hart heartbeat unconditionally. Reaching sched_schedule()
      * proves the hart's timer, interrupt, and scheduler machinery are all
-     * functioning -- this is what the per-hart watchdog detects.  A single
+     * functioning -- this is what the per-hart watchdog detects. A single
      * CPU-bound task being re-picked (next == old) is NOT a hart stall;
      * task-level hangs are caught by watchdog_check_task() via
      * last_activity_ms.
@@ -550,10 +546,9 @@ struct sched_task *sched_schedule(struct sched_task *old)
     }
 #endif
 
-    /* Domain budget accounting: charge the outgoing task's domain.
-     * Cache the pointer because old is the current CPU's task, so the
-     * domain will not be concurrently detached, but caching avoids
-     * repeated loads.
+    /* Domain budget accounting: charge the outgoing task's domain. Cache the
+     * pointer because old is the current CPU's task, so the domain will not be
+     * concurrently detached, but caching avoids repeated loads.
      */
     struct sched_domain *old_dom = old->domain;
     if (old_dom) {
@@ -583,14 +578,14 @@ struct sched_task *sched_schedule(struct sched_task *old)
         sched_set_task_state(old, TD_STATE_READY);
         /* fall through */
     case TD_STATE_READY:
-        /* If the task's domain is depleted, block instead of enqueue.
-         * The refill callout will re-enqueue when the budget resets.
+        /* If the task's domain is depleted, block instead of enqueue. The
+         * refill callout will re-enqueue when the budget resets.
          *
-         * Race: refill_cb may fire between the state read and the
-         * BLOCKED write.  refill_cb checks for TD_STATE_BLOCKED, so
-         * if it ran while the task was still READY, the task would be skipped.
-         * Re-check after setting BLOCKED: if domain is now ACTIVE,
-         * undo the block and enqueue normally.
+         * Race: refill_cb may fire between the state read and the BLOCKED
+         * write. refill_cb checks for TD_STATE_BLOCKED, so if it ran while the
+         * task was still READY, the task would be skipped. Re-check after
+         * setting BLOCKED: if domain is now ACTIVE, undo the block and enqueue
+         * normally.
          */
         {
             struct sched_domain *odom = old->domain;
@@ -608,8 +603,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
         sched_enqueue_cpu_locked(old, cpuid);
         break;
     case TD_STATE_SLEEPING:
-        /* sleep_ms already added to global_sleep_list and armed
-         * the callout.  Nothing to do here.
+        /* sleep_ms already added to global_sleep_list and armed the callout.
+         * Nothing to do here.
          */
         break;
     case TD_STATE_TERMINATING:
@@ -632,10 +627,10 @@ struct sched_task *sched_schedule(struct sched_task *old)
     bool old_needs_free =
         (old->state == TD_STATE_TERMINATING && !old->td_cleanup_queued);
 
-    /* Release terminating task resources BEFORE picking next, so any
-     * newly woken high-priority task (e.g. PI mutex inheritor) is
-     * visible to sched_pick_next_local.  Drop the sched lock first
-     * because cleanup takes WAITQ-level locks (lower ordering).
+    /* Release terminating task resources BEFORE picking next, so any newly
+     * woken high-priority task (e.g. PI mutex inheritor) is visible to
+     * sched_pick_next_local. Drop the sched lock first because cleanup takes
+     * WAITQ-level locks (lower ordering).
      */
     if (old_needs_free) {
         spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
@@ -678,9 +673,9 @@ struct sched_task *sched_schedule(struct sched_task *old)
     sched_update_load_avg(old, delta_ticks);
 #endif
     if (next->td_wakeup_ticks != 0) {
-        /* Guard against cross-hart rdtime skew: if now_ticks appears
-         * earlier than the wake stamp, skip this sample instead of
-         * underflowing into a huge bogus latency value.
+        /* Guard against cross-hart rdtime skew: if now_ticks appears earlier
+         * than the wake stamp, skip this sample instead of underflowing into a
+         * huge bogus latency value.
          */
         if (now_ticks >= next->td_wakeup_ticks) {
             u64 wake_us = time_ticks_to_us(now_ticks - next->td_wakeup_ticks);
@@ -701,9 +696,9 @@ struct sched_task *sched_schedule(struct sched_task *old)
     }
     next->switch_in_ticks = now_ticks;
 
-    /* NO_HZ_FULL: only arm the quantum callout if another task is
-     * runnable at the same priority level.  If only one task at this
-     * priority, no preemption needed - zero timer interrupts.
+    /* NO_HZ_FULL: only arm the quantum callout if another task is runnable at
+     * the same priority level. If only one task at this priority, no preemption
+     * needed - zero timer interrupts.
      */
     if (next->td_quantum > 0 &&
         (pcpu_runq_bitmap[cpuid] & BIT(next->td_prio))) {
@@ -727,9 +722,9 @@ struct sched_task *sched_schedule(struct sched_task *old)
     sched_set_task_state(next, TD_STATE_RUNNING);
 
 #if CONFIG_SCHED_DEADLINE
-    /* Update RT-active flag for IPI filtering.
-     * Write deadline before active flag so a remote reader that sees
-     * rt_active=true via acquire also sees the correct deadline.
+    /* Update RT-active flag for IPI filtering. Write deadline before active
+     * flag so a remote reader that sees rt_active=true via acquire also sees
+     * the correct deadline.
      */
     if (next->td_policy == SCHED_POLICY_DEADLINE) {
         __atomic_store_n(&pc->rt_deadline, next->dl.dl_abs_deadline,
@@ -757,23 +752,23 @@ struct sched_task *sched_schedule(struct sched_task *old)
     }
 
     /* Migration detection: if the task previously ran on a different hart,
-     * count a migration event.  Skip the sentinel (U32_MAX) which
-     * indicates a task that has never been scheduled.
+     * count a migration event. Skip the sentinel (U32_MAX) which indicates a
+     * task that has never been scheduled.
      */
     if (next->td_last_cpu != U32_MAX && next->td_last_cpu != pc->cpuid)
         pc->nr_migrations++;
     next->td_last_cpu = pc->cpuid;
 
-    /* Fix gp for task migration: _trap_entry restores gp from the
-     * trapframe, and also uses it to find pcpu->intr_stack_top for
-     * sscratch.  If the task last ran on a different hart, its saved
-     * gp points to the wrong pcpu.  Always stamp the current hart's
-     * pcpu so both gp and sscratch are correct after sret.
+    /* Fix gp for task migration: _trap_entry restores gp from the trapframe,
+     * and also uses it to find pcpu->intr_stack_top for sscratch. If the task
+     * last ran on a different hart, its saved gp points to the wrong pcpu.
+     * Always stamp the current hart's pcpu so both gp and sscratch are correct
+     * after sret.
      */
     next->td_tf.gp = (u64) (uptr) pc;
 
-    /* Update idle status for IPI notification.  Atomic store: cross-hart
-     * readers (watchdog_check_harts, IPI sender) load with RELAXED.
+    /* Update idle status for IPI notification. Atomic store: cross-hart readers
+     * (watchdog_check_harts, IPI sender) load with RELAXED.
      */
     bool going_idle = (next->td_prio == SCHED_PRIO_IDLE);
     __atomic_store_n(&pc->idle, going_idle, __ATOMIC_RELAXED);
@@ -784,9 +779,9 @@ struct sched_task *sched_schedule(struct sched_task *old)
     else
         mp_clear_cpu_idle(cpuid);
 
-    /* Context-switch telemetry: count and measure scheduler path cost.
-     * Only count actual task transitions (skip when the same task is
-     * reselected after a yield with no other candidate).
+    /* Context-switch telemetry: count and measure scheduler path cost. Only
+     * count actual task transitions (skip when the same task is reselected
+     * after a yield with no other candidate).
      */
     if (next != old) {
         u64 ctxsw_end = time_rdtime();
@@ -805,13 +800,12 @@ struct sched_task *sched_schedule(struct sched_task *old)
 }
 
 /* Idle thread
-
- * The idle thread: last-resort runnable task at SCHED_PRIO_IDLE.
- * Loops doing wfi (waits for interrupt) then yields to check for newly
- * runnable tasks.  When entered via sret, SPIE restores SIE so timer
- * interrupts fire normally.
+ *
+ * The idle thread: last-resort runnable task at SCHED_PRIO_IDLE. Loops doing
+ * wfi (waits for interrupt) then yields to check for newly runnable tasks. When
+ * entered via sret, SPIE restores SIE so timer interrupts fire normally. Deep
+ * idle support.
  */
-/* Deep idle support. */
 
 void pcpu_idle_enter(enum pcpu_idle_state state)
 {
@@ -827,23 +821,23 @@ void pcpu_idle_exit(void)
 
 static void sched_idle_thread(void *ctx __unused)
 {
-    /* Ensure interrupts are enabled.  On the BSP this is a no-op (sret
-     * already set SIE via SPIE).  On secondary harts, interrupts were
-     * deliberately kept disabled until after sched_call_on_stack moved
-     * sp off the interrupt stack - enabling here avoids the race where
-     * a trap fires while sp and sscratch alias the same stack.
+    /* Ensure interrupts are enabled. On the BSP this is a no-op (sret already
+     * set SIE via SPIE). On secondary harts, interrupts were deliberately kept
+     * disabled until after sched_call_on_stack moved sp off the interrupt stack
+     * - enabling here avoids the race where a trap fires while sp and sscratch
+     * alias the same stack.
      */
     enable_interrupts();
 
     while (true) {
-        /* wfi blocks until an interrupt fires.  If no callouts are
-         * armed and no external interrupt source is active, wfi blocks
-         * forever.  Only sleep when no other tasks are runnable -
-         * otherwise yield immediately so real tasks run.
+        /* wfi blocks until an interrupt fires. If no callouts are armed and no
+         * external interrupt source is active, wfi blocks forever. Only sleep
+         * when no other tasks are runnable - otherwise yield immediately so
+         * real tasks run.
          */
         if (pcpu_runq_bitmap[get_cpuid()] == 0) {
-            /* Determine idle depth.  Enter DEEP idle only if the next
-             * callout deadline is far enough away (> threshold).
+            /* Determine idle depth. Enter DEEP idle only if the next callout
+             * deadline is far enough away (> threshold).
              */
             struct pcpu *pc = get_pcpu();
             u64 deadline = pc->timer_deadline;
@@ -863,10 +857,10 @@ static void sched_idle_thread(void *ctx __unused)
 }
 
 /* Tasks
-
- * Trigger a supervisor software interrupt (SSI) to enter trap_dispatch.
- * The trap handler observes the current task's state (YIELDING, SLEEPING,
- * or TERMINATING) and reschedules accordingly.
+ *
+ * Trigger a supervisor software interrupt (SSI) to enter trap_dispatch. The
+ * trap handler observes the current task's state (YIELDING, SLEEPING, or
+ * TERMINATING) and reschedules accordingly.
  *
  * ecall from S-mode goes to M-mode (OpenSBI), not the kernel trap handler, so
  * SSI (setting sip.SSIP) serves as the voluntary-yield mechanism.
@@ -878,6 +872,7 @@ void sched_yield_trap(void)
     if (td)
         __atomic_store_n(&td->last_activity_ms, time_current_ms().ms,
                          __ATOMIC_RELAXED);
+
     /* Stamp heartbeat on explicit yield as well: a hart can remain healthy
      * while taking the fast return path and avoiding sched_schedule().
      */
@@ -931,10 +926,10 @@ static void sched_task_finish(void)
     enable_interrupts();
     sched_yield_trap();
 
-    /* sched_yield_trap() only makes an SSI pending; delivery is
-     * asynchronous, and a trap may return to the same task if the
-     * scheduler couldn't switch on that attempt.  Keep requesting a
-     * reschedule until this task is no longer current.
+    /* sched_yield_trap() only makes an SSI pending; delivery is asynchronous,
+     * and a trap may return to the same task if the scheduler couldn't switch
+     * on that attempt. Keep requesting a reschedule until this task is no
+     * longer current.
      */
     for (;;) {
         sched_yield_trap();
@@ -957,8 +952,8 @@ static void sched_task_entry(void)
 }
 
 /* Allocate and initialize common task fields.
- * Returns NULL on ENOMEM.  Caller must set trapframe, callback/proc,
- * and call sched_task_enqueue() to finalize.
+ * Returns NULL on ENOMEM. Caller must set trapframe, callback/proc, and call
+ * sched_task_enqueue() to finalize.
  */
 static struct sched_task *sched_task_alloc_init(void)
 {
@@ -969,8 +964,8 @@ static struct sched_task *sched_task_alloc_init(void)
     struct sched_task *task =
         byte_array_ptr(option_byte_array_checked(task_mem_opt));
 
-    /* Zero metadata fields.  Skip the guard and stack regions (large, and
-     * the guard page is unmapped anyway).  This avoids stale values in
+    /* Zero metadata fields. Skip the guard and stack regions (large, and the
+     * guard page is unmapped anyway). This avoids stale values in
      * must_not_exit, cpu_time_us, switch_in_ticks, td_starvation, etc.
      */
     byte_array_set(
@@ -978,8 +973,8 @@ static struct sched_task *sched_task_alloc_init(void)
                        sizeof(*task) - offsetof(struct sched_task, td_tf)),
         0);
 
-    /* Unmap the guard page at the bottom of the stack allocation.
-     * Stack overflow now triggers a page fault instead of silent corruption.
+    /* Unmap the guard page at the bottom of the stack allocation. Stack
+     * overflow now triggers a page fault instead of silent corruption.
      */
     paging_unmap_page((vaddr_t) task->guard);
 
@@ -998,8 +993,8 @@ static struct sched_task *sched_task_alloc_init(void)
     callout_init(&task->td_quantum_callout);
 
     /* Thread lifecycle defaults: kernel tasks bypass the join machinery
-     * entirely (TD_JOIN_FREE). User-thread creation sets JOINABLE
-     * before enqueuing.
+     * entirely (TD_JOIN_FREE). User-thread creation sets JOINABLE before
+     * enqueuing.
      */
     task->td_join_state = TD_JOIN_FREE;
     task->td_exit_code = 0;
@@ -1029,6 +1024,7 @@ static void sched_task_enqueue(struct sched_task *task, u8 prio)
     task->td_base_prio = prio;
     sched_set_task_state(task, TD_STATE_READY);
     task->last_activity_ms = time_current_ms().ms;
+
     /* Every user-created task gets a non-zero quantum for hard-RT preemption.
      * Only the per-hart idle thread (sched_init_idle) uses quantum 0.
      */
@@ -1063,10 +1059,10 @@ static struct result sched_create_impl_ex(sched_callback_func_t callback,
     task->td_affinity = affinity;
     task->must_not_exit = noreturn;
 
-    /* Build pre-built trapframe for the exception-return context switch.
-     * When this task is first scheduled, sret restores this frame and
-     * jumps to sched_task_entry with a clean register state.
-     * (td_tf was already zeroed by the metadata memset above.)
+    /* Build pre-built trapframe for the exception-return context switch. When
+     * this task is first scheduled, sret restores this frame and jumps to
+     * sched_task_entry with a clean register state. (td_tf was already zeroed
+     * by the metadata memset above.)
      */
     task->td_tf.sepc = (u64) (uptr) sched_task_entry;
     task->td_tf.sp = (u64) (uptr) (task->stack + TASK_STACK_SIZE);
@@ -1105,10 +1101,10 @@ struct result sched_create_task_noreturn(sched_callback_func_t callback,
                                            SCHED_PRIO_NORMAL);
 }
 
-/* Per-thread user stack VA within the proc slot.  Thread index 0
- * (the leader) gets the top of the slot; thread N's stack occupies
- * the band immediately below thread N-1's guard page.  Each band is
- * USER_STACK_SIZE + PAGE_SIZE (one stack + one guard).
+/* Per-thread user stack VA within the proc slot. Thread index 0 (the leader)
+ * gets the top of the slot; thread N's stack occupies the band immediately
+ * below thread N-1's guard page. Each band is USER_STACK_SIZE + PAGE_SIZE (one
+ * stack + one guard).
  */
 static vaddr_t user_thread_stack_top(struct proc *p, u8 idx)
 {
@@ -1146,9 +1142,9 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
     }
 
     /* Guard page: unmap the page immediately below the stack so overflow
-     * triggers a page fault instead of silent memory corruption.
-     * Verify the guard address doesn't collide with the code region to
-     * avoid punching a hole in a mapped ELF segment.
+     * triggers a page fault instead of silent memory corruption. Verify the
+     * guard address doesn't collide with the code region to avoid punching a
+     * hole in a mapped ELF segment.
      */
     vaddr_t guard_va = (vaddr_t) stack_bottom - PAGE_SIZE;
     if ((uptr) guard_va >= (uptr) p->va_code_base)
@@ -1165,28 +1161,29 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
         return result_error(ENOMEM);
 
     task->proc = p;
+
     /* The leader is the first thread of the process; mark joinable so
-     * pthread_join on the leader's TID has well-defined semantics.
-     * Process exit triggers TD_JOIN_REAPED handling separately.
+     * pthread_join on the leader's TID has well-defined semantics. Process exit
+     * triggers TD_JOIN_REAPED handling separately.
      */
     task->td_join_state = TD_JOIN_JOINABLE;
 
-    /* Build trapframe for U-mode entry.
-     * SPP = 0 (return to U-mode), SPIE = 1 (enable interrupts on sret).
+    /* Build trapframe for U-mode entry. SPP = 0 (return to U-mode), SPIE = 1
+     * (enable interrupts on sret).
      */
     task->td_tf.sepc = (u64) entry;
     task->td_tf.sp = (u64) stack_top_va;
     task->td_tf.sstatus = SSTATUS_SPIE; /* SPP=0 for U-mode */
 
-    /* Set proc<->task link before enqueue - once enqueued, another hart
-     * may schedule the task immediately. The first task in the proc
-     * becomes the thread-group leader; subsequent tasks (when
-     * pthread_create lands) attach into higher slots.
+    /* Set proc<->task link before enqueue - once enqueued, another hart may
+     * schedule the task immediately. The first task in the proc becomes the
+     * thread-group leader; subsequent tasks (when pthread_create lands) attach
+     * into higher slots.
      *
-     * On attach failure (task table full) the freshly allocated task
-     * must be torn down: the guard page was unmapped during alloc, so
-     * remap it before kvalloc_free or the next allocation observing the
-     * same physical page would page-fault on first touch.
+     * On attach failure (task table full) the freshly allocated task must be
+     * torn down: the guard page was unmapped during alloc, so remap it before
+     * kvalloc_free or the next allocation observing the same physical page
+     * would page-fault on first touch.
      */
     {
         u64 pflags = proc_table_lock_irqsave();
@@ -1223,12 +1220,11 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
     return result_ok();
 }
 
-/* Create an additional user thread inside an existing process. The
- * process must already have at least one task (the leader).  The new
- * thread runs at u_entry with u_arg in a0, on its own stack assigned
- * out of the per-process VA window.  Caller must NOT hold
- * proc_table_lock; this routine takes it internally. On any failure
- * path the proc state is unchanged.
+/* Create an additional user thread inside an existing process. The process must
+ * already have at least one task (the leader). The new thread runs at u_entry
+ * with u_arg in a0, on its own stack assigned out of the per-process VA window.
+ * Caller must NOT hold proc_table_lock; this routine takes it internally. On
+ * any failure path the proc state is unchanged.
  */
 i32 sched_create_user_thread(struct proc *p,
                              ptr u_entry,
@@ -1296,16 +1292,18 @@ i32 sched_create_user_thread(struct proc *p,
     task->td_tf.sepc = (u64) u_entry;
     task->td_tf.sp = (u64) stack_top_va;
     task->td_tf.a0 = (u64) u_arg;
-    /* Implicit return: when the thread function returns, ra points at
-     * an unmapped per-process trampoline; the resulting page fault is
-     * handled in trap_dispatch by issuing SYS_THREAD_EXIT(0). Without
-     * this, returning from the entry function would pop a zeroed ra
-     * and fault to a different address that kills the whole process.
+
+    /* Implicit return: when the thread function returns, ra points at an
+     * unmapped per-process trampoline; the resulting page fault is handled in
+     * trap_dispatch by issuing SYS_THREAD_EXIT(0). Without this, returning from
+     * the entry function would pop a zeroed ra and fault to a different address
+     * that kills the whole process.
      */
     task->td_tf.ra = (u64) thread_exit_trampoline_pc(p);
-    /* s11 (callee-saved) carries the trampoline magic so trap.c can
-     * distinguish a clean implicit return from a wild-pointer jump
-     * that happens to land on the trampoline PC.
+
+    /* s11 (callee-saved) carries the trampoline magic so trap.c can distinguish
+     * a clean implicit return from a wild-pointer jump that happens to land on
+     * the trampoline PC.
      */
     task->td_tf.s11 = THREAD_EXIT_TRAMPOLINE_MAGIC;
     task->td_tf.sstatus = SSTATUS_SPIE;
@@ -1366,16 +1364,16 @@ struct sched_task *sched_current_task(void)
 }
 
 /* Sleep
-
+ *
  * Callout callback: wakes the sleeping task from ISR context.
  */
 static void sleep_callout_cb(void *arg)
 {
     struct sched_task *td = arg;
 
-    /* Remove from global sleep list under sched_lock and transition
-     * to READY before releasing, so other harts never see the task
-     * as SLEEPING once it has been unlinked.
+    /* Remove from global sleep list under sched_lock and transition to READY
+     * before releasing, so other harts never see the task as SLEEPING once it
+     * has been unlinked.
      */
     spin_lock(&sched_lock);
     if (td->state != TD_STATE_SLEEPING) {
@@ -1394,10 +1392,9 @@ static void sleep_callout_cb(void *arg)
     sched_enqueue_ready(td);
 }
 
-/* Force-wake a sleeping task (e.g. for signal delivery).
- * Cancels the sleep callout, removes from global_sleep_list, and
- * re-enqueues as READY.  Safe to call from any context.
- * No-op if the task is not in TD_STATE_SLEEPING.
+/* Force-wake a sleeping task (e.g. for signal delivery). Cancels the sleep
+ * callout, removes from global_sleep_list, and re-enqueues as READY. Safe to
+ * call from any context. No-op if the task is not in TD_STATE_SLEEPING.
  */
 void sched_wake_sleeping(struct sched_task *td)
 {
@@ -1411,10 +1408,10 @@ void sched_wake_sleeping(struct sched_task *td)
     sched_note_wakeup(td);
     spin_unlock(&sched_lock);
 
-    /* Synchronous cancel: the sleep callout may be mid-flight on another
-     * hart.  We already transitioned td to READY under sched_lock so the
-     * callback's state check will no-op, but we must wait for it to finish
-     * before the caller can safely re-sleep the task or reuse the callout.
+    /* Synchronous cancel: the sleep callout may be mid-flight on another hart.
+     * We already transitioned td to READY under sched_lock so the callback's
+     * state check will no-op, but we must wait for it to finish before the
+     * caller can safely re-sleep the task or reuse the callout.
      */
     callout_cancel_sync(&td->td_sleep_callout);
     sched_enqueue_ready(td);
@@ -1463,8 +1460,8 @@ void sleep_ms(struct time_ms duration)
     } else {
         sched_set_task_state(td, TD_STATE_SLEEPING);
 
-        /* Add to global_sleep_list for sched_for_each_task iteration
-         * (tracking only - wake decision comes from the callout).
+        /* Add to global_sleep_list for sched_for_each_task iteration (tracking
+         * only - wake decision comes from the callout).
          */
         u64 flags = spin_lock_irqsave(&sched_lock);
         list_add_tail(&global_sleep_list, &td->sleep_list);
@@ -1556,9 +1553,9 @@ void sched_enter_secondary(void)
     spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
     lockdep_release(LOCK_LEVEL_SCHED);
 
-    /* Set curthread and mark RUNNING - entering the idle loop directly
-     * (not via sret), so the pre-built trapframe is unused until the
-     * first context switch saves the real register state.
+    /* Set curthread and mark RUNNING - entering the idle loop directly (not via
+     * sret), so the pre-built trapframe is unused until the first context
+     * switch saves the real register state.
      */
     sched_set_task_state(idle, TD_STATE_RUNNING);
     pc->curthread = idle;
@@ -1566,18 +1563,17 @@ void sched_enter_secondary(void)
     __atomic_store_n(&pc->idle, true, __ATOMIC_RELAXED);
     mp_set_cpu_idle(cpuid);
 
-    /* Do NOT enable interrupts here.  Still running on the
-     * interrupt stack (set by _secondary_start).  If a timer fires now,
-     * _trap_entry's csrrw would reset sp to intr_stack_top, clobbering
-     * the active call frame.  Interrupts are enabled inside
-     * sched_idle_thread() after sched_call_on_stack has moved sp to
-     * the idle task's own stack.
+    /* Do NOT enable interrupts here. Still running on the interrupt stack (set
+     * by _secondary_start). If a timer fires now, _trap_entry's csrrw would
+     * reset sp to intr_stack_top, clobbering the active call frame. Interrupts
+     * are enabled inside sched_idle_thread() after sched_call_on_stack has
+     * moved sp to the idle task's own stack.
      */
 
-    /* Switch to the idle task's own stack before entering the loop.
-     * Secondary harts were running on intr_stack_top (set by
-     * _secondary_start).  _trap_entry also uses intr_stack_top via
-     * sscratch, so the hart must vacate it to avoid stack corruption.
+    /* Switch to the idle task's own stack before entering the loop. Secondary
+     * harts were running on intr_stack_top (set by _secondary_start).
+     * _trap_entry also uses intr_stack_top via sscratch, so the hart must
+     * vacate it to avoid stack corruption.
      */
     sched_call_on_stack((u64) (uptr) (idle->stack + TASK_STACK_SIZE),
                         sched_idle_thread, NULL);
@@ -1607,9 +1603,9 @@ static struct sched_task_info sched_task_info_from(
     };
 }
 
-/* Internal: iterate every known task while holding sched_lock.
- * Visits running tasks on each hart, ready queues, and sleep list.
- * The callback receives a raw task pointer - caller must not free.
+/* Internal: iterate every known task while holding sched_lock. Visits running
+ * tasks on each hart, ready queues, and sleep list. The callback receives a raw
+ * task pointer - caller must not free.
  */
 typedef void (*sched_raw_task_cb_t)(struct sched_task *td, void *ctx);
 
@@ -1626,9 +1622,9 @@ static void sched_for_each_task_locked(sched_raw_task_cb_t cb, void *ctx)
             cb(td, ctx);
     }
 
-    /* Visit per-CPU run queues.  Use trylock to avoid blocking if
-     * another hart is in sched_schedule.  Missing a few tasks in a
-     * diagnostic scan is acceptable.
+    /* Visit per-CPU run queues. Use trylock to avoid blocking if another hart
+     * is in sched_schedule. Missing a few tasks in a diagnostic scan is
+     * acceptable.
      */
     for (u32 c = 0; c < MAX_CPUS; c++) {
         if (!pcpu_array[c].online)
@@ -1737,9 +1733,10 @@ void sched_note_activity(void)
                          __ATOMIC_RELAXED);
         __atomic_store_n(&td->hung, false, __ATOMIC_RELAXED);
     }
+
     /* Stamp per-hart heartbeat. Long-running hot paths still call
-     * sched_note_activity() so watchdog freshness reflects useful work
-     * rather than only scheduler entries.
+     * sched_note_activity() so watchdog freshness reflects useful work rather
+     * than only scheduler entries.
      */
     __atomic_store_n(&pc->heartbeat_stamp, time_rdtime(), __ATOMIC_RELAXED);
 }
@@ -1763,16 +1760,16 @@ static void watchdog_check_task(struct sched_task *td, void *ctx)
          td->state == TD_STATE_SEM_WAIT);
 
     /* Clear the hung flag if the task recovered (fresh activity or now
-     * legitimately waiting).  This lets the watchdog re-fire if the same
-     * task hangs again later.
+     * legitimately waiting). This lets the watchdog re-fire if the same task
+     * hangs again later.
      */
     if (td->hung &&
         (is_waiting || now_ms - td->last_activity_ms <= WATCHDOG_TIMEOUT_MS)) {
         td->hung = false;
     }
 
-    /* A task that is sleeping or blocked is deliberately waiting for a
-     * timer or event - not hung.
+    /* A task that is sleeping or blocked is deliberately waiting for a timer or
+     * event - not hung.
      */
     if (is_waiting)
         return;
@@ -1792,16 +1789,15 @@ static void watchdog_mark_hung_locked(u64 now_ms)
     sched_for_each_task_locked(watchdog_check_task, &now_ms);
 }
 
-/* Per-hart heartbeat check: detect stalled harts (timer loss, lock
- * starvation, IPI wedge).  Idle harts are healthy (parked in wfi).
- * Runs on both UP and SMP builds: even a single hart can stall.
+/* Per-hart heartbeat check: detect stalled harts (timer loss, lock starvation,
+ * IPI wedge). Idle harts are healthy (parked in wfi). Runs on both UP and SMP
+ * builds: even a single hart can stall.
  *
- * Cross-hart timer skew: RISC-V mtime is a shared platform register,
- * so rdtime is nominally synchronized.  However, some implementations
- * have per-hart access latency or bus skew.  If the remote stamp
- * appears ahead of our local time (now < stamp), skip this sample
- * rather than computing a bogus age.  Same pattern as the wakeup-
- * latency telemetry guard in sched_schedule().
+ * Cross-hart timer skew: RISC-V mtime is a shared platform register, so rdtime
+ * is nominally synchronized. However, some implementations have per-hart access
+ * latency or bus skew. If the remote stamp appears ahead of our local time (now
+ * < stamp), skip this sample rather than computing a bogus age. Same pattern as
+ * the wakeup-latency telemetry guard in sched_schedule().
  */
 static void watchdog_check_harts(void)
 {
@@ -1825,9 +1821,9 @@ static void watchdog_check_harts(void)
         if (stamp == 0)
             continue; /* not yet initialized */
 
-        /* Guard against cross-hart rdtime skew: if the remote stamp
-         * appears in the future from our perspective, skip this sample.
-         * Stale detection defers to the next watchdog pass.
+        /* Guard against cross-hart rdtime skew: if the remote stamp appears in
+         * the future from our perspective, skip this sample. Stale detection
+         * defers to the next watchdog pass.
          */
         if (now < stamp)
             continue;
@@ -1906,8 +1902,9 @@ int sched_get_hart_watchdog(u32 cpu, struct sched_hart_watchdog_stats *out)
     }
     u64 now = time_rdtime();
     u64 stamp = __atomic_load_n(&pc->heartbeat_stamp, __ATOMIC_RELAXED);
-    /* Guard against cross-hart rdtime skew: if the remote stamp is
-     * ahead of our local time, report age as zero (no stale inference).
+
+    /* Guard against cross-hart rdtime skew: if the remote stamp is ahead of our
+     * local time, report age as zero (no stale inference).
      */
     u64 age = (stamp != 0 && now >= stamp) ? (now - stamp) : 0;
     out->heartbeat_age_us = time_ticks_to_us(age);
@@ -1916,9 +1913,9 @@ int sched_get_hart_watchdog(u32 cpu, struct sched_hart_watchdog_stats *out)
     return 0;
 }
 
-/* Named kernel domains: initialized at boot, used for built-in task
- * groups (web stack, system tasks).  Budget values chosen to prevent
- * a runaway web handler from starving system tasks:
+/* Named kernel domains: initialized at boot, used for built-in task groups (web
+ * stack, system tasks). Budget values chosen to prevent a runaway web handler
+ * from starving system tasks:
  * - WEB: 80ms per 100ms period (80% CPU budget)
  * - SYS: 20ms per 100ms period (20% CPU budget, higher priority)
  */
@@ -1962,19 +1959,19 @@ int sched_domain_get_stats(u32 domain_id, struct sched_domain_stats *out)
 
 /* Scheduling domains: CPU budget enforcement per task group.
  *
- * A domain tracks consumed_ticks (charged on context switch) against
- * a quantum_ticks budget per period_ticks cycle.  When the budget is
- * exhausted, the domain transitions to DEPLETED: member tasks are not
- * re-enqueued after yielding/preemption until the refill callout fires.
+ * A domain tracks consumed_ticks (charged on context switch) against a
+ * quantum_ticks budget per period_ticks cycle. When the budget is exhausted,
+ * the domain transitions to DEPLETED: member tasks are not re-enqueued after
+ * yielding/preemption until the refill callout fires.
  *
- * Depletion is "lazy": tasks currently in run queues remain there but
- * won't be re-enqueued after their current slice.  The running task
- * finishes its current context-switch normally.  Budget overshoot is
- * bounded by one quantum (each task runs at most one quantum).
+ * Depletion is "lazy": tasks currently in run queues remain there but won't be
+ * re-enqueued after their current slice. The running task finishes its current
+ * context-switch normally. Budget overshoot is bounded by one quantum (each
+ * task runs at most one quantum).
  */
 
-/* Remove 'task' from 'dom->members[]' using swap-with-last.
- * Caller must hold sched_lock.
+/* Remove 'task' from 'dom->members[]' using swap-with-last. Caller must hold
+ * sched_lock.
  */
 static void domain_remove_member(struct sched_domain *dom,
                                  struct sched_task *task)
@@ -1994,8 +1991,9 @@ static void sched_domain_refill_cb(void *arg)
     struct sched_domain *dom = arg;
 
     __atomic_store_n(&dom->consumed_ticks, 0, __ATOMIC_RELAXED);
-    /* RELEASE: ensures consumed_ticks=0 is visible before ACTIVE,
-     * so budget-check paths using ACQUIRE on state see consistent values.
+
+    /* RELEASE: ensures consumed_ticks=0 is visible before ACTIVE, so
+     * budget-check paths using ACQUIRE on state see consistent values.
      */
     __atomic_store_n(&dom->state, DOMAIN_ACTIVE, __ATOMIC_RELEASE);
     dom->next_refill += dom->period_ticks;
@@ -2009,10 +2007,9 @@ static void sched_domain_refill_cb(void *arg)
     callout_set_ticks(&dom->refill_callout, dom->period_ticks,
                       sched_domain_refill_cb, dom);
 
-    /* Re-enqueue members that were blocked by depletion.
-     * Only re-enqueue tasks that are in BLOCKED state and belong
-     * to this domain.  Tasks that terminated or are sleeping stay
-     * in their current state.
+    /* Re-enqueue members that were blocked by depletion. Only re-enqueue tasks
+     * that are in BLOCKED state and belong to this domain. Tasks that
+     * terminated or are sleeping stay in their current state.
      */
     u32 nr_requeued = 0;
     u64 flags = spin_lock_irqsave(&sched_lock);
@@ -2054,8 +2051,8 @@ int sched_domain_attach(struct sched_domain *dom, struct sched_task *task)
 
     u64 flags = spin_lock_irqsave(&sched_lock);
 
-    /* Check capacity before detaching from old domain to avoid
-     * leaving the task orphaned on failure.
+    /* Check capacity before detaching from old domain to avoid leaving the task
+     * orphaned on failure.
      */
     if (task->domain != dom && dom->nr_members >= SCHED_DOMAIN_MAX_MEMBERS) {
         spin_unlock_irqrestore(&sched_lock, flags);
@@ -2098,14 +2095,13 @@ void sched_domain_detach(struct sched_task *task)
         sched_enqueue_ready(task);
 }
 
-/* Load balancer: periodically migrates tasks from the busiest CPU to
- * the idlest.  Runs on BSP (hart 0) every LOADBAL_INTERVAL_MS.
+/* Load balancer: periodically migrates tasks from the busiest CPU to the
+ * idlest. Runs on BSP (hart 0) every LOADBAL_INTERVAL_MS.
  *
- * Uses exponential-decay per-task load estimation (managarm-inspired):
- * each task's load_avg is updated on context switch via
- * sched_update_load_avg().  Per-hart hart_load is the sum of task
- * load_avg values on that hart.  Migration occurs when moving a task
- * reduces the max load across harts.
+ * Uses exponential-decay per-task load estimation (managarm-inspired): each
+ * task's load_avg is updated on context switch via sched_update_load_avg().
+ * Per-hart hart_load is the sum of task load_avg values on that hart. Migration
+ * occurs when moving a task reduces the max load across harts.
  */
 
 #if CONFIG_SMP
@@ -2114,13 +2110,13 @@ void sched_domain_detach(struct sched_task *task)
 /* Fixed-point Q16 scale factor for load estimation. */
 #define LOAD_SCALE (1ULL << 16)
 
-/* Update a task's exponential-decay load average.  Called on context
- * switch for the outgoing task.  The task's load decays by 7/8 per
- * switch and grows by delta_running / quantum toward LOAD_SCALE.
+/* Update a task's exponential-decay load average. Called on context switch for
+ * the outgoing task. The task's load decays by 7/8 per switch and grows by
+ * delta_running / quantum toward LOAD_SCALE.
  *
- * Simple formula: load_avg = (7 * load_avg + running_fraction) / 8
- * where running_fraction = LOAD_SCALE if the task used its full
- * quantum, 0 if it yielded immediately.
+ * Simple formula: load_avg = (7 * load_avg + running_fraction) / 8 where
+ * running_fraction = LOAD_SCALE if the task used its full quantum, 0 if it
+ * yielded immediately.
  */
 static void sched_update_load_avg(struct sched_task *task, u64 delta_ticks)
 {
@@ -2135,10 +2131,10 @@ static void sched_update_load_avg(struct sched_task *task, u64 delta_ticks)
     task->load_avg = (7 * task->load_avg + running) / 8;
 }
 
-/* Apply decay for time spent sleeping/blocked.  Called when a task
- * transitions from SLEEPING/BLOCKED to READY.  For each elapsed
- * quantum of sleep, apply one round of 7/8 decay (sample = 0).
- * Capped at 8 rounds to avoid O(N) loops on long sleeps.
+/* Apply decay for time spent sleeping/blocked. Called when a task transitions
+ * from SLEEPING/BLOCKED to READY. For each elapsed quantum of sleep, apply one
+ * round of 7/8 decay (sample = 0). Capped at 8 rounds to avoid O(N) loops on
+ * long sleeps.
  */
 static void sched_decay_sleeping_load(struct sched_task *task)
 {
@@ -2154,9 +2150,9 @@ static void sched_decay_sleeping_load(struct sched_task *task)
         (now > task->switch_in_ticks) ? now - task->switch_in_ticks : 0;
     u64 elapsed_quanta = sleep_ticks / quantum_ticks;
 
-    /* Cap decay rounds to prevent O(N) loop on very long sleeps.
-     * 8 rounds of 7/8 decay reduces load to ~34% which is sufficient
-     * for the balancer to stop treating the task as CPU-heavy.
+    /* Cap decay rounds to prevent O(N) loop on very long sleeps. 8 rounds of
+     * 7/8 decay reduces load to ~34% which is sufficient for the balancer to
+     * stop treating the task as CPU-heavy.
      */
     if (elapsed_quanta > 8)
         elapsed_quanta = 8;
@@ -2165,8 +2161,8 @@ static void sched_decay_sleeping_load(struct sched_task *task)
         task->load_avg = (7 * task->load_avg) / 8;
 }
 
-/* Compute per-hart load as sum of task load_avg values on that hart's
- * run queue.  Caller holds pcpu_runq_lock[cpu].
+/* Compute per-hart load as sum of task load_avg values on that hart's run
+ * queue. Caller holds pcpu_runq_lock[cpu].
  */
 static u64 sched_hart_load_locked(u32 cpu)
 {
@@ -2196,8 +2192,8 @@ static void sched_load_balance(void *ctx __unused)
         if (ncpus < 2)
             continue;
 
-        /* Snapshot per-hart load estimates.  Use trylock to avoid
-         * blocking if another hart is in sched_schedule.
+        /* Snapshot per-hart load estimates. Use trylock to avoid blocking if
+         * another hart is in sched_schedule.
          */
         u32 busiest_cpu = 0, idlest_cpu = 0;
         u64 max_load = 0, min_load = U64_MAX;
@@ -2221,17 +2217,17 @@ static void sched_load_balance(void *ctx __unused)
             }
         }
 
-        /* Migrate when moving a task reduces max load: only if
-         * busiest has significantly more load than idlest.
-         * Threshold: busiest_load - task_load > idlest_load.
+        /* Migrate when moving a task reduces max load: only if busiest has
+         * significantly more load than idlest. Threshold: busiest_load -
+         * task_load > idlest_load.
          */
         if (max_load < LOAD_SCALE || max_load < min_load + LOAD_SCALE / 2)
             continue;
         if (busiest_cpu == idlest_cpu)
             continue;
 
-        /* Lock busiest CPU and steal one migratable task with the
-         * highest load_avg (most impactful migration).
+        /* Lock busiest CPU and steal one migratable task with the highest
+         * load_avg (most impactful migration).
          */
         lockdep_acquire(LOCK_LEVEL_SCHED);
         u64 flags = spin_lock_irqsave(&pcpu_runq_lock[busiest_cpu]);
@@ -2242,6 +2238,7 @@ static void sched_load_balance(void *ctx __unused)
                                       struct sched_task, sleep_list) {
                 if (__atomic_load_n(&task->td_affinity, __ATOMIC_RELAXED) >= 0)
                     continue;
+
                 /* Pick the task whose migration reduces max_load the most,
                  * without inverting the imbalance (busiest must still be
                  * heavier than idlest after migration).
@@ -2288,8 +2285,8 @@ INIT_TASK("loadbal",
 
 /* Scheduler invariant checker (6a, formal-os inspired).
  *
- * Debug-only assertions called at the end of sched_schedule() to catch
- * state corruption before it propagates.  Zero cost in release builds.
+ * Debug-only assertions called at the end of sched_schedule() to catch state
+ * corruption before it propagates. Zero cost in release builds.
  *
  * Properties verified (sotOS TLA+ scheduler spec):
  * - MutualExclusion: each hart runs at most one thread in TD_STATE_RUNNING.
@@ -2307,9 +2304,9 @@ static void sched_check_invariants(struct sched_task *next, u32 cpuid)
     DEBUG_ASSERT(next->state == TD_STATE_RUNNING);
     MAGIC_CHECK(next, TASK_MAGIC);
 
-    /* 2. SingleExecution: no other hart should run the same task.
-     * Only pointer identity is checked, not remote state - remote harts
-     * may be mid-context-switch with transient non-RUNNING curthread.
+    /* 2. SingleExecution: no other hart should run the same task. Only pointer
+     * identity is checked, not remote state - remote harts may be
+     * mid-context-switch with transient non-RUNNING curthread.
      */
     for (u32 i = 0; i < MAX_CPUS; i++) {
         if (i == cpuid || !pcpu_array[i].online)
@@ -2318,8 +2315,8 @@ static void sched_check_invariants(struct sched_task *next, u32 cpuid)
         DEBUG_ASSERT(ct != next);
     }
 
-    /* 3. QueueConsistency + bitmap match on local CPU.
-     * Use trylock to avoid deadlock; skip if contended.
+    /* 3. QueueConsistency + bitmap match on local CPU. Use trylock to avoid
+     * deadlock; skip if contended.
      */
     if (spin_trylock(&pcpu_runq_lock[cpuid])) {
         u32 expected_bitmap = 0;

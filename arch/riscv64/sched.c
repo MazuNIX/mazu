@@ -1,18 +1,19 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit context-switch primitives.
+/*
+ * RISC-V 64-bit context-switch primitives.
  *
- * The RISC-V LP64 ABI callee-saved registers are: ra (x1) and s0-s11
- * (x8-x9, x18-x27).  All 13 are saved (104 bytes) plus one padding slot to
- * keep the frame a multiple of 16 bytes (14 × 8 = 112 bytes), satisfying
- * the LP64 ABI 16-byte stack-alignment requirement at every call boundary.
+ * The RISC-V LP64 ABI callee-saved registers are: ra (x1) and s0-s11 (x8-x9,
+ * x18-x27). All 13 are saved (104 bytes) plus one padding slot to keep the
+ * frame a multiple of 16 bytes (14 × 8 = 112 bytes), satisfying the LP64 ABI
+ * 16-byte stack-alignment requirement at every call boundary.
  *
  * Frame layout (low address at sp+0, high address at sp+112):
  *   [0]  ra    [1] s0   [2] s1   [3] s2   [4] s3   [5] s4   [6] s5
  *   [7]  s6    [8] s7   [9] s8  [10] s9  [11] s10  [12] s11  [13] pad
  *
- * sched_create_task() (src/sched.c) initializes the frame so that the
- * first context switch into a new task jumps to sched_task_entry with a
- * clean callee-saved register state.
+ * sched_create_task() (src/sched.c) initializes the frame so that the first
+ * context switch into a new task jumps to sched_task_entry with a clean
+ * callee-saved register state.
  */
 
 #include <mazu/base.h>

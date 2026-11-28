@@ -305,8 +305,8 @@ struct result arp_handle_packet(struct input_packet *pkt,
                  : STR("none"));
 
     /* ARP defend: if someone else claims the host IP, send a defense reply
-     * (rate-limited to once per ARP_DEFEND_INTERVAL_MS).
-     * Defend state is protected by arp_table_lock for SMP safety.
+     * (rate-limited to once per ARP_DEFEND_INTERVAL_MS). Defend state is
+     * protected by arp_table_lock for SMP safety.
      */
     if (is_conflict) {
         u64 now = time_current_ms().ms;

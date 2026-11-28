@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Common test helpers for Mazu selftests.
+/*
+ * Common test helpers for Mazu selftests.
  *
  * Included by individual test files to reduce boilerplate. Provides:
  * - SELFTEST_ASSERT: return-on-fail with contextual error code
@@ -12,9 +13,9 @@
 
 #include <mazu/selftest.h>
 
-/* Return 'rc' from the enclosing function if 'cond' is false.
- * Keeps the lightweight selftest convention (return nonzero = fail)
- * while giving each assertion site a unique error code for debugging.
+/* Return 'rc' from the enclosing function if 'cond' is false. Keeps the
+ * lightweight selftest convention (return nonzero = fail) while giving each
+ * assertion site a unique error code for debugging.
  *
  * Usage:
  *   SELFTEST_ASSERT(ptr != NULL, 1);
@@ -26,16 +27,17 @@
             return (rc);          \
     } while (0)
 
-/* SMP task coordination helpers.  These depend on ipi_send_broadcast()
- * and sleep_ms() being declared by the including translation unit.
- * Guarded by MAZU_IPI_H so non-SMP test files (bcache, sfs) can
- * safely include this header without pulling in scheduler internals.
+/* SMP task coordination helpers. These depend on ipi_send_broadcast() and
+ * sleep_ms() being declared by the including translation unit. Guarded by
+ * MAZU_IPI_H so non-SMP test files (bcache, sfs) can safely include this header
+ * without pulling in scheduler internals.
  */
 #ifdef MAZU_IPI_H
 
-/* Wait for a volatile bool to become true, kicking secondary harts
- * out of WFI between iterations.  Returns 1 (timeout) or 0 (success)
- * through the caller's return statement.
+/* Wait for a volatile bool to become true, kicking secondary harts out of WFI
+ * between iterations.
+ *
+ * Returns 1 (timeout) or 0 (success) through the caller's return statement.
  *
  * Usage:
  *   SELFTEST_ASSERT(!selftest_poll_flag(&flag, 10, 20), 3);

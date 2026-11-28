@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel thread framework.
+/*
+ * Kernel thread framework.
  *
- * Each kthread wraps a sched_task with a managed lifecycle:
- * create -> run thread_fn -> store result -> wake stop-waiter -> terminate.
+ * Each kthread wraps a sched_task with a managed lifecycle: create -> run
+ * thread_fn -> store result -> wake stop-waiter -> terminate.
  *
  * should_stop / has_exited use __atomic acquire/release for SMP safety.
  */
@@ -71,9 +72,9 @@ int kthread_stop(struct kthread *kt)
     /* Signal the thread to stop. */
     __atomic_store_n(&kt->should_stop, true, __ATOMIC_RELEASE);
 
-    /* The thread function is responsible for checking kthread_should_stop()
-     * and exiting promptly.  If the thread is blocked on a wait queue, it
-     * should include kthread_should_stop() in its wait condition (e.g.,
+    /* The thread function is responsible for checking kthread_should_stop() and
+     * exiting promptly. If the thread is blocked on a wait queue, it should
+     * include kthread_should_stop() in its wait condition (e.g.,
      * wait_event(wq, cond || kthread_should_stop())).  This matches Linux
      * semantics: kthread_stop only sets the flag - the thread must notice.
      */
@@ -81,11 +82,11 @@ int kthread_stop(struct kthread *kt)
     /* Wait for the thread to exit. */
     wait_event(kt->exit_wq, __atomic_load_n(&kt->has_exited, __ATOMIC_ACQUIRE));
 
-    /* Synchronize with kthread_entry's wake_up: take the wq lock to
-     * guarantee wake_up (which holds this lock) has fully returned on
-     * the remote CPU before freeing kt.  Without this, kthread_entry
-     * could still be inside spin_unlock_irqrestore(&kt->exit_wq.lock)
-     * when the memory is freed - a use-after-free.
+    /* Synchronize with kthread_entry's wake_up: take the wq lock to guarantee
+     * wake_up (which holds this lock) has fully returned on the remote CPU
+     * before freeing kt. Without this, kthread_entry could still be inside
+     * spin_unlock_irqrestore(&kt->exit_wq.lock) when the memory is freed - a
+     * use-after-free.
      */
     u64 flags = spin_lock_irqsave(&kt->exit_wq.lock);
     spin_unlock_irqrestore(&kt->exit_wq.lock, flags);
@@ -102,6 +103,7 @@ bool kthread_should_stop(void)
     struct kthread *kt = td->context;
     if (!kt)
         return false;
+
     /* Type-safety: verify context is actually a kthread, not some other
      * subsystem's context pointer (prevents UB from blind cast).
      */

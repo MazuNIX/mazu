@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Simple Filesystem (SFS) implementation.
+/*
+ * Simple Filesystem (SFS) implementation.
  *
  * On-disk format:
  *   Sector 0         - Superblock (magic, geometry)
@@ -7,9 +8,9 @@
  *   Sector B+1..D    - Directory table (64 bytes/entry)
  *   Sector D+1..N    - Data region
  *
- * Contiguous allocation: each file occupies a contiguous run of sectors.
- * Flat directory: 256 fixed-size entries with parent_idx linkage.
- * Crash consistency via bcache ordered flush (data before metadata).
+ * Contiguous allocation: each file occupies a contiguous run of sectors. Flat
+ * directory: 256 fixed-size entries with parent_idx linkage. Crash consistency
+ * via bcache ordered flush (data before metadata).
  */
 
 #include "sfs.h"
@@ -73,8 +74,9 @@ static void bitmap_set(struct bcache *cache,
     bcache_release(b);
 }
 
-/* Allocate a contiguous run of 'count' free sectors.  Returns start sector or 0
- * on failure.
+/* Allocate a contiguous run of 'count' free sectors.
+ *
+ * Returns start sector or 0 on failure.
  */
 static u32 bitmap_alloc(struct bcache *cache,
                         struct sfs_super *super,
@@ -149,8 +151,9 @@ static u32 sfs_alloc_dirent(struct bcache *cache, struct sfs_super *super)
     return SFS_MAX_DIRENTS;
 }
 
-/* Resolve a path relative to the SFS root.  Returns dirent index or
- * SFS_MAX_DIRENTS.
+/* Resolve a path relative to the SFS root.
+ *
+ * Returns dirent index or SFS_MAX_DIRENTS.
  */
 static u32 sfs_lookup(struct bcache *cache,
                       struct sfs_super *super,
@@ -703,9 +706,8 @@ static struct result_vfs_dirent sfs_vfs_readdir(void *ctx,
             continue;
         if (d->type != SFS_TYPE_FREE && d->parent_idx == (u16) dir_idx) {
             if (count == (sz) index) {
-                /* Copy the name before releasing the bcache buf so
-                 * the returned str does not point into reclaimable
-                 * cache memory.
+                /* Copy the name before releasing the bcache buf so the returned
+                 * str does not point into reclaimable cache memory.
                  */
                 sz nlen = sfs_namelen(d->name);
                 u8 type =

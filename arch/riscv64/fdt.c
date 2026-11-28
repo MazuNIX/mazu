@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Flattened Device Tree (FDT) parser.
+/*
+ * Flattened Device Tree (FDT) parser.
  *
- * Sequential token walker that extracts board info from the DTB.
- * No dynamic allocation - works before any allocator is initialized.
- * Big-endian format (FDT is always big-endian regardless of CPU).
+ * Sequential token walker that extracts board info from the DTB. No dynamic
+ * allocation - works before any allocator is initialized. Big-endian format
+ * (FDT is always big-endian regardless of CPU).
  */
 
 #include <fdt.h>
@@ -171,8 +172,8 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     const char *dt_strings = (const char *) fdt_base + hdr.off_dt_strings;
     u32 dt_strings_size = hdr.size_dt_strings;
 
-    /* Per-depth #address-cells / #size-cells tracking.
-     * Default per spec: address-cells=2, size-cells=1.
+    /* Per-depth #address-cells / #size-cells tracking. Default per spec:
+     * address-cells=2, size-cells=1.
      */
     u32 addr_cells[MAX_DEPTH];
     u32 size_cells[MAX_DEPTH];
@@ -213,8 +214,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
         switch (token) {
         case FDT_BEGIN_NODE: {
             node_name = (const char *) p;
-            /* Skip the null-terminated name + padding to 4-byte boundary.
-             * Bound the scan so a missing NUL cannot read past the blob.
+
+            /* Skip the null-terminated name + padding to 4-byte boundary. Bound
+             * the scan so a missing NUL cannot read past the blob.
              */
             sz name_len = 0;
             while (p + name_len < dt_struct_end && p[name_len])
@@ -334,9 +336,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
 
             /* Match compatible strings to identify device types. */
             if (str_eq(prop_name, "compatible")) {
-                /* Walk the stringlist (multiple null-terminated strings).
-                 * Use bounded str_eq_n so a missing NUL in a malformed
-                 * property cannot read past prop_len.
+                /* Walk the stringlist (multiple null-terminated strings). Use
+                 * bounded str_eq_n so a missing NUL in a malformed property
+                 * cannot read past prop_len.
                  */
                 const char *s = (const char *) prop_data;
                 const char *end = s + prop_len;

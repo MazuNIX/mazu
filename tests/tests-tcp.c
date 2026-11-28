@@ -2,7 +2,7 @@
 #include <mazu/net/tcp.h>
 #include <mazu/selftest.h>
 
-/* Claim a free connection slot for testing.  Caller must hold tcp_pool_lock.
+/* Claim a free connection slot for testing. Caller must hold tcp_pool_lock.
  * Returns NULL if the pool is full.
  */
 static struct tcp_conn *test_claim_conn_slot(void)
@@ -21,12 +21,12 @@ static struct tcp_conn *test_claim_conn_slot(void)
     return NULL;
 }
 
-/* Run a test body under tcp_pool_lock with a claimed conn slot.
- * 'body' receives a tcp_conn* and returns 0 on success, nonzero on failure.
- * The conn slot is released and the lock dropped on exit.
+/* Run a test body under tcp_pool_lock with a claimed conn slot. 'body' receives
+ * a tcp_conn* and returns 0 on success, nonzero on failure. The conn slot is
+ * released and the lock dropped on exit.
  *
- * IMPORTANT: body() runs with tcp_pool_lock held — it must not sleep,
- * yield, or call any TCP API that re-acquires the lock.
+ * IMPORTANT: body() runs with tcp_pool_lock held — it must not sleep, yield, or
+ * call any TCP API that re-acquires the lock.
  */
 static i32 test_with_conn_slot(i32 (*body)(struct tcp_conn *))
 {
@@ -53,9 +53,9 @@ static i32 test_tcp_hash_function(void)
     if (bucket >= TCP_HASH_BUCKETS)
         return 1;
 
-    /* Different 4-tuples should (likely) produce different hashes.
-     * Not a hard requirement, but with a seeded hash and different inputs
-     * the probability of collision for two specific tuples is ~1/256.
+    /* Different 4-tuples should (likely) produce different hashes. Not a hard
+     * requirement, but with a seeded hash and different inputs the probability
+     * of collision for two specific tuples is ~1/256.
      */
     u32 h2 = tcp_hash_4tuple(local, 80, remote, 54321);
     /* Just verify it's also in range; collision is allowed. */
@@ -66,8 +66,8 @@ static i32 test_tcp_hash_function(void)
 }
 DEFINE_SELFTEST(tcp_hash_function, test_tcp_hash_function);
 
-/* Test 2: insert into hash table, lookup, remove, verify not found.
- * All operations under tcp_pool_lock to prevent races with live TCP.
+/* Test 2: insert into hash table, lookup, remove, verify not found. All
+ * operations under tcp_pool_lock to prevent races with live TCP.
  */
 static i32 hash_insert_remove_body(struct tcp_conn *conn)
 {
@@ -117,9 +117,9 @@ static i32 test_tcp_hash_insert_remove(void)
 }
 DEFINE_SELFTEST(tcp_hash_insert_remove, test_tcp_hash_insert_remove);
 
-/* Test 3: TCP sequence number wrapping helpers.
- * Verifies that seq_lt/seq_le/seq_gt/seq_geq handle the 0xFFFFFFFF boundary
- * correctly using signed 32-bit arithmetic (RFC 793 §3.3).
+/* Test 3: TCP sequence number wrapping helpers. Verifies that
+ * seq_lt/seq_le/seq_gt/seq_geq handle the 0xFFFFFFFF boundary correctly using
+ * signed 32-bit arithmetic (RFC 793 §3.3).
  */
 static i32 test_tcp_seq_wrap(void)
 {
@@ -147,8 +147,8 @@ static i32 test_tcp_seq_wrap(void)
     if (seq_lt(42, 42))
         return 1;
 
-    /* Wrap boundary: 0x80000000 apart is the ambiguous midpoint.
-     * By convention (i32)0x80000000 < 0, so seq_lt(0, 0x80000000) is true.
+    /* Wrap boundary: 0x80000000 apart is the ambiguous midpoint. By convention
+     * (i32)0x80000000 < 0, so seq_lt(0, 0x80000000) is true.
      */
     if (!seq_lt(0, 0x80000000))
         return 1;
@@ -200,14 +200,13 @@ DEFINE_SELFTEST(tcp_syn_sent_state_name, test_tcp_syn_sent_state_name);
 /* Test 6: Delayed ACK constants are in sane range (P2.9n). */
 static i32 test_tcp_delayed_ack_constants(void)
 {
-    /* RFC 1122 §4.2.3.2: delayed ACK must not exceed 500ms.  Uses 200ms
+    /* RFC 1122 §4.2.3.2: delayed ACK must not exceed 500ms. Uses 200ms
      * (matching NetX Duo NX_TCP_ACK_TIMER_RATE).
      */
     if (TCP_DELAYED_ACK_MS < 50 || TCP_DELAYED_ACK_MS > 500)
         return 1;
 
-    /* Quickack count must be at least 1 (one immediate ACK after
-     * ESTABLISHED).
+    /* Quickack count must be at least 1 (one immediate ACK after ESTABLISHED).
      */
     if (TCP_QUICKACK_COUNT < 1 || TCP_QUICKACK_COUNT > 16)
         return 1;
@@ -216,10 +215,10 @@ static i32 test_tcp_delayed_ack_constants(void)
 }
 DEFINE_SELFTEST(tcp_delayed_ack_constants, test_tcp_delayed_ack_constants);
 
-/* Test 7: Delayed ACK field initialization and layout (P2.9n).
- * Verifies that delayed ACK fields in tcp_conn are writable and
- * read back correctly.  Cannot call tcp_send_ack_or_defer without
- * a fully wired connection, so this is a structural sanity check.
+/* Test 7: Delayed ACK field initialization and layout (P2.9n). Verifies that
+ * delayed ACK fields in tcp_conn are writable and read back correctly. Cannot
+ * call tcp_send_ack_or_defer without a fully wired connection, so this is a
+ * structural sanity check.
  */
 static i32 delayed_ack_pending_body(struct tcp_conn *conn)
 {
@@ -270,10 +269,9 @@ static i32 test_tcp_sack_constants(void)
 }
 DEFINE_SELFTEST(tcp_sack_constants, test_tcp_sack_constants);
 
-/* Test 9: SACK scoreboard insert and sort (P2.9o).
- * Allocates a free conn slot and exercises the OOO slot machinery
- * by directly writing fields (cannot call tcp_sack_stash_ooo without
- * a fully wired connection).
+/* Test 9: SACK scoreboard insert and sort (P2.9o). Allocates a free conn slot
+ * and exercises the OOO slot machinery by directly writing fields (cannot call
+ * tcp_sack_stash_ooo without a fully wired connection).
  */
 static i32 sack_scoreboard_body(struct tcp_conn *conn)
 {
@@ -359,8 +357,8 @@ static i32 test_tcp_syn_option_state_gate(void)
 }
 DEFINE_SELFTEST(tcp_syn_option_state_gate, test_tcp_syn_option_state_gate);
 
-/* Test 10: SACK block in tsopt parsing (P2.9o).
- * Verifies the option parser can decode a SACK option from raw bytes.
+/* Test 10: SACK block in tsopt parsing (P2.9o). Verifies the option parser can
+ * decode a SACK option from raw bytes.
  */
 static i32 sack_option_parse_body(struct tcp_conn *conn)
 {

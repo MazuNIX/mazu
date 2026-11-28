@@ -32,7 +32,7 @@ struct ipv4_header {
 static_assert(sizeof(struct ipv4_header) == 20, "unexpected ipv4_header size");
 
 /* Internet checksum
-
+ *
  * Internet checksum input is in network byte order. RFC 1071 arithmetic makes
  * the folded result valid regardless of host endianness.
  */
@@ -45,8 +45,8 @@ net_u16 internet_checksum_iterate(net_u16 checksum, struct byte_view data)
     const u8 *ptr = byte_view_ptr(data);
     sz len = data.len;
 
-    /* Byte-at-a-time accumulation avoids unaligned u16 loads which trap
-     * on RISC-V harts without misaligned-access support.
+    /* Byte-at-a-time accumulation avoids unaligned u16 loads which trap on
+     * RISC-V harts without misaligned-access support.
      */
     while (len > 1) {
         sum += (u16) ptr[0] | ((u16) ptr[1] << 8);
@@ -144,8 +144,8 @@ struct result ipv4_handle_packet(struct input_packet *pkt,
         return result_ok();
     }
 
-    /* Drop fragments (MF flag or non-zero offset): no reassembly support.
-     * This prevents fragment-based attacks (e.g., teardrop, overlapping frags).
+    /* Drop fragments (MF flag or non-zero offset): no reassembly support. This
+     * prevents fragment-based attacks (e.g., teardrop, overlapping frags).
      */
     u16 frag_offset = u16_from_net_u16(ip_hdr->fragment_offset);
     if (frag_offset & 0x3FFF) {
@@ -379,8 +379,8 @@ struct result ipv4_prepend_header(struct ipv4_addr src_ip,
     return result_ok();
 }
 
-/* Internal: send with a pre-resolved route entry.  Avoids redundant route
- * table scan when the caller already looked up the route.
+/* Internal: send with a pre-resolved route entry. Avoids redundant route table
+ * scan when the caller already looked up the route.
  */
 static struct result ipv4_send_with_route(struct ipv4_route_entry *route,
                                           struct ipv4_addr src_ip,

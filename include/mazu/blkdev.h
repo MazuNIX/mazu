@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Block device abstraction.
+/*
+ * Block device abstraction.
  *
- * A blkdev represents a sector-addressable storage device.  All I/O
- * is in units of 512-byte sectors.
+ * A blkdev represents a sector-addressable storage device. All I/O is in units
+ * of 512-byte sectors.
  */
 
 #ifndef MAZU_BLKDEV_H
@@ -13,8 +14,8 @@
 
 #define BLKDEV_SECTOR_SIZE 512
 
-/* Async I/O completion callback.  status is 0 on success, negative errno
- * on failure.  Called from ISR context - must not sleep.
+/* Async I/O completion callback. status is 0 on success, negative errno on
+ * failure. Called from ISR context - must not sleep.
  */
 typedef void (*blk_callback_t)(void *ctx, int status);
 
@@ -28,8 +29,9 @@ struct blkdev {
                                    u64 sector,
                                    u32 count,
                                    const byte *buf);
-    /* Async read: submit request and return immediately.  Completion
-     * is signaled via the callback in ISR context.
+
+    /* Async read: submit request and return immediately. Completion is signaled
+     * via the callback in ISR context.
      */
     struct result (*read_sectors_async)(struct blkdev *dev,
                                         u64 sector,

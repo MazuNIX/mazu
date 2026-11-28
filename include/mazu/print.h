@@ -15,18 +15,17 @@ typedef struct result (*console_write_fn_t)(struct str);
 /* Register a console backend (e.g. UART driver calls this after init). */
 void print_register_console(console_write_fn_t writer);
 
-/* Redirect console output to a klog tee writer.  Stores the current
- * console_write function pointer into *old_writer so the tee can
- * chain to the original output path.
+/* Redirect console output to a klog tee writer. Stores the current
+ * console_write function pointer into *old_writer so the tee can chain to the
+ * original output path.
  */
 void print_switch_to_klog(console_write_fn_t klog_writer,
                           console_write_fn_t *old_writer);
 
-/* Log levels (lower value = higher priority, always printed).
- * Inspired by Linux kernel printk levels (see printk-basics.html).
- * Messages with level > __DEBUG__ are compiled out.
- * KERN_ERR and KERN_WARNING share level 0 so both print at DEBUG=0
- * (the default "warnings/errors" verbosity).
+/* Log levels (lower value = higher priority, always printed). Inspired by Linux
+ * kernel printk levels (see printk-basics.html). Messages with level >
+ * __DEBUG__ are compiled out. KERN_ERR and KERN_WARNING share level 0 so both
+ * print at DEBUG=0 (the default "warnings/errors" verbosity).
  */
 #define KERN_ERR 0
 #define KERN_WARNING 0

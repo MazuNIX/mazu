@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal JSON parser and emitter.
+/*
+ * Minimal JSON parser and emitter.
  *
- * Parser: arena-allocated tree, no heap.  Floats stored as fixed-point
- * (scaled by 1e6) to avoid kernel FP.  Nested depth bounded (16 levels).
- * Errors return the byte offset of failure for diagnostics.
+ * Parser: arena-allocated tree, no heap. Floats stored as fixed-point (scaled
+ * by 1e6) to avoid kernel FP. Nested depth bounded (16 levels). Errors return
+ * the byte offset of failure for diagnostics.
  *
  * Emitter: appends JSON text to a byte_buf.
  */
@@ -87,8 +88,9 @@ void json_emit_key_string(struct byte_buf *buf, struct str key, struct str val);
 void json_emit_key_int(struct byte_buf *buf, struct str key, i64 val);
 void json_emit_key_bool(struct byte_buf *buf, struct str key, bool val);
 
-/* Lookup a key in a JSON object value.  Returns NULL if not found or if
- * the value is not an object.
+/* Lookup a key in a JSON object value.
+ *
+ * Returns NULL if not found or if the value is not an object.
  */
 struct json_value *json_object_get(struct json_value *obj, struct str key);
 

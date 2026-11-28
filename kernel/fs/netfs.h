@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /net synthetic filesystem.
+/*
+ * Plan 9-style /net synthetic filesystem.
  *
  * Exposes network state as read-only virtual files:
  *   /net/arp       ARP table entries

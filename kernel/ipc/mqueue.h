@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX message queue for PSE51 inter-task messaging.
+/*
+ * POSIX message queue for PSE51 inter-task messaging.
  *
  * Pool-allocated, bounded queues with priority ordering and blocking.
  * Higher-priority messages are dequeued first.
@@ -18,6 +19,7 @@
 #define MQ_MAX_QUEUES 8
 #define MQ_MAX_MSGS 16
 #define MQ_MAX_MSG_SIZE 256
+
 /* POSIX requires _POSIX_MQ_PRIO_MAX >= 32 (priorities run [0, MQ_PRIO_MAX)).
  * Mazu picks the minimum so message storage stays compact while remaining
  * conformant; mq_send/mq_timedsend reject priorities outside this range.
@@ -55,31 +57,34 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size);
 /* Check if the caller owns this handle. */
 bool mqueue_check_owner(i32 handle, struct proc *caller);
 
-/* Close and release a message queue handle. Always tears the queue down,
- * waking any blocked senders/receivers with -EBADF. Used by the
- * pre-capability ABI and by sync_handle_teardown_proc.
+/* Close and release a message queue handle. Always tears the queue down, waking
+ * any blocked senders/receivers with -EBADF. Used by the pre-capability ABI and
+ * by sync_handle_teardown_proc.
  */
 i32 mqueue_close(i32 handle);
 
-/* Refcount-aware release: the underlying queue is destroyed only when the
- * last cap_space slot referencing it goes away. Used by the capability
- * layer in cap_release_object().
+/* Refcount-aware release: the underlying queue is destroyed only when the last
+ * cap_space slot referencing it goes away. Used by the capability layer in
+ * cap_release_object().
  */
 void mqueue_put_idx(i32 handle);
 
-/* Take an active-use reference on the queue. Returns true on success,
- * false if the slot is already torn down. Pairs with mqueue_put_idx().
+/* Take an active-use reference on the queue.
+ *
+ * Returns true on success, false if the slot is already torn down. Pairs with
+ * mqueue_put_idx().
  */
 bool mqueue_inc_idx(i32 handle);
 
-/* Read the per-queue mq_msgsize.  Returns the size in bytes, or a negative
- * value if the handle is invalid.  The syscall layer uses this to enforce
- * the POSIX "receive buffer must be >= mq_msgsize" rule before calling into
- * mqueue_receive / mqueue_timedreceive.
+/* Read the per-queue mq_msgsize.
+ *
+ * Returns the size in bytes, or a negative value if the handle is invalid. The
+ * syscall layer uses this to enforce the POSIX "receive buffer must be >=
+ * mq_msgsize" rule before calling into mqueue_receive / mqueue_timedreceive.
  */
 sz mqueue_get_msgsize(i32 handle);
 
-/* Send a message.  Blocks if queue is full.
+/* Send a message. Blocks if queue is full.
  * Returns 0 on success, -EMSGSIZE if msg too large.
  */
 i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority);
@@ -91,7 +96,7 @@ i32 mqueue_timedsend(i32 handle,
                      u32 priority,
                      struct time_ms timeout);
 
-/* Receive the highest-priority message.  Blocks if queue is empty.
+/* Receive the highest-priority message. Blocks if queue is empty.
  * Returns message length on success, or -errno.
  */
 i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority);

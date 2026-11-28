@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Generic UDP substrate: listener registration, dispatch, and send path.
+/*
+ * Generic UDP substrate: listener registration, dispatch, and send path.
  *
  * Subsystems register handlers for specific destination ports via udp_register.
  */
@@ -69,9 +70,10 @@ void udp_unregister(u16 port)
             udp_listeners[i] = udp_listeners[udp_listener_count - 1];
             udp_listener_count--;
             spin_unlock_irqrestore(&udp_lock, flags);
-            /* After removing the entry under udp_lock, no new dispatch for
-             * this port can start (lookup is lock-serialized).  An in-flight
-             * handler on another hart has its own function pointer copy and
+
+            /* After removing the entry under udp_lock, no new dispatch for this
+             * port can start (lookup is lock-serialized). An in-flight handler
+             * on another hart has its own function pointer copy and
              * synchronizes shared state through its own locks (e.g. dns_lock).
              */
             return;
@@ -91,9 +93,9 @@ struct result udp_handle_packet(struct netdev *recv_dev,
                                 struct send_buf sb,
                                 struct arena tmp)
 {
-    /* Look up the handler under udp_lock so that udp_unregister() guarantees
-     * no in-flight dispatch after it returns.  The handler itself runs outside
-     * the lock — only the lookup is serialized.
+    /* Look up the handler under udp_lock so that udp_unregister() guarantees no
+     * in-flight dispatch after it returns. The handler itself runs outside the
+     * lock — only the lookup is serialized.
      */
     udp_handler_fn handler = NULL;
     u64 flags = spin_lock_irqsave(&udp_lock);

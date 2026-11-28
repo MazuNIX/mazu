@@ -32,7 +32,7 @@ static i32 test_kres_register_unregister(void)
 }
 DEFINE_SELFTEST(kres_register_unregister, test_kres_register_unregister);
 
-/* Test 2: auto-cleanup on task exit.  Task registers a kres then exits;
+/* Test 2: auto-cleanup on task exit. Task registers a kres then exits;
  * destructor should fire during deferred-free.
  */
 static volatile bool kres_auto_destroyed;
@@ -47,8 +47,9 @@ static void kres_auto_task(void *ctx __unused)
 {
     kres_init(&kres_auto_obj.kr);
     kres_register(&kres_auto_obj.kr, kres_auto_destroy);
-    /* Task returns -> sched_task_finish -> TERMINATING -> deferred free
-     * -> kres_destroy_all.
+
+    /* Task returns -> sched_task_finish -> TERMINATING -> deferred free ->
+     * kres_destroy_all.
      */
 }
 
@@ -62,9 +63,10 @@ static i32 test_kres_auto_cleanup(void)
 
     /* Let the task run and exit. */
     sleep_ms(time_ms_new(50));
+
     /* Kick all remote harts so they run sched_schedule() and execute the
-     * deferred-free path.  Under tickless idle, a remote hart may sit in
-     * WFI indefinitely without this IPI.
+     * deferred-free path. Under tickless idle, a remote hart may sit in WFI
+     * indefinitely without this IPI.
      */
     ipi_send_broadcast(IPI_SCHED);
     sleep_ms(time_ms_new(50));

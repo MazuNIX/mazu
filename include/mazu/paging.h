@@ -6,8 +6,8 @@
 #include <mazu/byte.h>
 #include <mazu/error.h>
 
-/* Permission bits stored in addr_mapping.perms. Arch-specific paging code
- * maps these to the appropriate page-table entry flags (e.g. Sv39 for RISC-V).
+/* Permission bits stored in addr_mapping.perms. Arch-specific paging code maps
+ * these to the appropriate page-table entry flags (e.g. Sv39 for RISC-V).
  */
 #define PT_FLAG_RW BIT(1)
 #define PT_FLAG_USER BIT(2)
@@ -33,8 +33,10 @@ struct addr_mapping {
  * 'dyn_addrs' must already be mapped. This is because this function will use
  * memory starting at 'dyn_addrs.vbase' for page table pages. Not all of the
  * 'dyn_addrs.len' bytes will be used for page table pages, so not all of them
- * need to be mapped before calling this function. Returns a contiguous region
- * of virtual addresses that can be dynamically allocated by the kernel.
+ * need to be mapped before calling this function.
+ *
+ * Returns a contiguous region of virtual addresses that can be dynamically
+ * allocated by the kernel.
  */
 struct byte_array paging_init(struct addr_mapping code_addrs,
                               struct addr_mapping dyn_addrs);
@@ -45,14 +47,14 @@ struct byte_array paging_init(struct addr_mapping code_addrs,
 void paging_unmap_page(vaddr_t vaddr);
 
 /* Re-map a single 4 KiB page with the given permissions (PT_FLAG_* bits).
- * Shatters the enclosing superpage on demand if not already shattered.
- * Only R/W permissions are supported; mappings are always non-executable.
+ * Shatters the enclosing superpage on demand if not already shattered. Only R/W
+ * permissions are supported; mappings are always non-executable.
  */
 void paging_map_page(vaddr_t vaddr, paddr_t paddr, u16 perms);
 
-/* Update the permission flags of an already-mapped 4 KiB page without
- * changing the physical address.  Used by the loader to transition code
- * pages from R+W (loading) to R+X (execution) for W^X compliance.
+/* Update the permission flags of an already-mapped 4 KiB page without changing
+ * the physical address. Used by the loader to transition code pages from R+W
+ * (loading) to R+X (execution) for W^X compliance.
  */
 void paging_update_page_perms(vaddr_t vaddr, u16 perms);
 

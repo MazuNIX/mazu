@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Inter-Processor Interrupt (IPI) types and dispatch.
+/*
+ * Inter-Processor Interrupt (IPI) types and dispatch.
  *
  * On SMP, ipi_send() atomically ORs a type flag into the target hart's
- * pending_ipis field and triggers an SBI software interrupt.
- * ipi_handle() is called from the trap handler on SCAUSE_SSI.
+ * pending_ipis field and triggers an SBI software interrupt. ipi_handle() is
+ * called from the trap handler on SCAUSE_SSI.
  *
  * On UP, all IPI functions compile to nothing.
  */

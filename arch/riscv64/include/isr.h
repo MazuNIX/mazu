@@ -4,9 +4,9 @@
 
 #include <mazu/base.h>
 
-/* Trap frame restored by _trap_entry on trap exit.
- * The layout is fixed to the assembly save/restore order: all 31 GPRs plus the
- * supervisor CSRs consumed by trap_dispatch().
+/* Trap frame restored by _trap_entry on trap exit. The layout is fixed to the
+ * assembly save/restore order: all 31 GPRs plus the supervisor CSRs consumed by
+ * trap_dispatch().
  */
 struct trap_frame {
     u64 ra;  /* x1  */
@@ -46,14 +46,14 @@ struct trap_frame {
 /* Initialize the trap/interrupt entry points for the current hart. */
 void interrupt_init(void);
 
-/* Print a stack backtrace by walking the s0 (fp) chain.
- * Starts from the given frame pointer; walks at most max_depth frames.
- * Safe: stops on NULL fp, misaligned fp, or address outside kernel range.
+/* Print a stack backtrace by walking the s0 (fp) chain. Starts from the given
+ * frame pointer; walks at most max_depth frames. Safe: stops on NULL fp,
+ * misaligned fp, or address outside kernel range.
  */
 void backtrace_from_fp(u64 fp, u64 pc, int max_depth);
 
-/* Print a full diagnostic dump for a trap frame: registers, cause, and
- * stack backtrace.
+/* Print a full diagnostic dump for a trap frame: registers, cause, and stack
+ * backtrace.
  */
 void trap_dump_diagnostic(const struct trap_frame *tf,
                           u32 cpu,

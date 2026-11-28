@@ -114,8 +114,9 @@ void netdev_unregister_device(struct netdev *dev)
             global_netdev_table_used[i] = false;
             global_netdev_table[i] = NULL;
             spin_unlock_irqrestore(&netdev_table_lock, flags);
-            /* Wait for all pinned references to be released before
-             * returning, so the caller can safely free the device.
+
+            /* Wait for all pinned references to be released before returning,
+             * so the caller can safely free the device.
              */
             while (__atomic_load_n(&dev->refcnt, __ATOMIC_ACQUIRE) > 0)
                 ;
@@ -127,8 +128,10 @@ void netdev_unregister_device(struct netdev *dev)
 
 struct netdev *netdev_lookup_ip_addr(struct ipv4_addr addr)
 {
-    /* Multiple devices can share an IP address. Return the last match and log
-     * a warning so callers can diagnose ambiguous routing decisions.
+    /* Multiple devices can share an IP address.
+     *
+     * Return the last match and log a warning so callers can diagnose ambiguous
+     * routing decisions.
      */
     sz n_matches = 0;
     struct netdev *last_match = NULL;
@@ -286,11 +289,10 @@ static sz global_input_queue_head;
 static bool global_input_queue_is_initialized;
 static spinlock_t input_queue_producer_lock = SPINLOCK_INITIALIZER;
 
-/* Ring-buffer semantics:
- * head points to the next free slot for an incoming packet.
- * tail points to the oldest packet that has not been released yet.
- * The queue is empty when head == tail and full when advancing head would
- * collide with tail.
+/* Ring-buffer semantics: head points to the next free slot for an incoming
+ * packet. tail points to the oldest packet that has not been released yet. The
+ * queue is empty when head == tail and full when advancing head would collide
+ * with tail.
  */
 
 struct result netdev_init_input_queue(void)
@@ -400,7 +402,7 @@ struct input_packet *netdev_get_input(void)
     assert(global_input_queue_is_initialized);
 
     /* Interrupts must not fire while examining the head index because the head
-     * index is incremented in the receive interrupt handler.  Use save/restore
+     * index is incremented in the receive interrupt handler. Use save/restore
      * to preserve the caller's interrupt state.
      */
     u64 saved = intr_disable();
@@ -430,7 +432,7 @@ void netdev_release_input(struct input_packet *pkt)
 
     /* Interrupts must not fire while updating the tail index because the update
      * depends on the state of the head index, but the head index is incremented
-     * in the receive interrupt handler.  Use save/restore to preserve the
+     * in the receive interrupt handler. Use save/restore to preserve the
      * caller's interrupt state.
      */
     u64 saved = intr_disable();

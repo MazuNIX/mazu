@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-/* Counting semaphore with direct-handover wake policy.
+/*
+ * Counting semaphore with direct-handover wake policy.
  *
- * When sem_post() finds a blocked waiter, ownership is transferred
- * directly - the counter never increments, ensuring the waiter runs
- * immediately upon scheduling rather than racing with other posters.
+ * When sem_post() finds a blocked waiter, ownership is transferred directly -
+ * the counter never increments, ensuring the waiter runs immediately upon
+ * scheduling rather than racing with other posters.
  *
- * Waiters use TD_STATE_SEM_WAIT to distinguish from generic BLOCKED
- * (useful for scheduler telemetry and debugging).
+ * Waiters use TD_STATE_SEM_WAIT to distinguish from generic BLOCKED (useful for
+ * scheduler telemetry and debugging).
  */
 
 #include "semaphore.h"
@@ -43,18 +44,17 @@ static void sem_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&ctx->sem->lock);
     if (ctx->waiter->node.next != &ctx->waiter->node) {
-        /* Still queued: sem_post hasn't reached us yet.  The blocking path
-         * never decremented count, so just unlink without restoring.
+        /* Still queued: sem_post hasn't reached us yet. The blocking path never
+         * decremented count, so just unlink without restoring.
          */
         list_del_init(&ctx->waiter->node);
     } else if (ctx->waiter->granted) {
         /* Already dequeued by sem_post direct handoff: the token was consumed
-         * (count stayed at 0) but we'll never resume sem_wait to use it.
-         * Hand it to the next queued waiter if any, otherwise restore count.
-         */
-        /* Find the first non-terminating waiter to hand the token to.
-         * Skip any waiters that are already dying — waking them would
-         * revive a task that should stay dead.
+         * (count stayed at 0) but we'll never resume sem_wait to use it. Hand
+         * it to the next queued waiter if any, otherwise restore count. Find
+         * the first non-terminating waiter to hand the token to. Skip any
+         * waiters that are already dying — waking them would revive a task that
+         * should stay dead.
          */
         struct sem_waiter *next = NULL;
         while (!list_empty(&ctx->sem->waiters)) {
@@ -233,8 +233,8 @@ void sem_post(struct semaphore *sem)
     lockdep_release(LOCK_LEVEL_WAITQ);
 }
 
-/* Timeout callback for sem_timedwait.  Runs in ISR context.
- * Wakes the waiting task with an indication that the timeout fired.
+/* Timeout callback for sem_timedwait. Runs in ISR context. Wakes the waiting
+ * task with an indication that the timeout fired.
  */
 struct sem_timeout_ctx {
     struct semaphore *sem;
@@ -323,9 +323,9 @@ i32 sem_timedwait(struct semaphore *sem, struct time_ms timeout)
     spin_unlock_irqrestore(&sem->lock, flags);
     lockdep_release(LOCK_LEVEL_WAITQ);
 
-    /* Synchronous cancel after dropping sem->lock to avoid deadlock
-     * (the callback acquires sem->lock).  This ensures the ISR callback
-     * has fully returned before we unwind the stack-allocated tmo/tctx.
+    /* Synchronous cancel after dropping sem->lock to avoid deadlock (the
+     * callback acquires sem->lock). This ensures the ISR callback has fully
+     * returned before we unwind the stack-allocated tmo/tctx.
      */
     callout_cancel_sync(&tmo);
 

@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: MIT */
-/* Syscall dispatch for user-space processes.
+/*
+ * Syscall dispatch for user-space processes.
  *
- * Called from trap_dispatch() when scause == ECALL_U.  The trapframe's
- * a7 selects the syscall number; a0-a5 carry arguments.  Return value
- * is placed in a0 by the caller.
+ * Called from trap_dispatch() when scause == ECALL_U. The trapframe's a7
+ * selects the syscall number; a0-a5 carry arguments.
+ *
+ * Return value is placed in a0 by the caller.
  *
  * Security invariant: all user pointers must pass through copy_from_user /
- * copy_to_user.  Direct dereference of user pointers is forbidden.
- * Invalid syscall numbers return -ENOSYS; this is not a security hole
- * because user-space can already invoke any ecall.
+ * copy_to_user. Direct dereference of user pointers is forbidden. Invalid
+ * syscall numbers return -ENOSYS; this is not a security hole because
+ * user-space can already invoke any ecall.
  */
 
 #include <mazu/assert.h>
@@ -140,8 +142,10 @@ bool realtime_clock_wait_should_restart(const struct sched_task *td)
                td->td_realtime_wait_seq;
 }
 
-/* Copy a user-space path into kpath[257].  Returns the kernel str on success,
- * or sets *err to a negative errno and returns an empty str.
+/* Copy a user-space path into kpath[257].
+ *
+ * Returns the kernel str on success, or sets *err to a negative errno and
+ * returns an empty str.
  */
 static struct str copy_user_path(ptr upath, sz pathlen, char *kpath, i64 *err)
 {
@@ -158,8 +162,8 @@ static struct str copy_user_path(ptr upath, sz pathlen, char *kpath, i64 *err)
     return str_new(kpath, pathlen);
 }
 
-/* Validate only the numeric fd range.  Open-state checks happen under
- * p->fd_lock at the callsite.
+/* Validate only the numeric fd range. Open-state checks happen under p->fd_lock
+ * at the callsite.
  */
 static inline bool validate_fd_number(i32 fd)
 {
@@ -223,10 +227,10 @@ static i64 sys_write(struct trap_frame *tf, struct sched_task *td)
         if (len > PIPE_BUF_SIZE)
             len = PIPE_BUF_SIZE;
 
-        /* Copy the entire payload into a kernel buffer first, then hand
-         * it to pipe_write as a single atomic call.  Splitting into
-         * multiple pipe_write calls would let concurrent writers
-         * interleave their data, breaking POSIX PIPE_BUF atomicity.
+        /* Copy the entire payload into a kernel buffer first, then hand it to
+         * pipe_write as a single atomic call. Splitting into multiple
+         * pipe_write calls would let concurrent writers interleave their data,
+         * breaking POSIX PIPE_BUF atomicity.
          */
         char kbuf[PIPE_BUF_SIZE];
         rc = copy_from_user(kbuf, ubuf, len);
@@ -324,10 +328,10 @@ static i64 sys_read(struct trap_frame *tf, struct sched_task *td)
             len = 4096;
 
         /* Validate the entire user buffer before consuming pipe bytes.
-         * pipe_read advances the head irreversibly, so a late EFAULT
-         * from copy_to_user would lose data from a non-seekable FD.
-         * Must check writability (PTE_W), not just accessibility:
-         * a read-only mapping passes user_addr_valid but faults on write.
+         * pipe_read advances the head irreversibly, so a late EFAULT from
+         * copy_to_user would lose data from a non-seekable FD. Must check
+         * writability (PTE_W), not just accessibility: a read-only mapping
+         * passes user_addr_valid but faults on write.
          */
         if (!user_addr_writable(ubuf, len)) {
             rc = -(i64) EFAULT;
@@ -427,6 +431,7 @@ static i64 sys_open(struct trap_frame *tf, struct sched_task *td)
     if (st.is_error)
         return -(i64) st.code;
     struct vfs_stat vstat = result_vfs_stat_checked(st);
+
     /* GRANT is set only on system-minted FDs and on supervisor-opened FDs
      * explicitly flagged for delegation (e.g., SPAWN_FA_OPEN). Plain sys_open
      * mints a non-delegable cap.
@@ -495,9 +500,11 @@ static i64 sys_time(struct trap_frame *tf, struct sched_task *td)
 /* Maximum binary size for sys_spawn (same as shell: 8 KiB). */
 #define SPAWN_BUF_MAX 8192
 
-/* Copy file actions array from user-space into kernel buffer.
- * For SPAWN_FA_OPEN actions, also copies the path string and replaces the
- * user pointer with the kernel pointer.  Returns 0 on success.
+/* Copy file actions array from user-space into kernel buffer. For SPAWN_FA_OPEN
+ * actions, also copies the path string and replaces the user pointer with the
+ * kernel pointer.
+ *
+ * Returns 0 on success.
  */
 static i64 copy_file_actions(ptr ufa_ptr,
                              sz fa_count,
@@ -546,8 +553,8 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
         return perr;
 
     /* Copy file actions from user-space (if any). kpaths must outlive kfa
-     * because copy_file_actions stores &kpaths[i] into kfa[i].path, which
-     * is later dereferenced by spawn_apply_file_actions below.
+     * because copy_file_actions stores &kpaths[i] into kfa[i].path, which is
+     * later dereferenced by spawn_apply_file_actions below.
      */
     struct spawn_file_action kfa[SPAWN_FA_MAX];
     char kpaths[SPAWN_FA_MAX][SPAWN_FA_PATH_MAX];
@@ -676,10 +683,10 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
         }
     }
 
-    /* Transition to RUNNING before enqueue: sched_create_user_task
-     * enqueues the task immediately, so another CPU could schedule
-     * and even terminate it before returning.  Setting RUNNING after
-     * enqueue would corrupt a concurrent ZOMBIE transition.
+    /* Transition to RUNNING before enqueue: sched_create_user_task enqueues the
+     * task immediately, so another CPU could schedule and even terminate it
+     * before returning. Setting RUNNING after enqueue would corrupt a
+     * concurrent ZOMBIE transition.
      */
     proc_set_state(child, PROC_STATE_RUNNING);
 
@@ -970,8 +977,8 @@ i64 sys_sysconf_query(i64 name)
         return (i64) (PROC_MAX - 1); /* minus one for the parent */
     case _SC_MEMLOCK:
         return 0; /* all memory is resident; locking is implicit */
-    /* PSE51 option reporting: present features return their _POSIX_*
-     * value, absent features return -1.  See docs/pse51-matrix.md.
+    /* PSE51 option reporting: present features return their _POSIX_* value,
+     * absent features return -1. See docs/pse51-matrix.md.
      */
     case _SC_TIMERS:
         return (i64) _POSIX_TIMERS;
@@ -1010,20 +1017,21 @@ i64 sys_sysconf_query(i64 name)
     }
 }
 
-/* sysconf(name): return system configuration values.
- * a0 = _SC_ name constant.  Returns the value or -EINVAL.
+/* sysconf(name): return system configuration values. a0 = _SC_ name constant.
+ *
+ * Returns the value or -EINVAL.
  */
 static i64 sys_sysconf(struct trap_frame *tf, struct sched_task *td __unused)
 {
     return sys_sysconf_query((i64) tf->a0);
 }
 
-/* sched_setaffinity(pid, affinity): set CPU affinity for a task.
- * a0 = pid (0 = self), a1 = affinity (-1 = any, >= 0 = pinned hart).
+/* sched_setaffinity(pid, affinity): set CPU affinity for a task. a0 = pid (0 =
+ * self), a1 = affinity (-1 = any, >= 0 = pinned hart).
  * Returns 0 on success, -EINVAL for invalid hart/args, -ESRCH for bad pid.
  *
- * After storing the new affinity, sends a reschedule IPI to the hart
- * where the task last ran so the scheduler re-evaluates placement.
+ * After storing the new affinity, sends a reschedule IPI to the hart where the
+ * task last ran so the scheduler re-evaluates placement.
  */
 static i64 sys_sched_setaffinity(struct trap_frame *tf, struct sched_task *td)
 {
@@ -1089,13 +1097,13 @@ static i64 sys_sched_setaffinity(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* sched_getaffinity(pid, uptr): get CPU affinity for a task.
- * a0 = pid (0 = self), a1 = user pointer to i32 result.
+/* sched_getaffinity(pid, uptr): get CPU affinity for a task. a0 = pid (0 =
+ * self), a1 = user pointer to i32 result.
  * Returns 0 on success, copies affinity to *a1.
  * Returns -ESRCH for bad pid, -EFAULT for bad pointer, -EINVAL for bad args.
  *
- * Affinity is written to user memory to avoid ambiguity with -1 (any hart)
- * and negative errno values in the syscall return.
+ * Affinity is written to user memory to avoid ambiguity with -1 (any hart) and
+ * negative errno values in the syscall return.
  */
 static i64 sys_sched_getaffinity(struct trap_frame *tf, struct sched_task *td)
 {
@@ -1128,8 +1136,8 @@ static i64 sys_sched_getaffinity(struct trap_frame *tf, struct sched_task *td)
 }
 
 #if CONFIG_SCHED_DEADLINE
-/* sched_setattr(uattr): set scheduling policy and parameters.
- * a0 = user pointer to struct sched_attr.
+/* sched_setattr(uattr): set scheduling policy and parameters. a0 = user pointer
+ * to struct sched_attr.
  * Returns 0 on success, -EINVAL/-EBUSY/-EFAULT on failure.
  */
 static i64 sys_sched_setattr(struct trap_frame *tf, struct sched_task *td)
@@ -1154,8 +1162,8 @@ static i64 sys_sched_setattr(struct trap_frame *tf, struct sched_task *td)
                                   kattr.period_ns);
 }
 
-/* sched_getattr(uattr): get current scheduling policy and parameters.
- * a0 = user pointer to struct sched_attr (output).
+/* sched_getattr(uattr): get current scheduling policy and parameters. a0 = user
+ * pointer to struct sched_attr (output).
  * Returns 0 on success, -EFAULT on bad pointer.
  */
 static u64 ticks_to_ns(u64 ticks, u64 freq)
@@ -1188,9 +1196,9 @@ static i64 sys_sched_getattr(struct trap_frame *tf, struct sched_task *td)
 }
 #endif /* CONFIG_SCHED_DEADLINE */
 
-/* SYS_SET_ROBUST_LIST: register the user-space robust futex list for
- * the calling thread. Stored per-task because each thread holds its
- * own locks and unwinds its own list on exit (Linux semantics).
+/* SYS_SET_ROBUST_LIST: register the user-space robust futex list for the
+ * calling thread. Stored per-task because each thread holds its own locks and
+ * unwinds its own list on exit (Linux semantics).
  * a0 = pointer to robust_list_head (first entry / self = empty)
  * a1 = byte offset from entry pointer to the futex word
  * a2 = pointer to the pending entry (0 if none)
@@ -1203,9 +1211,9 @@ static i64 sys_set_robust_list(struct trap_frame *tf, struct sched_task *td)
     i32 offset = (i32) tf->a1;
     ptr pending = (ptr) tf->a2;
 
-    /* Validate alignment: the head must be pointer-aligned (the list is
-     * a linked list of pointers), and the futex offset must yield a
-     * u32-aligned address when applied to any entry.
+    /* Validate alignment: the head must be pointer-aligned (the list is a
+     * linked list of pointers), and the futex offset must yield a u32-aligned
+     * address when applied to any entry.
      */
     if (head && ((uptr) head & (sizeof(ptr) - 1)))
         return -(i64) EINVAL;
@@ -1220,8 +1228,7 @@ static i64 sys_set_robust_list(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* SYS_GET_ROBUST_LIST: retrieve the calling thread's robust list
- * registration.
+/* SYS_GET_ROBUST_LIST: retrieve the calling thread's robust list registration.
  * a0 = user pointer to store the head pointer (ptr *)
  * a1 = user pointer to store the futex offset (i32 *)
  * a2 = user pointer to store the pending pointer (ptr *)
@@ -1250,10 +1257,10 @@ static i64 sys_get_robust_list(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* --- PSE51 clock and nanosleep (item 15) --- */
+/* PSE51 clock and nanosleep (item 15) */
 
-/* Sum cpu_time_us across every thread of the calling proc. Caller
- * must hold proc_table_lock so the tasks[] view is stable.
+/* Sum cpu_time_us across every thread of the calling proc. Caller must hold
+ * proc_table_lock so the tasks[] view is stable.
  */
 static u64 proc_cputime_us_locked(struct proc *p)
 {
@@ -1373,11 +1380,12 @@ static i64 sys_clock_settime(struct trap_frame *tf, struct sched_task *td)
         return rc;
     if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= NSEC_PER_SEC)
         return -(i64) EINVAL;
+
     /* Bound the wall-clock seed so future realtime_clock_now reads
-     * (offset.tv_sec + monotonic.tv_sec) cannot overflow i64 once the
-     * monotonic clock advances.  2^62 seconds is roughly 1.46e11 years,
-     * which preserves any sane wall-clock value while leaving an entire
-     * half-range for monotonic accumulation.
+     * (offset.tv_sec + monotonic.tv_sec) cannot overflow i64 once the monotonic
+     * clock advances. 2^62 seconds is roughly 1.46e11 years, which preserves
+     * any sane wall-clock value while leaving an entire half-range for
+     * monotonic accumulation.
      */
     if (ts.tv_sec > (i64) ((u64) 1 << 62))
         return -(i64) EINVAL;
@@ -1420,19 +1428,19 @@ static i64 nanosleep_common(struct trap_frame *tf,
     if (req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= NSEC_PER_SEC)
         return -(i64) EINVAL;
 
-    /* Bound user-controlled tv_sec so neither the ns nor ms conversion
-     * can wrap u64. U64_MAX / NSEC_PER_SEC is ~18.4 billion seconds, so
-     * the cap loses no real sleep request and protects against a caller
-     * passing tv_sec near INT64_MAX (which would otherwise wrap req_ns
-     * and silently turn a multi-decade sleep into a near-zero one).
+    /* Bound user-controlled tv_sec so neither the ns nor ms conversion can wrap
+     * u64. U64_MAX / NSEC_PER_SEC is ~18.4 billion seconds, so the cap loses no
+     * real sleep request and protects against a caller passing tv_sec near
+     * INT64_MAX (which would otherwise wrap req_ns and silently turn a
+     * multi-decade sleep into a near-zero one).
      */
     if ((u64) req->tv_sec > U64_MAX / (u64) NSEC_PER_SEC)
         return -(i64) EINVAL;
 
-    /* Capture the requested duration in raw ticks so the remainder we
-     * report on EINTR is precise to the timebase, not rounded to the
-     * scheduler's millisecond grain. The kernel still sleeps in ms units
-     * because that is what callout_set_ticks expects via sleep_ms.
+    /* Capture the requested duration in raw ticks so the remainder we report on
+     * EINTR is precise to the timebase, not rounded to the scheduler's
+     * millisecond grain. The kernel still sleeps in ms units because that is
+     * what callout_set_ticks expects via sleep_ms.
      */
     u64 freq = time_get_timebase_freq();
     if (freq == 0)
@@ -1451,22 +1459,21 @@ static i64 nanosleep_common(struct trap_frame *tf,
     u64 elapsed_ns = (elapsed_ticks / freq) * (u64) NSEC_PER_SEC +
                      ((elapsed_ticks % freq) * (u64) NSEC_PER_SEC) / freq;
 
-    /* On early wakeup by a signal, report EINTR and (when rem is
-     * non-NULL) write back the unexpired remainder. The trap exit
-     * path will deliver the signal. The remainder must be reported
-     * by the kernel: a libc shim cannot reconstruct it accurately
-     * if the thread is preempted between syscall return and the
-     * shim's clock read, which would silently violate RT deadlines.
+    /* On early wakeup by a signal, report EINTR and (when rem is non-NULL)
+     * write back the unexpired remainder. The trap exit path will deliver the
+     * signal. The remainder must be reported by the kernel: a libc shim cannot
+     * reconstruct it accurately if the thread is preempted between syscall
+     * return and the shim's clock read, which would silently violate RT
+     * deadlines.
      *
-     * signal_has_deliverable uses atomic loads, matching the rest
-     * of the kernel's lockless fast-path read of sig_state. A raw
-     * struct read here is a data race against signal_send /
-     * signal_deliver.
+     * signal_has_deliverable uses atomic loads, matching the rest of the
+     * kernel's lockless fast-path read of sig_state. A raw struct read here is
+     * a data race against signal_send / signal_deliver.
      *
-     * The remainder write is best-effort: a bad rem pointer must
-     * not mask the EINTR return because the dominant fact is that
-     * the sleep was interrupted. Returning EINTR rather than EFAULT
-     * keeps user-space retry loops on the right errno.
+     * The remainder write is best-effort: a bad rem pointer must not mask the
+     * EINTR return because the dominant fact is that the sleep was interrupted.
+     * Returning EINTR rather than EFAULT keeps user-space retry loops on the
+     * right errno.
      */
     if (thread_cancel_enabled_pending(td))
         return cancel_thread_now(tf, td);
@@ -1500,7 +1507,7 @@ static i64 sys_nanosleep(struct trap_frame *tf, struct sched_task *td)
     return nanosleep_common(tf, td, &req, (ptr) tf->a1, true);
 }
 
-/* --- PSE51 memory locking: no-ops on bare metal --- */
+/* PSE51 memory locking: no-ops on bare metal */
 
 static i64 sys_mlockall(struct trap_frame *tf __unused,
                         struct sched_task *td __unused)
@@ -1514,11 +1521,11 @@ static i64 sys_munlockall(struct trap_frame *tf __unused,
     return 0;
 }
 
-/* mlock(addr, len) / munlock(addr, len): PSE51 requires the range form
- * even when memory is permanently resident. The kernel validates the
- * range overlaps user space, then returns success without touching any
- * page-table state.  EINVAL on zero length or addr+len overflow,
- * matching POSIX (Linux returns EINVAL for empty / wrap).
+/* mlock(addr, len) / munlock(addr, len): PSE51 requires the range form even
+ * when memory is permanently resident. The kernel validates the range overlaps
+ * user space, then returns success without touching any page-table state.
+ * EINVAL on zero length or addr+len overflow, matching POSIX (Linux returns
+ * EINVAL for empty / wrap).
  */
 static i64 sys_mlock_munlock_common(ptr addr, sz len)
 {
@@ -1541,12 +1548,11 @@ static i64 sys_munlock(struct trap_frame *tf, struct sched_task *td __unused)
     return sys_mlock_munlock_common((ptr) tf->a0, (sz) tf->a1);
 }
 
-/* fsync(fd) / fdatasync(fd): PSE51 mandates _POSIX_FSYNC. The
- * disk-backed SFS already commits writes synchronously internally
- * (see kernel/fs/sfs.c); the synthetic and RAM filesystems have no
- * backing store. Validate the FD is open, reject pipe FDs (POSIX
- * specifies EINVAL for file types that do not support synchronized
- * I/O, matching Linux), return success.
+/* fsync(fd) / fdatasync(fd): PSE51 mandates _POSIX_FSYNC. The disk-backed SFS
+ * already commits writes synchronously internally (see kernel/fs/sfs.c); the
+ * synthetic and RAM filesystems have no backing store. Validate the FD is open,
+ * reject pipe FDs (POSIX specifies EINVAL for file types that do not support
+ * synchronized I/O, matching Linux), return success.
  */
 static i64 sys_fsync_common(struct sched_task *td, i32 fd)
 {
@@ -1570,7 +1576,7 @@ static i64 sys_fdatasync(struct trap_frame *tf, struct sched_task *td)
     return sys_fsync_common(td, (i32) tf->a0);
 }
 
-/* --- PSE51 synchronization syscalls (item 15a) --- */
+/* PSE51 synchronization syscalls (item 15a) */
 
 static i64 sys_mutex_init_h(struct trap_frame *tf __unused,
                             struct sched_task *td __unused)
@@ -1745,30 +1751,28 @@ out:
     return rc;
 }
 
-/* Convert an absolute CLOCK_MONOTONIC timespec (in user space) to a
- * relative time_ms suitable for the kernel timed-wait primitives.
+/* Convert an absolute CLOCK_MONOTONIC timespec (in user space) to a relative
+ * time_ms suitable for the kernel timed-wait primitives.
  *
  * On success returns 0 and writes the relative timeout to *out_ms.
- * Returns -EINVAL for malformed timespec, -EFAULT for a bad user
- * pointer, -ETIMEDOUT if the deadline has already passed (the
- * caller should short-circuit immediately rather than enter a
- * zero-length wait that would block forever on some primitives).
+ * Returns -EINVAL for malformed timespec, -EFAULT for a bad user pointer,
+ * -ETIMEDOUT if the deadline has already passed (the caller should
+ * short-circuit immediately rather than enter a zero-length wait that would
+ * block forever on some primitives).
  *
- * Rationale: pushing this conversion into a libc shim is racy under
- * preemption: a thread reading clock_gettime in user space, then
- * subtracting and entering the kernel, can be preempted between the
- * two and silently miss its deadline. Doing the conversion at the
- * syscall entry gives a tighter window (a few instructions) and
- * matches POSIX semantics for absolute timed waits.
- */
-/* Convert a user-supplied absolute timespec on the named clock to a
- * relative time_ms suitable for the kernel's monotonic timed-wait
- * primitives. CLOCK_REALTIME snapshots the current realtime offset at
- * conversion time; callers that want full POSIX absolute-realtime
- * semantics across concurrent SYS_CLOCK_SETTIME changes must register
- * for restart and recompute after wakeup. Returns 0 on success,
- * -ETIMEDOUT if the deadline already passed, -EINVAL / -EFAULT / -EIO
- * on bad input.
+ * Rationale: pushing this conversion into a libc shim is racy under preemption:
+ * a thread reading clock_gettime in user space, then subtracting and entering
+ * the kernel, can be preempted between the two and silently miss its deadline.
+ * Doing the conversion at the syscall entry gives a tighter window (a few
+ * instructions) and matches POSIX semantics for absolute timed waits. Convert a
+ * user-supplied absolute timespec on the named clock to a relative time_ms
+ * suitable for the kernel's monotonic timed-wait primitives. CLOCK_REALTIME
+ * snapshots the current realtime offset at conversion time; callers that want
+ * full POSIX absolute-realtime semantics across concurrent SYS_CLOCK_SETTIME
+ * changes must register for restart and recompute after wakeup.
+ *
+ * Returns 0 on success, -ETIMEDOUT if the deadline already passed, -EINVAL /
+ * -EFAULT / -EIO on bad input.
  */
 static i64 timed_wait_abs_to_rel(i32 clk_id,
                                  ptr u_abs_ts,
@@ -1778,9 +1782,9 @@ static i64 timed_wait_abs_to_rel(i32 clk_id,
         return -(i64) EINVAL;
 
     /* POSIX timed waits (pthread_*_timed*, sem_timedwait, mq_timed*,
-     * clock_nanosleep with TIMER_ABSTIME) require a non-NULL abstime.
-     * Reject NULL so callers cannot silently turn a timed wait into an
-     * infinite wait that would mask a missing argument.
+     * clock_nanosleep with TIMER_ABSTIME) require a non-NULL abstime. Reject
+     * NULL so callers cannot silently turn a timed wait into an infinite wait
+     * that would mask a missing argument.
      */
     if (!u_abs_ts)
         return -(i64) EINVAL;
@@ -1828,13 +1832,13 @@ static i64 timed_wait_recheck_realtime_deadline(ptr u_abs_ts,
 }
 
 /* Convert an absolute deadline on clk_id to a relative timespec without
- * rounding through milliseconds.  Round-tripping through u64 ms wraps for
- * deadlines beyond ~584 million years and would silently turn a long sleep
- * into a tiny one; computing the delta as a timespec preserves nanosecond
- * precision and lets nanosleep_common saturate using its own bounds.
- * Returns 0 with *already_elapsed = true when the deadline has already
- * passed (caller should treat as success with zero remaining), or a
- * negative errno on bad input.
+ * rounding through milliseconds. Round-tripping through u64 ms wraps for
+ * deadlines beyond ~584 million years and would silently turn a long sleep into
+ * a tiny one; computing the delta as a timespec preserves nanosecond precision
+ * and lets nanosleep_common saturate using its own bounds.
+ * Returns 0 with *already_elapsed = true when the deadline has already passed
+ * (caller should treat as success with zero remaining), or a negative errno on
+ * bad input.
  */
 static i64 abs_deadline_to_rel_timespec(i32 clk_id,
                                         ptr u_abs_ts,
@@ -2122,7 +2126,7 @@ out:
     return rc;
 }
 
-/* --- POSIX barriers (item 15i) --- */
+/* POSIX barriers (item 15i) */
 
 static i64 sys_barrier_init_h(struct trap_frame *tf,
                               struct sched_task *td __unused)
@@ -2169,8 +2173,9 @@ static i64 sys_barrier_destroy_h(struct trap_frame *tf,
                                  struct sched_task *td __unused)
 {
     i32 handle = (i32) tf->a0;
-    /* Pin across barrier_destroy so a concurrent destroy cannot free the
-     * pool entry while we still operate on the primitive.
+
+    /* Pin across barrier_destroy so a concurrent destroy cannot free the pool
+     * entry while we still operate on the primitive.
      */
     struct cap_ref ref =
         cap_lookup_object(td->proc, handle, CAP_RIGHT_WRITE, CAP_TYPE_BARRIER);
@@ -2189,7 +2194,7 @@ static i64 sys_barrier_destroy_h(struct trap_frame *tf,
     return (i64) rc;
 }
 
-/* --- POSIX rwlocks (item 15j) --- */
+/* POSIX rwlocks (item 15j) */
 
 static i64 sys_rwlock_init_h(struct trap_frame *tf __unused,
                              struct sched_task *td __unused)
@@ -2405,8 +2410,9 @@ static i64 sys_rwlock_destroy_h(struct trap_frame *tf,
                                 struct sched_task *td __unused)
 {
     i32 handle = (i32) tf->a0;
-    /* Pin across rwlock_destroy: a concurrent destroy must not free the
-     * pool entry under us.
+
+    /* Pin across rwlock_destroy: a concurrent destroy must not free the pool
+     * entry under us.
      */
     struct cap_ref ref =
         cap_lookup_object(td->proc, handle, CAP_RIGHT_WRITE, CAP_TYPE_RWLOCK);
@@ -2425,7 +2431,7 @@ static i64 sys_rwlock_destroy_h(struct trap_frame *tf,
     return (i64) rc;
 }
 
-/* --- POSIX message queues (item 15b) --- */
+/* POSIX message queues (item 15b) */
 
 static i64 sys_mq_open(struct trap_frame *tf, struct sched_task *td)
 {
@@ -2466,7 +2472,7 @@ static i64 sys_mq_send(struct trap_frame *tf, struct sched_task *td)
     i64 rc;
 
     /* POSIX allows zero-length messages; sub-range priorities map to
-     * MQ_PRIO_MAX-1 maximum.  Oversize payload remains EMSGSIZE.
+     * MQ_PRIO_MAX-1 maximum. Oversize payload remains EMSGSIZE.
      */
     if (len < 0 || len > MQ_MAX_MSG_SIZE) {
         rc = -(i64) EMSGSIZE;
@@ -2495,8 +2501,8 @@ out:
 
 /* Shared receive body for sys_mq_{receive,timedreceive}. timed selects
  * mqueue_timedreceive (which honors timeout); plain selects mqueue_receive
- * (blocks indefinitely). On entry, ref is the pinned mqueue cap; the
- * caller releases it on return.
+ * (blocks indefinitely). On entry, ref is the pinned mqueue cap; the caller
+ * releases it on return.
  */
 static i64 mq_receive_common(struct trap_frame *tf,
                              struct sched_task *td,
@@ -2507,10 +2513,10 @@ static i64 mq_receive_common(struct trap_frame *tf,
                              bool timed,
                              struct time_ms timeout)
 {
-    /* POSIX requires the user buffer to be at least mq_msgsize for the
-     * queue, so a too-small buffer fails before any message is dequeued
-     * regardless of the current head message length.  Oversized buffers
-     * are accepted; we copy only the actual message bytes back out.
+    /* POSIX requires the user buffer to be at least mq_msgsize for the queue,
+     * so a too-small buffer fails before any message is dequeued regardless of
+     * the current head message length. Oversized buffers are accepted; we copy
+     * only the actual message bytes back out.
      */
     if (buf_size < 0)
         return -(i64) EMSGSIZE;
@@ -2519,8 +2525,9 @@ static i64 mq_receive_common(struct trap_frame *tf,
         return -(i64) EBADF;
     if (buf_size < msgsize)
         return -(i64) EMSGSIZE;
-    /* Kernel-side scratch is bounded by MQ_MAX_MSG_SIZE.  mqueue_open
-     * already caps max_msg_size at this value, so the dequeue fits.
+
+    /* Kernel-side scratch is bounded by MQ_MAX_MSG_SIZE. mqueue_open already
+     * caps max_msg_size at this value, so the dequeue fits.
      */
     sz dequeue_size =
         msgsize > MQ_MAX_MSG_SIZE ? (sz) MQ_MAX_MSG_SIZE : msgsize;
@@ -2704,7 +2711,7 @@ out:
     return rc;
 }
 
-/* --- PSE51 scheduling syscalls (item 17) --- */
+/* PSE51 scheduling syscalls (item 17) */
 
 static i64 sys_sched_get_priority_min(struct trap_frame *tf __unused,
                                       struct sched_task *td __unused)
@@ -2753,7 +2760,7 @@ static i64 sys_sched_getparam(struct trap_frame *tf __unused,
     return (i64) td->td_base_prio;
 }
 
-/* --- Signals (item 16) --- */
+/* Signals (item 16) */
 
 static i64 sys_kill_h(struct trap_frame *tf, struct sched_task *td __unused)
 {
@@ -2786,8 +2793,8 @@ static i64 sys_sigqueue_h(struct trap_frame *tf, struct sched_task *td __unused)
     return (i64) signal_queue_send(target, signo, value);
 }
 
-/* Forward declaration; defined alongside the other thread syscalls
- * later in the file.
+/* Forward declaration; defined alongside the other thread syscalls later in the
+ * file.
  */
 static bool thread_lookup_cap(struct proc *p,
                               u64 handle,
@@ -2811,13 +2818,12 @@ static struct sched_task *thread_from_cap_locked(
 
 static bool thread_target_is_live(const struct sched_task *target);
 
-/* pthread_kill: thread-directed signal delivery within the calling
- * proc. Differs from kill(): the bit lands on a specific thread's
- * td_sig.pending rather than the per-proc proc_pending mask, so the
- * signal targets exactly that thread. Unknown thread handle -> ESRCH; signo==0
- * is an existence check. SIGKILL is process-wide by definition and
- * is rejected with EINVAL since pthread_kill targeting a single
- * thread cannot meaningfully forward it.
+/* pthread_kill: thread-directed signal delivery within the calling proc.
+ * Differs from kill(): the bit lands on a specific thread's td_sig.pending
+ * rather than the per-proc proc_pending mask, so the signal targets exactly
+ * that thread. Unknown thread handle -> ESRCH; signo==0 is an existence check.
+ * SIGKILL is process-wide by definition and is rejected with EINVAL since
+ * pthread_kill targeting a single thread cannot meaningfully forward it.
  */
 static i64 sys_pthread_kill_h(struct trap_frame *tf, struct sched_task *td)
 {
@@ -2854,11 +2860,10 @@ static i64 sys_pthread_kill_h(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* pthread_sigmask: identical wire shape to SYS_SIGPROCMASK. Both
- * operate on the calling thread's td_sig.blocked. Exposed under a
- * separate syscall number so userspace libc can keep
- * pthread_sigmask and sigprocmask as distinct ABI surfaces, even
- * though Mazu's storage is already per-thread.
+/* pthread_sigmask: identical wire shape to SYS_SIGPROCMASK. Both operate on the
+ * calling thread's td_sig.blocked. Exposed under a separate syscall number so
+ * userspace libc can keep pthread_sigmask and sigprocmask as distinct ABI
+ * surfaces, even though Mazu's storage is already per-thread.
  */
 static i64 sys_sigprocmask_h(struct trap_frame *tf, struct sched_task *td);
 static i64 sys_pthread_sigmask_h(struct trap_frame *tf, struct sched_task *td)
@@ -2899,10 +2904,10 @@ static i64 sys_sigsuspend_h(struct trap_frame *tf, struct sched_task *td)
     td->td_sig.blocked = new_mask;
     proc_sig_unlock_irqrestore(p, sflags);
 
-    /* Park in TD_STATE_SLEEPING with a maximal duration so the
-     * scheduler does not loop the runqueue burning CPU. signal_send
-     * calls signal_interrupt_task -> sched_wake_sleeping when a
-     * signal arrives, which short-circuits the sleep.
+    /* Park in TD_STATE_SLEEPING with a maximal duration so the scheduler does
+     * not loop the runqueue burning CPU. signal_send calls
+     * signal_interrupt_task -> sched_wake_sleeping when a signal arrives, which
+     * short-circuits the sleep.
      */
     while (!signal_has_deliverable(td))
         sleep_ms(time_ms_new(TIME_MS_MAX));
@@ -2942,20 +2947,18 @@ static i64 sys_sigtimedwait_h(struct trap_frame *tf, struct sched_task *td)
     if (set == 0)
         return -(i64) EINVAL;
 
-    /* Pre-validate u_signo_out before dequeuing the signal. A bad
-     * pointer must NOT cause the bit to be cleared and then the
-     * signal lost via -EFAULT; once dequeued the signal cannot be
-     * delivered to a handler.
+    /* Pre-validate u_signo_out before dequeuing the signal. A bad pointer must
+     * NOT cause the bit to be cleared and then the signal lost via -EFAULT;
+     * once dequeued the signal cannot be delivered to a handler.
      */
     if (u_signo_out && !user_addr_writable(u_signo_out, sizeof(i32)))
         return -(i64) EFAULT;
     if (u_value_out && !user_addr_writable(u_value_out, sizeof(u64)))
         return -(i64) EFAULT;
 
-    /* Compute a monotonic deadline once. NULL timeout = no deadline.
-     * Bound tv_sec so the (tv_sec * freq) and (now + add_ticks)
-     * computations cannot wrap u64 and silently turn a long timeout
-     * into an immediate one.
+    /* Compute a monotonic deadline once. NULL timeout = no deadline. Bound
+     * tv_sec so the (tv_sec * freq) and (now + add_ticks) computations cannot
+     * wrap u64 and silently turn a long timeout into an immediate one.
      */
     bool have_deadline = (u_timeout != 0);
     u64 deadline_ticks = 0;
@@ -2980,9 +2983,9 @@ static i64 sys_sigtimedwait_h(struct trap_frame *tf, struct sched_task *td)
             deadline_ticks = U64_MAX;
         else
             deadline_ticks = now + add_ticks;
-        /* Compute the matching ms timeout for sleep_ms.  Round up
-         * sub-ms remainders so the wait is at least the requested
-         * duration.
+
+        /* Compute the matching ms timeout for sleep_ms. Round up sub-ms
+         * remainders so the wait is at least the requested duration.
          */
         u64 ms =
             (u64) ts.tv_sec * 1000ULL + (u64) ts.tv_nsec / (u64) NSEC_PER_MSEC;
@@ -2993,10 +2996,10 @@ static i64 sys_sigtimedwait_h(struct trap_frame *tf, struct sched_task *td)
 
     struct proc *p = td->proc;
 
-    /* Tell signal_send-style writers what set this thread is parked
-     * on, so a non-matching signal does not need to interrupt the
-     * sleep. signal_interrupt_task still wakes for matching signals
-     * (its sleep is woken by sched_wake_sleeping).
+    /* Tell signal_send-style writers what set this thread is parked on, so a
+     * non-matching signal does not need to interrupt the sleep.
+     * signal_interrupt_task still wakes for matching signals (its sleep is
+     * woken by sched_wake_sleeping).
      */
     u64 sflags = proc_sig_lock_irqsave(p);
     td->td_sig.sigwait_set = set;
@@ -3053,9 +3056,10 @@ static i64 sys_sigtimedwait_h(struct trap_frame *tf, struct sched_task *td)
                 proc_sig_unlock_irqrestore(p, sflags);
                 return -(i64) EAGAIN;
             }
-            /* Sleep for the remaining time; signal_send will wake
-             * the sleep via signal_interrupt_task -> sched_wake_
-             * sleeping when a deliverable signal arrives.
+
+            /* Sleep for the remaining time; signal_send will wake the sleep via
+             * signal_interrupt_task -> sched_wake_ sleeping when a deliverable
+             * signal arrives.
              */
             u64 remaining = deadline_ticks - now;
             u64 freq = time_get_timebase_freq();
@@ -3068,12 +3072,12 @@ static i64 sys_sigtimedwait_h(struct trap_frame *tf, struct sched_task *td)
         }
     }
 
-    /* Write the signo out-of-line. u_signo_out was pre-validated so
-     * a fault here is unlikely; if it does fault (concurrent munmap
-     * after validation), restore the pending instance so the caller can
-     * retry. signal_restore_proc_pending_locked re-checks queue capacity
-     * under sig_lock, since a concurrent sigqueue may have arrived after
-     * the original pop and filled the queue.
+    /* Write the signo out-of-line. u_signo_out was pre-validated so a fault
+     * here is unlikely; if it does fault (concurrent munmap after validation),
+     * restore the pending instance so the caller can retry.
+     * signal_restore_proc_pending_locked re-checks queue capacity under
+     * sig_lock, since a concurrent sigqueue may have arrived after the original
+     * pop and filled the queue.
      */
     if (u_signo_out) {
         i64 cprc =
@@ -3137,12 +3141,12 @@ static i64 sys_sigreturn_h(struct trap_frame *tf, struct sched_task *td)
     return (i64) signal_return(td, tf);
 }
 
-/* sigprocmask(how, new, old): operates on the calling thread's blocked
- * mask (per-task td_sig.blocked since the per-thread state migration).
- * Today PROC_THREAD_MAX == 1 so this is observably indistinguishable
- * from a per-process mask, but the storage is already per-thread; once
- * pthread_create lands, this remains the right ABI for pthread_sigmask.
- * SIGKILL cannot be blocked, matching POSIX.
+/* sigprocmask(how, new, old): operates on the calling thread's blocked mask
+ * (per-task td_sig.blocked since the per-thread state migration). Today
+ * PROC_THREAD_MAX == 1 so this is observably indistinguishable from a
+ * per-process mask, but the storage is already per-thread; once pthread_create
+ * lands, this remains the right ABI for pthread_sigmask. SIGKILL cannot be
+ * blocked, matching POSIX.
  */
 static i64 sys_sigprocmask_h(struct trap_frame *tf, struct sched_task *td)
 {
@@ -3164,10 +3168,9 @@ static i64 sys_sigprocmask_h(struct trap_frame *tf, struct sched_task *td)
             return rc;
     }
 
-    /* POSIX: "If sigprocmask() fails, the signal mask of the process
-     * shall not be changed." Pre-validate the user out pointer before
-     * mutating kernel state so a bad u_old does not leave the mask in
-     * a half-applied state.
+    /* POSIX: "If sigprocmask() fails, the signal mask of the process shall not
+     * be changed." Pre-validate the user out pointer before mutating kernel
+     * state so a bad u_old does not leave the mask in a half-applied state.
      */
     if (u_old && !user_addr_writable(u_old, sizeof(u32)))
         return -(i64) EFAULT;
@@ -3194,9 +3197,9 @@ static i64 sys_sigprocmask_h(struct trap_frame *tf, struct sched_task *td)
     proc_sig_unlock_irqrestore(p, flags);
 
     if (u_old) {
-        /* Pre-validated above, so this should not fault; surface any
-         * residual error rather than papering over it because the mask
-         * change is already committed and cannot be undone here.
+        /* Pre-validated above, so this should not fault; surface any residual
+         * error rather than papering over it because the mask change is already
+         * committed and cannot be undone here.
          */
         i64 rc = copy_to_user(u_old, &old, sizeof(old));
         if (rc < 0)
@@ -3205,22 +3208,22 @@ static i64 sys_sigprocmask_h(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* --- Thread management (item 15d) --- */
+/* Thread management (item 15d) */
 
-/* PSE51 user threads.  PROC_THREAD_MAX bounds the per-process task
- * list; sched_create_user_thread allocates a new task in the calling
- * proc, runs it on its own per-thread stack inside the proc VA
- * window, and returns the CAP_TYPE_THREAD slot index. Lifecycle:
+/* PSE51 user threads. PROC_THREAD_MAX bounds the per-process task list;
+ * sched_create_user_thread allocates a new task in the calling proc, runs it on
+ * its own per-thread stack inside the proc VA window, and returns the
+ * CAP_TYPE_THREAD slot index. Lifecycle:
  *
  *   create  -> JOINABLE
  *   detach  -> DETACHED  (no one will join; auto-cleans on exit)
  *   exit    -> EXITED    (waiting for join, or auto-reaped if detached)
  *   join    -> REAPED    (joiner has consumed the exit code)
  *
- * The per-process disposition table, FD table, signal disposition,
- * and timer ownership stay on struct proc; per-thread state
- * (sig pending/blocked, signal-frame chain, robust futex,
- * exit_code, join waitqueue) lives on struct sched_task.
+ * The per-process disposition table, FD table, signal disposition, and timer
+ * ownership stay on struct proc; per-thread state (sig pending/blocked,
+ * signal-frame chain, robust futex, exit_code, join waitqueue) lives on struct
+ * sched_task.
  */
 static i64 sys_thread_create_common(struct trap_frame *tf,
                                     struct sched_task *td,
@@ -3240,14 +3243,13 @@ static i64 sys_thread_create_common(struct trap_frame *tf,
          *
          * This lives on a dedicated syscall number so the historical
          * SYS_THREAD_CREATE ABI remains a strict two-argument interface.
-         * Pre-existing callers are not required to clear a2 before
-         * ecall. The privilege bound matches pthread_setschedparam:
-         * a thread may not spawn a child above its own base priority.
+         * Pre-existing callers are not required to clear a2 before ecall. The
+         * privilege bound matches pthread_setschedparam: a thread may not spawn
+         * a child above its own base priority.
          *
-         * Snapshot td_base_prio once: a cross-hart setschedparam can
-         * mutate it between the inherit-default read and the EPERM
-         * comparison, and using the same snapshot for both keeps the
-         * decision internally consistent.
+         * Snapshot td_base_prio once: a cross-hart setschedparam can mutate it
+         * between the inherit-default read and the EPERM comparison, and using
+         * the same snapshot for both keeps the decision internally consistent.
          */
         u64 a2 = tf->a2;
         if (a2 != 0) {
@@ -3260,8 +3262,8 @@ static i64 sys_thread_create_common(struct trap_frame *tf,
         }
     }
 
-    /* Validate the entry point is in an executable VMA. The arg is
-     * an opaque pointer the user passes through; do not validate it.
+    /* Validate the entry point is in an executable VMA. The arg is an opaque
+     * pointer the user passes through; do not validate it.
      */
     if (!proc_vma_check_access(td->proc, u_entry, 1, VMA_PERM_EXEC))
         return -(i64) EFAULT;
@@ -3300,11 +3302,11 @@ static bool thread_target_is_live(const struct sched_task *target)
     return true;
 }
 
-/* Atomically claim the EXITED -> REAPED transition. Returns true if
- * this caller won the claim (and is now responsible for the final
- * free). All single-byte loads/stores are tear-free; cmpxchg
- * serializes against a concurrent detach or proc_exit racing for the
- * same transition.
+/* Atomically claim the EXITED -> REAPED transition.
+ *
+ * Returns true if this caller won the claim (and is now responsible for the
+ * final free). All single-byte loads/stores are tear-free; cmpxchg serializes
+ * against a concurrent detach or proc_exit racing for the same transition.
  */
 static bool thread_claim_reap(struct sched_task *target)
 {
@@ -3393,10 +3395,10 @@ static i64 sys_thread_join_h(struct trap_frame *tf, struct sched_task *td)
         if (join_state == TD_JOIN_EXITED)
             return -(i64) EINVAL;
 
-        /* JOINABLE: block on a process-stable waitqueue, then re-lookup
-         * the target under proc_table_lock. The target task itself may be
-         * detached and reaped while we sleep, so waiting on td_join_wq
-         * would let a concurrent free race this dereference.
+        /* JOINABLE: block on a process-stable waitqueue, then re-lookup the
+         * target under proc_table_lock. The target task itself may be detached
+         * and reaped while we sleep, so waiting on td_join_wq would let a
+         * concurrent free race this dereference.
          */
         enum wait_unblock_reason reason;
         wait_event_reason(p->thread_event_wq,
@@ -3424,9 +3426,10 @@ static i64 sys_thread_detach_h(struct trap_frame *tf, struct sched_task *td)
         proc_table_unlock_irqrestore(pflags);
         return -(i64) ESRCH;
     }
-    /* Try the JOINABLE -> DETACHED transition first; if it succeeds
-     * the task is alive (or transitioning) and sched_destroy_dead_
-     * task will see DETACHED and free without going through EXITED.
+
+    /* Try the JOINABLE -> DETACHED transition first; if it succeeds the task is
+     * alive (or transitioning) and sched_destroy_dead_ task will see DETACHED
+     * and free without going through EXITED.
      */
     u8 expect = (u8) TD_JOIN_JOINABLE;
     bool claimed_join = __atomic_compare_exchange_n(
@@ -3441,8 +3444,7 @@ static i64 sys_thread_detach_h(struct trap_frame *tf, struct sched_task *td)
     proc_table_unlock_irqrestore(pflags);
 
     if (claimed_join) {
-        /* Wake any pending joiners so they observe DETACHED and
-         * return EINVAL.
+        /* Wake any pending joiners so they observe DETACHED and return EINVAL.
          */
         wake_up(&target->td_join_wq, I32_MAX);
         wake_up(&p->thread_event_wq, I32_MAX);
@@ -3467,8 +3469,8 @@ static i64 sys_thread_exit_h(struct trap_frame *tf, struct sched_task *td)
     i32 code = (i32) tf->a0;
     struct proc *p = td->proc;
 
-    /* Last-thread exit collapses to whole-process exit so a process
-     * with only worker threads still releases its proc slot.
+    /* Last-thread exit collapses to whole-process exit so a process with only
+     * worker threads still releases its proc slot.
      */
     bool last_thread = false;
     u64 pflags = proc_table_lock_irqsave();
@@ -3507,8 +3509,8 @@ static i64 sys_thread_self_h(struct trap_frame *tf __unused,
 
 /* pthread_cancel(tid): mark the target thread cancellation-pending.
  * Cancellation is deferred: the target observes the bit at the next
- * cancellation point (any blocking syscall) and exits with code
- * -ECANCELED. tid==0 is rejected (target self via testcancel).
+ * cancellation point (any blocking syscall) and exits with code -ECANCELED.
+ * tid==0 is rejected (target self via testcancel).
  */
 static i64 sys_thread_cancel_h(struct trap_frame *tf, struct sched_task *td)
 {
@@ -3562,11 +3564,10 @@ static i64 sys_thread_setcancelstate_h(struct trap_frame *tf,
     return 0;
 }
 
-/* pthread_testcancel(): if cancellation is pending and not disabled,
- * exit the calling thread with code -ECANCELED. Otherwise return 0.
- * Routes through sys_thread_exit_h so the lifecycle is identical to
- * an explicit pthread_exit, including last-thread collapse to
- * proc_exit.
+/* pthread_testcancel(): if cancellation is pending and not disabled, exit the
+ * calling thread with code -ECANCELED. Otherwise return 0. Routes through
+ * sys_thread_exit_h so the lifecycle is identical to an explicit pthread_exit,
+ * including last-thread collapse to proc_exit.
  */
 static i64 sys_thread_testcancel_h(struct trap_frame *tf, struct sched_task *td)
 {
@@ -3577,10 +3578,10 @@ static i64 sys_thread_testcancel_h(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* pthread_setschedparam / pthread_getschedparam: per-target priority
- * accessors. tid==0 means self, matching the "self" convention used
- * by sched_setaffinity. The caller may not raise a target above its
- * own base priority (privilege bound).
+/* pthread_setschedparam / pthread_getschedparam: per-target priority accessors.
+ * tid==0 means self, matching the "self" convention used by sched_setaffinity.
+ * The caller may not raise a target above its own base priority (privilege
+ * bound).
  */
 static i64 sys_thread_setschedparam_h(struct trap_frame *tf,
                                       struct sched_task *td)
@@ -3642,11 +3643,11 @@ static i64 sys_thread_getschedparam_h(struct trap_frame *tf,
     return result;
 }
 
-/* sched_setscheduler / sched_getscheduler. Mazu has one effective
- * normal-thread policy: priority-dominated dispatch with quantum-based rotation
- * among equal-priority runnable tasks. SCHED_OTHER and SCHED_RR are accepted
- * but treated as SCHED_FIFO at the ABI boundary. The deadline class has its
- * own ABI (SYS_SCHED_SETATTR) and is not selectable here.
+/* sched_setscheduler / sched_getscheduler. Mazu has one effective normal-thread
+ * policy: priority-dominated dispatch with quantum-based rotation among
+ * equal-priority runnable tasks. SCHED_OTHER and SCHED_RR are accepted but
+ * treated as SCHED_FIFO at the ABI boundary. The deadline class has its own ABI
+ * (SYS_SCHED_SETATTR) and is not selectable here.
  *
  * a0 = pid (0 = self), a1 = policy, a2 = priority. When a1==-1 the call is a
  * get rather than a set; the tristate keeps the syscall count flat and matches
@@ -3712,7 +3713,7 @@ static i64 sys_sched_getscheduler_h(struct trap_frame *tf,
     return found ? (i64) SCHED_FIFO : -(i64) ESRCH;
 }
 
-/* --- Interval timers (item 15f) --- */
+/* Interval timers (item 15f) */
 
 static i64 sys_timer_create_h(struct trap_frame *tf __unused,
                               struct sched_task *td)
@@ -3738,6 +3739,7 @@ static i64 sys_timer_settime_h(struct trap_frame *tf, struct sched_task *td)
     i32 handle = (i32) tf->a0;
     u64 value_ms = tf->a1;
     u64 interval_ms = tf->a2;
+
     /* a3 carries the SIGEV_THREAD_ID target. 0 means process-directed (caller
      * did not opt into SIGEV_THREAD_ID). The kernel rejects non-zero TIDs that
      * do not match a live thread of the owning proc up front so misconfigured
@@ -4019,8 +4021,8 @@ i64 syscall_dispatch(struct trap_frame *tf, struct sched_task *td)
         return -(i64) EPERM;
     }
 
-    /* Gate 3: per-process syscall allow-list (0 = unrestricted).
-     * Two u64 words cover syscall numbers 0..127.
+    /* Gate 3: per-process syscall allow-list (0 = unrestricted). Two u64 words
+     * cover syscall numbers 0..127.
      */
     if (proc && (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0) {
         u32 word = (u32) (nr / 64);

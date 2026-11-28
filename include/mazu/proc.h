@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* User-space process management.
+/*
+ * User-space process management.
  *
- * Each process owns a set of user-mapped pages, a fixed capability table
- * (see struct cap_space) that backs POSIX file descriptors and other
- * object handles, and a bounded thread group. The process table is a
- * small static array (PROC_MAX entries).
+ * Each process owns a set of user-mapped pages, a fixed capability table (see
+ * struct cap_space) that backs POSIX file descriptors and other object handles,
+ * and a bounded thread group. The process table is a small static array
+ * (PROC_MAX entries).
  */
 
 #ifndef MAZU_PROC_H
@@ -25,11 +26,10 @@
 #define SIGQUEUE_MAX_PER_SIGNO 4
 
 /* Internal ring capacity is one greater than the user-visible cap so that a
- * sigtimedwait consumer that has already dequeued a payload can always put
- * it back if copy_to_user faults after the lock was dropped, even if a
- * concurrent sigqueue producer filled the slot we vacated. Producers still
- * cap at SIGQUEUE_MAX_PER_SIGNO, so EAGAIN behavior is unchanged for user
- * space.
+ * sigtimedwait consumer that has already dequeued a payload can always put it
+ * back if copy_to_user faults after the lock was dropped, even if a concurrent
+ * sigqueue producer filled the slot we vacated. Producers still cap at
+ * SIGQUEUE_MAX_PER_SIGNO, so EAGAIN behavior is unchanged for user space.
  */
 #define SIGQUEUE_RING_CAP (SIGQUEUE_MAX_PER_SIGNO + 1)
 typedef void (*sig_handler_fn_t)(i32);
@@ -57,9 +57,9 @@ struct signal_value_queue {
  *   - queued[signo].count: sigqueue()-style payload instances, FIFO.
  * The summary mask proc_pending is the OR of the two and is what the lockless
  * return-to-user fast path reads. Writers under sig_lock keep it in sync.
- * Consumers (signal_claim_proc_pending_locked, signal_deliver) take exactly
- * one source at a time so a plain pending instance cannot be silently dropped
- * when a queued instance for the same signo is consumed first.
+ * Consumers (signal_claim_proc_pending_locked, signal_deliver) take exactly one
+ * source at a time so a plain pending instance cannot be silently dropped when
+ * a queued instance for the same signo is consumed first.
  */
 struct signal_state {
     struct sigaction_entry actions[SIG_MAX];
@@ -74,10 +74,9 @@ struct signal_state {
 
 /* Maximum live tasks (threads) per process. The per-thread state migration
  * (sigmask / signal-frame chain / robust futex / errno TLS) has landed, so
- * PROC_THREAD_MAX > 1 is now safe.  Bumping this number costs
- * PROC_THREAD_MAX * (USER_STACK_SIZE + PAGE_SIZE) of user VA inside the
- * per-process slot, plus PROC_THREAD_MAX pointers in struct proc::tasks[]; both
- * are bounded.
+ * PROC_THREAD_MAX > 1 is now safe. Bumping this number costs PROC_THREAD_MAX *
+ * (USER_STACK_SIZE + PAGE_SIZE) of user VA inside the per-process slot, plus
+ * PROC_THREAD_MAX pointers in struct proc::tasks[]; both are bounded.
  */
 #define PROC_THREAD_MAX 4
 #define PROC_FD_MAX (CAP_SPACE_SLOTS - PROC_THREAD_MAX)
@@ -100,7 +99,7 @@ struct signal_state {
 #define VMA_PERM_EXEC BIT(3)
 
 /* Virtual Memory Area: describes a contiguous user-space region with uniform
- * permissions.  Used for user-pointer validation and W^X enforcement. Populated
+ * permissions. Used for user-pointer validation and W^X enforcement. Populated
  * during task creation (code + stack VMAs).
  */
 struct vma {
@@ -128,8 +127,9 @@ enum proc_state {
 
 struct proc {
     u64 watchdog_heartbeat_ms;
-    /* Bounded per-process task list. Slots are stable because each slot owns
-     * a fixed user-stack VA band. All readers and writers must hold
+
+    /* Bounded per-process task list. Slots are stable because each slot owns a
+     * fixed user-stack VA band. All readers and writers must hold
      * proc_table_lock; there is no lock-free walk path today.
      */
     struct sched_task *tasks[PROC_THREAD_MAX];
@@ -157,16 +157,18 @@ struct proc {
     u8 vma_cache_read;
     u8 vma_cache_write;
     enum proc_state state;
+
     /* Single-shot guard for proc_exit so a race between sys_exit and a
-     * SIGKILL-driven exit on the same proc cannot double-execute the
-     * teardown (futex_exit_robust_list, posix_timer_teardown_proc,
-     * sync_handle_teardown_proc).  Set under proc_table_lock; cleared
-     * implicitly by proc_alloc's memset on slot reuse.
+     * SIGKILL-driven exit on the same proc cannot double-execute the teardown
+     * (futex_exit_robust_list, posix_timer_teardown_proc,
+     * sync_handle_teardown_proc). Set under proc_table_lock; cleared implicitly
+     * by proc_alloc's memset on slot reuse.
      */
     bool is_exiting;
     i32 exit_code;
-    /* Per-process syscall whitelist.  0 = unrestricted.
-     * Two u64 words cover syscall numbers 0..127.
+
+    /* Per-process syscall whitelist. 0 = unrestricted. Two u64 words cover
+     * syscall numbers 0..127.
      */
     u64 syscall_allow[2];
     spinlock_t fd_lock;
@@ -224,8 +226,8 @@ static inline struct sched_task *proc_thread_group_leader(struct proc *p)
     return p->tasks[p->leader_idx];
 }
 
-/* Return the index of the given live task inside p->tasks[], or
- * PROC_THREAD_MAX if the task is not attached.
+/* Return the index of the given live task inside p->tasks[], or PROC_THREAD_MAX
+ * if the task is not attached.
  */
 static inline u8 proc_task_slot(struct proc *p, const struct sched_task *td)
 {
@@ -238,8 +240,10 @@ static inline u8 proc_task_slot(struct proc *p, const struct sched_task *td)
     return PROC_THREAD_MAX;
 }
 
-/* Attach a task to the process. Returns false if the task list is full (today:
- * if a task is already attached). Caller must hold proc_table_lock.
+/* Attach a task to the process.
+ *
+ * Returns false if the task list is full (today: if a task is already
+ * attached). Caller must hold proc_table_lock.
  */
 bool proc_attach_task(struct proc *p, struct sched_task *td);
 bool proc_attach_task_slot(struct proc *p, struct sched_task *td, u8 slot);
@@ -279,9 +283,10 @@ struct proc *proc_find(u16 pid);
 /* Look up a process by PID.  Caller must hold proc_table_lock. */
 struct proc *proc_find_locked(u16 pid);
 
-/* Snapshot the live descendant tree rooted at root/root_generation.
- * Includes root itself when still live. Returns the number of entries
- * written to out/out_generations (up to max).
+/* Snapshot the live descendant tree rooted at root/root_generation. Includes
+ * root itself when still live.
+ *
+ * Returns the number of entries written to out/out_generations (up to max).
  */
 sz proc_collect_descendants_locked(struct proc *root,
                                    u32 root_generation,
@@ -324,14 +329,14 @@ bool proc_vma_check_access(struct proc *p,
                            sz len,
                            u16 required_perms);
 
-/* Transition a process to a new state with validity checking.
- * DEBUG_ASSERT fires on invalid transitions (e.g., FREE -> ZOMBIE).
+/* Transition a process to a new state with validity checking. DEBUG_ASSERT
+ * fires on invalid transitions (e.g., FREE -> ZOMBIE).
  */
 void proc_set_state(struct proc *p, enum proc_state new_state);
 
-/* Block the calling task until a child of 'parent' enters ZOMBIE state.
- * On success, *out_pid receives the child's PID and *out_code receives the
- * child's exit code.  The zombie is reaped (transitioned to FREE).
+/* Block the calling task until a child of 'parent' enters ZOMBIE state. On
+ * success, *out_pid receives the child's PID and *out_code receives the child's
+ * exit code. The zombie is reaped (transitioned to FREE).
  * Returns 0 on success, -ECHILD if the process has no children.
  */
 i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code);
@@ -351,13 +356,13 @@ __must_check struct result proc_load_elf(struct proc *p,
 bool proc_is_missing_or_zombie(u16 pid);
 
 /* Reparent all live children of 'parent' to PID 1 (init). If PID 1 is missing,
- * zombie children are auto-reaped.  Must be called before the parent
- * transitions to ZOMBIE. Acquires proc_table_lock internally.
+ * zombie children are auto-reaped. Must be called before the parent transitions
+ * to ZOMBIE. Acquires proc_table_lock internally.
  */
 void proc_reparent_children(struct proc *parent);
 
 /* Full process exit: reparent children, transition to ZOMBIE, notify parent or
- * auto-reap if orphaned.  Idempotent: a second concurrent caller is a no-op.
+ * auto-reap if orphaned. Idempotent: a second concurrent caller is a no-op.
  */
 void proc_exit(struct proc *p, i32 exit_code);
 

@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include <mazu/net/ip_addr.h>
 
-/* Parse a bounded decimal integer from str at position *pos.
- * At most 'max_digits' characters are consumed (prevents overflow).
- * No leading zeros allowed (e.g. "07" stops after '0').
- * Returns the parsed value, or -1 on failure.
- * Advances *pos past the consumed digits.
+/* Parse a bounded decimal integer from str at position *pos. At most
+ * 'max_digits' characters are consumed (prevents overflow). No leading zeros
+ * allowed (e.g. "07" stops after '0').
+ * Returns the parsed value, or -1 on failure. Advances *pos past the consumed
+ * digits.
  */
 static sz parse_decimal(struct str str, sz *pos, sz max_digits)
 {
@@ -17,8 +17,8 @@ static sz parse_decimal(struct str str, sz *pos, sz max_digits)
     p++;
 
     if (val == 0) {
-        /* '0' alone is valid; '0x' where x is a digit means leading zero,
-         * so stop here and let the caller reject the leftover digit.
+        /* '0' alone is valid; '0x' where x is a digit means leading zero, so
+         * stop here and let the caller reject the leftover digit.
          */
         *pos = p;
         return 0;

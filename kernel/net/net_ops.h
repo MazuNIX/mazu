@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Network operations vtable for testability and future per-process isolation.
+/*
+ * Network operations vtable for testability and future per-process isolation.
  *
  * TCP code calls through a module-internal net_ops pointer instead of invoking
- * timing and IP functions directly.  The default instance wires to the real
- * platform functions.  Kernel selftests (compiled into the same translation
+ * timing and IP functions directly. The default instance wires to the real
+ * platform functions. Kernel selftests (compiled into the same translation
  * unit) can swap in a mock for unit testing.
  */
 
@@ -30,8 +31,8 @@ struct net_ops {
     struct result_sz (*ip_route_mtu)(struct ipv4_addr dest);
 };
 
-/* Default instance backed by real platform functions.
- * Initialized by tcp_init() before first use.
+/* Default instance backed by real platform functions. Initialized by tcp_init()
+ * before first use.
  */
 extern const struct net_ops net_ops_default;
 

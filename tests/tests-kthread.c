@@ -50,8 +50,8 @@ static i32 test_kthread_natural_exit(void)
 }
 DEFINE_SELFTEST(kthread_natural_exit, test_kthread_natural_exit);
 
-/* Test 3: stop wakes a blocked kthread.  Thread blocks on a wq,
- * stop should cause it to eventually exit.
+/* Test 3: stop wakes a blocked kthread. Thread blocks on a wq, stop should
+ * cause it to eventually exit.
  */
 static struct wait_queue_head kthread_test_wq;
 static volatile bool kthread_test_wq_cond;
@@ -80,8 +80,8 @@ static i32 test_kthread_stop_blocked(void)
     /* Let the thread block on the wq. */
     sleep_ms(time_ms_new(20));
 
-    /* Stop should cause the thread to see should_stop and exit.
-     * Also set the wq condition to unblock the wait_event.
+    /* Stop should cause the thread to see should_stop and exit. Also set the wq
+     * condition to unblock the wait_event.
      */
     kthread_test_wq_cond = true;
     wake_up(&kthread_test_wq, 1);

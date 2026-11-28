@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit kernel entry point.
+/*
+ * RISC-V 64-bit kernel entry point.
  *
  * OpenSBI (M-mode) hands control here in supervisor mode.
  *   a0 = hart ID
@@ -15,9 +16,9 @@
  *   7. Initialize BSP's sscratch to its pcpu address.
  *   8. Call kernel_init(), the portable C entry point.
  *
- * Secondary harts (under OpenSBI HSM) never reach _start; they are
- * started later via sbi_hart_start() into _secondary_start.  The lottery
- * exists for robustness against firmware that starts multiple harts.
+ * Secondary harts (under OpenSBI HSM) never reach _start; they are started
+ * later via sbi_hart_start() into _secondary_start. The lottery exists for
+ * robustness against firmware that starts multiple harts.
  */
 
 #include <mazu/base.h>
@@ -26,14 +27,14 @@ extern void kernel_init(void) __attribute__((noreturn));
 
 #define BOOT_DATA(align) __section(".data") __aligned(align) __used
 
-/* Boot stack: 16 KiB, 16-byte aligned, in .data.
- * Stacks grow downward; sp is initialized to &_boot_stack[sizeof(_boot_stack)].
+/* Boot stack: 16 KiB, 16-byte aligned, in .data. Stacks grow downward; sp is
+ * initialized to &_boot_stack[sizeof(_boot_stack)].
  */
 BOOT_DATA(16)
 static char _boot_stack[0x4000] __asm__("_boot_stack");
 
-/* Hart lottery: the first hart to atomically increment this from 0 wins
- * and becomes the BSP.  Must be in .data (survives BSS zeroing).
+/* Hart lottery: the first hart to atomically increment this from 0 wins and
+ * becomes the BSP. Must be in .data (survives BSS zeroing).
  */
 BOOT_DATA(4)
 static volatile u32 _boot_lottery __asm__("_boot_lottery") = 0;
@@ -47,17 +48,17 @@ static volatile u32 _boot_lottery __asm__("_boot_lottery") = 0;
 BOOT_DATA(8)
 u64 _bsp_hartid __asm__("_bsp_hartid") = 0;
 
-/* Per-hart boot-release slots.  BSP writes the pcpu pointer here to wake
- * a secondary that lost the lottery (non-HSM fallback path, or when HSM
- * returns SBI_ERR_ALREADY_AVAILABLE because firmware started all harts).
- * Must be in .data to survive BSS zeroing.
+/* Per-hart boot-release slots. BSP writes the pcpu pointer here to wake a
+ * secondary that lost the lottery (non-HSM fallback path, or when HSM returns
+ * SBI_ERR_ALREADY_AVAILABLE because firmware started all harts). Must be in
+ * .data to survive BSS zeroing.
  */
 BOOT_DATA(8)
 volatile u64 __boot_ap[128] __asm__("__boot_ap") = {0};
 #endif
 
-/* Placed first in .text.entry so it lands exactly at the kernel load
- * address (0x80200000) that OpenSBI jumps to.
+/* Placed first in .text.entry so it lands exactly at the kernel load address
+ * (0x80200000) that OpenSBI jumps to.
  *
  * naked: compiler must not emit any prologue or epilogue; sp is invalid until
  * it is pointed at _boot_stack.
@@ -71,10 +72,10 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
         /* Belt-and-suspenders: ensure the MMU is off (satp = 0). */
         "csrw  satp, zero\n"
 
-        /* Atomic hart lottery: only one hart proceeds as BSP.
-         * Under OpenSBI HSM only one hart reaches _start, so this always
-         * succeeds. The lottery handles non-HSM firmware that may start
-         * multiple harts simultaneously.
+        /* Atomic hart lottery: only one hart proceeds as BSP. Under OpenSBI HSM
+         * only one hart reaches _start, so this always succeeds. The lottery
+         * handles non-HSM firmware that may start multiple harts
+         * simultaneously.
          */
         ".option push\n"
         ".option norelax\n"
@@ -92,8 +93,8 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
         "sd    a0, 0(t0)\n"
 #endif
 
-        /* Set gp to pcpu_array[0] (BSP always gets logical CPU 0).
-         * With -mno-relax, gp is free for per-CPU use.
+        /* Set gp to pcpu_array[0] (BSP always gets logical CPU 0). With
+         * -mno-relax, gp is free for per-CPU use.
          */
         ".option push\n"
         ".option norelax\n"
@@ -109,8 +110,8 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
         "add   t0, t0, t1\n"
         "csrw  sscratch, t0\n"
 
-        /* Set sp to the top of the boot stack.
-         * 0x4000 does not fit in a 12-bit addi immediate, so use li + add.
+        /* Set sp to the top of the boot stack. 0x4000 does not fit in a 12-bit
+         * addi immediate, so use li + add.
          */
         "la    t0, _boot_stack\n"
         "li    t1, 0x4000\n"
@@ -140,11 +141,11 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
         "wfi\n"
         "j     3b\n"
 
-        /* Secondary hart spin-wait.
-         * Hart ID is in a0.  Spin until __boot_ap[a0] becomes nonzero. On SMP
-         * builds, BSP stores the pcpu pointer there; the secondary loads it
-         * into a1 and jumps to _secondary_start (same ABI as SBI HSM entry). On
-         * UP builds, just park in wfi (no secondary boot path).
+        /* Secondary hart spin-wait. Hart ID is in a0. Spin until __boot_ap[a0]
+         * becomes nonzero. On SMP builds, BSP stores the pcpu pointer there;
+         * the secondary loads it into a1 and jumps to _secondary_start (same
+         * ABI as SBI HSM entry). On UP builds, just park in wfi (no secondary
+         * boot path).
          */
         "_secondary_spin:\n"
 #if CONFIG_SMP

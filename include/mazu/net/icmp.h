@@ -30,8 +30,8 @@ struct ping_stats {
     u64 max_rtt_us;
 };
 
-/* Send 'count' ICMP echo requests to 'dest' at ~1s intervals and collect
- * RTT statistics.  Blocks until all pings complete or time out (2s per ping).
+/* Send 'count' ICMP echo requests to 'dest' at ~1s intervals and collect RTT
+ * statistics. Blocks until all pings complete or time out (2s per ping).
  * Allocates temporary buffers internally via kvalloc.
  */
 struct ping_stats icmp_ping(struct ipv4_addr dest, u16 ident, u16 count);

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal Base64 encoder.
+/*
+ * Minimal Base64 encoder.
  *
- * Only encodes (no decoding needed for WebSocket).
- * Output does NOT include a null terminator - caller sizes the buffer with
+ * Only encodes (no decoding needed for WebSocket). Output does NOT include a
+ * null terminator - caller sizes the buffer with
  * BASE64_ENCODED_SIZE(input_len).
  */
 

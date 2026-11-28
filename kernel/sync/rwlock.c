@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX reader-writer lock implementation.
+/*
+ * POSIX reader-writer lock implementation.
  *
- * Writer-preference policy: when a writer is pending, new rdlock requests
- * block behind the writer.  This bounds writer starvation to one reader
- * batch.
+ * Writer-preference policy: when a writer is pending, new rdlock requests block
+ * behind the writer. This bounds writer starvation to one reader batch.
  *
- * reader_count > 0: active readers.  reader_count == -1: writer holds.
+ * reader_count > 0: active readers. reader_count == -1: writer holds.
  * reader_count == 0 && writer_pending: next grant goes to a writer.
  */
 
@@ -68,9 +68,8 @@ void rwlock_init(struct rwlock *rw)
     rw->in_use = true;
 }
 
-/* Wake all queued readers (call under rw->lock).
- * Skip TERMINATING waiters: they will never unlock, so granting them
- * would permanently inflate reader_count.
+/* Wake all queued readers (call under rw->lock). Skip TERMINATING waiters: they
+ * will never unlock, so granting them would permanently inflate reader_count.
  */
 static void wake_readers_locked(struct rwlock *rw)
 {
@@ -86,9 +85,9 @@ static void wake_readers_locked(struct rwlock *rw)
     }
 }
 
-/* Wake the first live queued writer (call under rw->lock).
- * Skip TERMINATING waiters to prevent granting write ownership to
- * a dead task that will never call rwlock_unlock.
+/* Wake the first live queued writer (call under rw->lock). Skip TERMINATING
+ * waiters to prevent granting write ownership to a dead task that will never
+ * call rwlock_unlock.
  * Returns true if a writer was granted, false if none remain.
  */
 static bool wake_writer_locked(struct rwlock *rw)
@@ -282,9 +281,10 @@ void rwlock_unlock(struct rwlock *rw)
         DEBUG_ASSERT(rw->writer_owner == sched_current_task());
         rw->reader_count = 0;
         rw->writer_owner = NULL;
-        /* Writer-preference: try next queued writer first.
-         * If all queued writers are dead (TERMINATING), fall back to
-         * waking queued readers so they are not stranded forever.
+
+        /* Writer-preference: try next queued writer first. If all queued
+         * writers are dead (TERMINATING), fall back to waking queued readers so
+         * they are not stranded forever.
          */
         if (list_empty(&rw->writer_waitq) || !wake_writer_locked(rw))
             wake_readers_locked(rw);
@@ -318,8 +318,9 @@ static void rw_timeout_fn(void *arg)
     if (ctx->waiter->node.next != &ctx->waiter->node && !ctx->waiter->granted &&
         ctx->waiter->task->state != TD_STATE_TERMINATING) {
         list_del_init(&ctx->waiter->node);
-        /* Repair writer_pending if this was a writer waiter.
-         * Wake stranded readers if no writers remain.
+
+        /* Repair writer_pending if this was a writer waiter. Wake stranded
+         * readers if no writers remain.
          */
         if (ctx->waitq == &ctx->rw->writer_waitq &&
             list_empty(&ctx->rw->writer_waitq)) {
@@ -394,8 +395,9 @@ i32 rwlock_timedrdlock(struct rwlock *rw, struct time_ms timeout)
     spin_unlock_irqrestore(&rw->lock, flags);
     lockdep_release(LOCK_LEVEL_WAITQ);
     callout_cancel_sync(&tmo);
-    /* Grant takes priority over interruption: if the lock was granted
-     * between the signal check and the loop re-evaluation, we own it.
+
+    /* Grant takes priority over interruption: if the lock was granted between
+     * the signal check and the loop re-evaluation, we own it.
      */
     if (got)
         return 0;

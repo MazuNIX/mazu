@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel virtual address allocator (kvalloc).
+/*
+ * Kernel virtual address allocator (kvalloc).
  *
  * This allocator manages virtual memory for use by the kernel using the buddy
  * system.

@@ -44,8 +44,8 @@ static inline void *arena_alloc_aligned(struct arena *arn, sz n_bytes, sz align)
     return p;
 }
 
-/* Allocate 'n_bytes' out of the arena. Crashes if the arena doesn't have
- * enough space. Never returns NULL. The returned bytes are always zeroed.
+/* Allocate 'n_bytes' out of the arena. Crashes if the arena doesn't have enough
+ * space. Never returns NULL. The returned bytes are always zeroed.
  */
 static inline void *arena_alloc(struct arena *arn, sz n_bytes)
 {

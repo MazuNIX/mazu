@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Reader-writer lock self-tests.
+/*
+ * Reader-writer lock self-tests.
  *
- * Test 1: concurrent readers proceed simultaneously.
- * Test 2: writer blocks new readers.
- * Test 3: writer-preference: queued writer served before new reader.
+ * Test 1: concurrent readers proceed simultaneously. Test 2: writer blocks new
+ * readers. Test 3: writer-preference: queued writer served before new reader.
  * Test 4: destroy while held returns EBUSY.
  */
 

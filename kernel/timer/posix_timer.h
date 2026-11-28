@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX per-task interval timers for PSE51.
+/*
+ * POSIX per-task interval timers for PSE51.
  *
- * Backed by the callout engine. Timer expiry delivers SIGALRM
- * to the owning process via the signal infrastructure.
+ * Backed by the callout engine. Timer expiry delivers SIGALRM to the owning
+ * process via the signal infrastructure.
  */
 
 #ifndef MAZU_POSIX_TIMER_H
@@ -24,11 +25,12 @@ struct posix_timer {
     bool armed;
     bool in_use;
     u32 refcount;
-    /* SIGEV_THREAD_ID target TID. 0 selects process-directed delivery
-     * (the kernel's signal_send picks an eligible thread). Non-zero
-     * directs SIGALRM at the matching thread of the owning proc; if
-     * that thread no longer exists at expiry, fall back to process-
-     * directed delivery so the bit is not silently dropped.
+
+    /* SIGEV_THREAD_ID target TID. 0 selects process-directed delivery (the
+     * kernel's signal_send picks an eligible thread). Non-zero directs SIGALRM
+     * at the matching thread of the owning proc; if that thread no longer
+     * exists at expiry, fall back to process-directed delivery so the bit is
+     * not silently dropped.
      */
     u16 target_tid;
 };

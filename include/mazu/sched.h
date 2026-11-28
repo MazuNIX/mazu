@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Hard-RT scheduler state and APIs.
+/*
+ * Hard-RT scheduler state and APIs.
  *
  * Invariants exposed by this interface:
  * - kernel preemption is mandatory in every build
@@ -22,9 +23,9 @@
 #include <mazu/tls.h>
 #include <mazu/waitqueue.h>
 
-/* Direct defconfig copies may omit implicit Kconfig defaults.
- * Keep scheduler buildable by providing the canonical defaults here.
- * Mazu is a hard-RT kernel: preemption is mandatory, not optional.
+/* Direct defconfig copies may omit implicit Kconfig defaults. Keep scheduler
+ * buildable by providing the canonical defaults here. Mazu is a hard-RT kernel:
+ * preemption is mandatory, not optional.
  */
 #ifndef CONFIG_SCHED_PREEMPTIVE
 #define CONFIG_SCHED_PREEMPTIVE 1
@@ -48,8 +49,8 @@ struct futex_pi_state;
 #define TASK_STACK_SIZE 0x4000
 #define TASK_GUARD_SIZE PAGE_SIZE
 
-/* Priority levels: higher numeric value = higher priority.
- * CONFIG_SCHED_NPRIO determines the total number of levels (default 4).
+/* Priority levels: higher numeric value = higher priority. CONFIG_SCHED_NPRIO
+ * determines the total number of levels (default 4).
  */
 #define SCHED_PRIO_IDLE 0
 #define SCHED_PRIO_NORMAL 1
@@ -61,7 +62,7 @@ struct futex_pi_state;
 #define SCHED_POLICY_NORMAL 0
 #define SCHED_POLICY_DEADLINE 1
 
-/* Per-task EDF scheduling entity.  All time values in timer ticks.
+/* Per-task EDF scheduling entity. All time values in timer ticks.
  *
  * Lifecycle:
  *   sched_dl_setattr() validates and sets dl_runtime/dl_deadline/dl_period.
@@ -87,10 +88,10 @@ struct sched_dl_entity {
 #endif
 #endif /* CONFIG_SCHED_DEADLINE */
 
-/* Scheduling domain: CPU time budget enforcement per task group.
- * Once consumed_ticks reaches quantum_ticks, the domain becomes DEPLETED and
- * member tasks stop re-entering READY until the refill callout restores the
- * budget. This keeps domain throttling timer-driven and deterministic.
+/* Scheduling domain: CPU time budget enforcement per task group. Once
+ * consumed_ticks reaches quantum_ticks, the domain becomes DEPLETED and member
+ * tasks stop re-entering READY until the refill callout restores the budget.
+ * This keeps domain throttling timer-driven and deterministic.
  */
 #define SCHED_DOMAIN_MAX_MEMBERS 8
 
@@ -194,12 +195,12 @@ struct sched_task {
     struct list_head
         pi_held_futexes; /* PI futexes currently owned by this task */
     /* Serializes all access to pi_held_mutexes / pi_held_futexes and the
-     * derived td_prio / td_futex_pi_prio fields.  Without this lock, two
-     * harts holding different mutex/futex bucket locks can race when one
-     * walks the list (priority recomputation) while the other inserts or
-     * removes a node from it, since each side's outer lock covers only its
-     * own primitive.  Always taken as the innermost lock (LOCK_LEVEL_NONE);
-     * never held across a yield, copy_*_user, or another spinlock.
+     * derived td_prio / td_futex_pi_prio fields. Without this lock, two harts
+     * holding different mutex/futex bucket locks can race when one walks the
+     * list (priority recomputation) while the other inserts or removes a node
+     * from it, since each side's outer lock covers only its own primitive.
+     * Always taken as the innermost lock (LOCK_LEVEL_NONE); never held across a
+     * yield, copy_*_user, or another spinlock.
      */
     spinlock_t td_pi_lock;
     u8 td_futex_pi_prio; /* highest futex PI waiter priority, or 0 */
@@ -208,16 +209,17 @@ struct sched_task {
     struct pi_mutex
         *td_waiting_on_mutex; /* mutex this task is queued on, or NULL */
     struct futex_pi_state *td_waiting_on_futex; /* futex PI state this task is
-                                                   queued on, or NULL */
+                                                   queued on, or NULL
+                                                   */
 
     struct callout td_sleep_callout;   /* drives timed wakeups back to READY */
     struct callout td_quantum_callout; /* drives hard-RT quantum expiry */
     u64 td_wakeup_ticks; /* rdtime when the task most recently became READY */
 
-    /* Exponential decay load estimation (managarm-inspired).
-     * Updated on each context switch: load_avg decays toward zero when the task
-     * is sleeping, and grows toward LOAD_SCALE when running. Used by the SMP
-     * load balancer to make migration decisions.
+    /* Exponential decay load estimation (managarm-inspired). Updated on each
+     * context switch: load_avg decays toward zero when the task is sleeping,
+     * and grows toward LOAD_SCALE when running. Used by the SMP load balancer
+     * to make migration decisions.
      */
     u64 load_avg; /* fixed-point Q16 load estimate */
 
@@ -240,8 +242,8 @@ struct sched_task {
     sched_block_cleanup_fn_t td_block_cleanup;
     void *td_block_cleanup_ctx;
 
-    /* Per-thread TLS array for PSE51 errno and kernel-internal slots.
-     * Indexed by enum tls_entry.  Zeroed on task creation.
+    /* Per-thread TLS array for PSE51 errno and kernel-internal slots. Indexed
+     * by enum tls_entry. Zeroed on task creation.
      */
     uptr tls[MAX_TLS_ENTRY];
 
@@ -295,11 +297,11 @@ struct sched_task {
 
     /* PSE51 thread lifecycle (pthread_create / _join / _detach / _exit).
      * td_join_state runs FREE -> JOINABLE -> EXITED -> REAPED, or FREE ->
-     * JOINABLE -> DETACHED -> auto-reaped after exit.
-     * td_exit_code is populated by SYS_THREAD_EXIT or the implicit return path;
-     * readers wait on td_join_wq for a JOINABLE thread to reach EXITED. State
-     * transitions use atomic operations; task-list membership changes are
-     * serialized separately under proc_table_lock.
+     * JOINABLE -> DETACHED -> auto-reaped after exit. td_exit_code is populated
+     * by SYS_THREAD_EXIT or the implicit return path; readers wait on
+     * td_join_wq for a JOINABLE thread to reach EXITED. State transitions use
+     * atomic operations; task-list membership changes are serialized separately
+     * under proc_table_lock.
      *
      * Embedded waitqueue (rather than allocated) keeps thread join inside the
      * bounded RTOS budget: no heap on the create or join hot paths.
@@ -329,11 +331,11 @@ struct sched_task {
     bool td_cancel_disabled;
 };
 
-/* Initialize the scheduling subsystem.
- * The current flow becomes task 0 and is inserted as bootstrap idle-priority
- * thread for the boot hart. After initialization, all runnable work is selected
- * by the scheduler and preempted by the timer path; callers do not need to
- * cooperate beyond using the blocking APIs that change task state explicitly.
+/* Initialize the scheduling subsystem. The current flow becomes task 0 and is
+ * inserted as bootstrap idle-priority thread for the boot hart. After
+ * initialization, all runnable work is selected by the scheduler and preempted
+ * by the timer path; callers do not need to cooperate beyond using the blocking
+ * APIs that change task state explicitly.
  */
 void sched_init(void);
 
@@ -346,8 +348,8 @@ struct result sched_create_task_prio(sched_callback_func_t callback,
 struct result sched_create_task(sched_callback_func_t callback, void *context);
 
 /* Like sched_create_task, but the task is expected to run forever. If the
- * callback returns, the kernel panics immediately; an unexpected return from
- * an infinite-loop task indicates a bug or corrupted state, not a recoverable
+ * callback returns, the kernel panics immediately; an unexpected return from an
+ * infinite-loop task indicates a bug or corrupted state, not a recoverable
  * error.
  */
 struct result sched_create_task_noreturn(sched_callback_func_t callback,
@@ -358,17 +360,17 @@ struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
                                               void *context,
                                               u8 prio);
 
-/* Create a user-mode task. The task will sret into U-mode at 'entry' with
- * sp = USER_STACK_TOP. 'p' is the owning process (must already have its code
- * pages mapped). The user stack pages are mapped by this function.
+/* Create a user-mode task. The task will sret into U-mode at 'entry' with sp =
+ * USER_STACK_TOP. 'p' is the owning process (must already have its code pages
+ * mapped). The user stack pages are mapped by this function.
  */
 struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio);
 
 /* Create an additional user thread inside an existing process for
  * pthread_create. The caller passes the user-mode entry point and a single
  * argument (the POSIX pthread_create arg, placed in a0 on first dispatch).
- * Returns 0 on success and writes the new task pointer to *out_td; returns
- * a negative errno on failure (in which case *out_td is unchanged).
+ * Returns 0 on success and writes the new task pointer to *out_td; returns a
+ * negative errno on failure (in which case *out_td is unchanged).
  */
 i32 sched_create_user_thread(struct proc *p,
                              ptr u_entry,
@@ -383,16 +385,15 @@ i32 sched_create_user_thread(struct proc *p,
  */
 void sched_reap_user_thread(struct sched_task *dead);
 
-/* Return the ID of the task that is currently running.
- * Before sched_init(), returns 0 so early boot and post-init task 0 share the
- * same stable identity.
+/* Return the ID of the task that is currently running. Before sched_init(),
+ * returns 0 so early boot and post-init task 0 share the same stable identity.
  */
 u16 sched_current_id(void);
 
-/* Block the current task for at least 'duration' milliseconds.
- * The task leaves RUNNING immediately, a callout re-enqueues it later, and trap
- * exit picks another runnable task right away. Wakeup latency after the minimum
- * delay remains bounded by higher-priority runnable work.
+/* Block the current task for at least 'duration' milliseconds. The task leaves
+ * RUNNING immediately, a callout re-enqueues it later, and trap exit picks
+ * another runnable task right away. Wakeup latency after the minimum delay
+ * remains bounded by higher-priority runnable work.
  */
 void sleep_ms(struct time_ms duration);
 
@@ -447,24 +448,24 @@ void sched_for_each_task(sched_task_iter_cb_t cb, void *ctx);
 struct sched_task *sched_schedule(struct sched_task *old);
 
 #if CONFIG_SMP
-/* Enter the scheduler on a secondary hart.
- * Installs that hart's idle thread, publishes curthread, and transfers control
- * to the same trap/timer-driven scheduling regime as the boot hart.
+/* Enter the scheduler on a secondary hart. Installs that hart's idle thread,
+ * publishes curthread, and transfers control to the same trap/timer-driven
+ * scheduling regime as the boot hart.
  */
 void sched_enter_secondary(void);
 #endif
 
-/* Enqueue a task to an appropriate CPU's per-CPU run queue.
- * Handles CPU selection and locking internally.  Used by waitqueue
- * wake, sleep callout callbacks, and new task creation paths.
+/* Enqueue a task to an appropriate CPU's per-CPU run queue. Handles CPU
+ * selection and locking internally. Used by waitqueue wake, sleep callout
+ * callbacks, and new task creation paths.
  */
 void sched_enqueue_ready(struct sched_task *task);
 
 /* Return the currently running task (wrapper around get_pcpu()->curthread). */
 struct sched_task *sched_current_task(void);
 
-/* Per-thread TLS accessors.  Defined here because they need the full
- * sched_task definition and sched_current_task().
+/* Per-thread TLS accessors. Defined here because they need the full sched_task
+ * definition and sched_current_task().
  */
 static inline uptr tls_get(enum tls_entry entry)
 {
@@ -490,20 +491,19 @@ struct sched_latency_stats {
 /* Mark the timestamp of a READY transition for wakeup-latency telemetry. */
 void sched_note_wakeup(struct sched_task *task);
 
-/* Transition a blocked task back to READY and enqueue it.
- * This is the canonical wake path used by wait queues and timer callbacks.
+/* Transition a blocked task back to READY and enqueue it. This is the canonical
+ * wake path used by wait queues and timer callbacks.
  */
 void sched_wake_ready(struct sched_task *task);
 
-/* Force-wake a sleeping task (signal delivery).
- * Cancels the sleep callout and removes from global_sleep_list.
- * No-op if the task is not TD_STATE_SLEEPING.
+/* Force-wake a sleeping task (signal delivery). Cancels the sleep callout and
+ * removes from global_sleep_list. No-op if the task is not TD_STATE_SLEEPING.
  */
 void sched_wake_sleeping(struct sched_task *td);
 
-/* Wake a task blocked in a cancellation point.
- * If the task has stack-backed wait state, run its registered cleanup hook
- * first so it is safely unlinked before being re-enqueued.
+/* Wake a task blocked in a cancellation point. If the task has stack-backed
+ * wait state, run its registered cleanup hook first so it is safely unlinked
+ * before being re-enqueued.
  */
 void sched_cancel_blocked(struct sched_task *task);
 
@@ -518,9 +518,8 @@ void sched_clear_block_cleanup(struct sched_task *task);
 /* Snapshot scheduler wakeup-latency telemetry counters. */
 void sched_get_latency_stats(struct sched_latency_stats *out);
 
-/* Record forward progress on the current task.
- * Updates the task watchdog stamp and the hart heartbeat without changing
- * scheduling state.
+/* Record forward progress on the current task. Updates the task watchdog stamp
+ * and the hart heartbeat without changing scheduling state.
  */
 void sched_note_activity(void);
 
@@ -543,9 +542,9 @@ struct sched_watchdog_stats {
 
 void sched_get_watchdog_stats(struct sched_watchdog_stats *out);
 
-/* Per-hart heartbeat stats for telemetry.
- * A stale heartbeat indicates a hart stopped making scheduler/trap/timer
- * progress, not merely that a task ran for a long time.
+/* Per-hart heartbeat stats for telemetry. A stale heartbeat indicates a hart
+ * stopped making scheduler/trap/timer progress, not merely that a task ran for
+ * a long time.
  */
 struct sched_hart_watchdog_stats {
     u64 heartbeat_age_us; /* time since last heartbeat stamp */
@@ -553,8 +552,9 @@ struct sched_hart_watchdog_stats {
     bool idle;            /* true if hart is parked in wfi */
 };
 
-/* Snapshot per-hart heartbeat state.  Returns 0 on success, -1 if
- * cpu is out of range.
+/* Snapshot per-hart heartbeat state.
+ *
+ * Returns 0 on success, -1 if cpu is out of range.
  */
 int sched_get_hart_watchdog(u32 cpu, struct sched_hart_watchdog_stats *out);
 
@@ -587,15 +587,15 @@ int sched_domain_get_stats(u32 domain_id, struct sched_domain_stats *out);
  */
 struct sched_domain *sched_get_kernel_domain(u32 domain_id);
 
-/* Trigger a supervisor software interrupt to reschedule the current hart.
- * The caller must have already changed its task state away from RUNNING when it
+/* Trigger a supervisor software interrupt to reschedule the current hart. The
+ * caller must have already changed its task state away from RUNNING when it
  * expects trap exit to switch away.
  */
 void sched_yield_trap(void);
 
-/* Switch sp to new_sp and call fn(arg).  Used to move off one stack
- * onto another before entering a loop (e.g., idle thread startup).
- * Defined in arch/riscv64/sched.c.
+/* Switch sp to new_sp and call fn(arg). Used to move off one stack onto another
+ * before entering a loop (e.g., idle thread startup). Defined in
+ * arch/riscv64/sched.c.
  */
 __attribute__((noreturn)) void sched_call_on_stack(u64 new_sp,
                                                    void (*fn)(void *),
@@ -611,7 +611,7 @@ struct sched_attr {
     u64 period_ns;
 };
 
-/* Set deadline scheduling parameters.  Performs admission control.
+/* Set deadline scheduling parameters. Performs admission control.
  * Returns 0 on success, -EINVAL on bad params, -EBUSY on admission failure.
  */
 int sched_dl_setattr(struct sched_task *task,
@@ -634,13 +634,15 @@ void sched_dl_task_destroy(struct sched_task *task);
 /* Charge DL budget on context switch out.  May throttle the task. */
 void sched_dl_charge(struct sched_task *task, u64 delta_ticks);
 
-/* Pick the earliest-deadline task from a CPU's DL run queue.
- * Caller holds pcpu_runq_lock[cpu].  Returns NULL if none runnable.
+/* Pick the earliest-deadline task from a CPU's DL run queue. Caller holds
+ * pcpu_runq_lock[cpu].
+ *
+ * Returns NULL if none runnable.
  */
 struct sched_task *sched_dl_pick_next(u32 cpu);
 
-/* Enqueue a deadline task onto a CPU's DL run queue.
- * Caller holds pcpu_runq_lock[cpu].
+/* Enqueue a deadline task onto a CPU's DL run queue. Caller holds
+ * pcpu_runq_lock[cpu].
  */
 void sched_dl_enqueue(struct sched_task *task, u32 cpu);
 
@@ -655,20 +657,20 @@ void sched_dl_get_stats(struct sched_dl_stats *out);
 #endif /* CONFIG_SCHED_DEADLINE */
 
 #ifdef CONFIG_MIXED_CRIT
-/* Initialize mixed-criticality for a domain pair.
- * hi_dom gets criticality=HI, lo_dom gets criticality=LO.
- * They become peers for escalation/recovery signaling.
+/* Initialize mixed-criticality for a domain pair. hi_dom gets criticality=HI,
+ * lo_dom gets criticality=LO. They become peers for escalation/recovery
+ * signaling.
  */
 void sched_mc_init_pair(struct sched_domain *hi_dom,
                         struct sched_domain *lo_dom);
 
-/* Check escalation state after HI domain budget accounting.
- * Called from domain refill callback and budget charge paths.
+/* Check escalation state after HI domain budget accounting. Called from domain
+ * refill callback and budget charge paths.
  */
 void sched_mc_check_escalation(struct sched_domain *hi_dom);
 
-/* Check recovery: called after HI domain budget is replenished.
- * If HI load dropped below threshold, resume LO domain.
+/* Check recovery: called after HI domain budget is replenished. If HI load
+ * dropped below threshold, resume LO domain.
  */
 void sched_mc_check_recovery(struct sched_domain *hi_dom);
 #endif /* CONFIG_MIXED_CRIT */

@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Semaphore self-tests.
+/*
+ * Semaphore self-tests.
  *
- * Test 1: basic post/wait without blocking.
- * Test 2: trywait semantics.
- * Test 3: direct-handover: sem_post with waiter delivers directly,
+ * Test 1: basic post/wait without blocking. Test 2: trywait semantics. Test 3:
+ * direct-handover: sem_post with waiter delivers directly,
  *          counter stays at 0.
  * Test 4: two threads contend; verify correct count via semaphore.
  */
@@ -75,8 +75,8 @@ static i32 test_sem_direct_handover(void)
 }
 DEFINE_SELFTEST(sem_direct_handover, test_sem_direct_handover);
 
-/* Test 4: two tasks use semaphore as mutex, increment shared counter.
- * Uses moderate iteration count to avoid overwhelming the SMP scheduler.
+/* Test 4: two tasks use semaphore as mutex, increment shared counter. Uses
+ * moderate iteration count to avoid overwhelming the SMP scheduler.
  */
 static struct semaphore contend_sem;
 static volatile i32 sem_contend_counter;

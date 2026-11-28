@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: MIT */
-/* posix_spawn-style file actions and spawn attributes.
+/*
+ * posix_spawn-style file actions and spawn attributes.
  *
  * sys_spawn ABI: sys_spawn(path, pathlen, file_actions_ptr, fa_count, attr_ptr)
  * Backward compatible: file_actions_ptr == 0 && attr_ptr == 0 behaves as the
  * original sys_spawn(path, pathlen).
  *
  * The child starts with a spawn-style clone of the parent's inheritable FD
- * table. File actions are then executed sequentially in that child-local
- * table before the child is enqueued. The child is not visible to
- * sys_waitpid or sys_kill until file actions complete and the task is
- * enqueued.
+ * table. File actions are then executed sequentially in that child-local table
+ * before the child is enqueued. The child is not visible to sys_waitpid or
+ * sys_kill until file actions complete and the task is enqueued.
  *
  * Inspired by Spork (posix_spawn emulation for fork-free systems).
  */
@@ -33,7 +33,7 @@
 /* Spawn attribute flags. */
 #define SPAWN_ATTR_SETPRIO BIT(0) /* apply sched_priority field */
 
-/* A single file action descriptor.  Passed as an array from user-space.
+/* A single file action descriptor. Passed as an array from user-space.
  *
  * Layout for each action type:
  *   SPAWN_FA_OPEN:  fd = target FD, path/pathlen = file to open
@@ -57,8 +57,8 @@ struct spawn_attr {
 
 struct proc;
 
-/* Apply file actions to a child process's capability-backed FD table.
- * Called after binary loading, before the child is enqueued.
+/* Apply file actions to a child process's capability-backed FD table. Called
+ * after binary loading, before the child is enqueued.
  * Returns 0 on success, negative errno on failure.
  */
 i32 spawn_apply_file_actions(struct proc *child,

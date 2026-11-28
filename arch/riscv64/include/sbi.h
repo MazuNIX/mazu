@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* SBI (Supervisor Binary Interface) abstraction layer.
+/*
+ * SBI (Supervisor Binary Interface) abstraction layer.
  *
  * Wraps the SBI ecall mechanism defined by the RISC-V SBI specification. Probes
  * extension availability at boot and provides typed wrappers for HSM, IPI, and

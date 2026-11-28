@@ -47,8 +47,8 @@ struct result proc_load_flat(struct proc *p, struct byte_view binary)
     if (vma_rc < 0)
         return result_error(ENOMEM);
 
-    /* Copy binary data into user pages.
-     * SUM must be set to write into them from S-mode.
+    /* Copy binary data into user pages. SUM must be set to write into them from
+     * S-mode.
      */
     i64 rc = copy_to_user_proc(p, (ptr) code_base, binary.dat, binary.len);
     if (rc < 0) {
@@ -138,9 +138,9 @@ struct result proc_load_elf(struct proc *p, struct byte_view binary)
         if (ph->flags & 0x1) /* PF_X */
             final_perms |= PT_FLAG_EXEC;
 
-        /* Compute page-aligned segment bounds in u64 to avoid sign-wrap.
-         * A malicious ELF with p_vaddr >= 2^63 would wrap negative if cast
-         * to signed vaddr_t before validation.
+        /* Compute page-aligned segment bounds in u64 to avoid sign-wrap. A
+         * malicious ELF with p_vaddr >= 2^63 would wrap negative if cast to
+         * signed vaddr_t before validation.
          */
         u64 seg_base_u = ph->vaddr & ~(u64) (PAGE_SIZE - 1);
 
@@ -173,8 +173,8 @@ struct result proc_load_elf(struct proc *p, struct byte_view binary)
             return result_error(EINVAL);
         }
 
-        /* W^X: map all segments as R+W during loading; executable
-         * segments will be transitioned to R+X after data is copied.
+        /* W^X: map all segments as R+W during loading; executable segments will
+         * be transitioned to R+X after data is copied.
          */
         u16 load_perms = PT_FLAG_USER | PT_FLAG_RW;
         for (vaddr_t va = seg_base; va < seg_end; va += PAGE_SIZE) {
@@ -226,9 +226,9 @@ struct result proc_load_elf(struct proc *p, struct byte_view binary)
             }
         }
 
-        /* Permission transition: all segments were loaded as R+W; now set
-         * their final permissions.  This covers R+X (code), R-only (rodata),
-         * and leaves R+W (data/bss) unchanged.
+        /* Permission transition: all segments were loaded as R+W; now set their
+         * final permissions. This covers R+X (code), R-only (rodata), and
+         * leaves R+W (data/bss) unchanged.
          */
         if (final_perms != load_perms) {
             for (vaddr_t va = seg_base; va < seg_end; va += PAGE_SIZE)

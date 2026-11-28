@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Structured event log for kernel state transitions.
+/*
+ * Structured event log for kernel state transitions.
  *
- * Emits machine-readable KTRACE lines; see the event schema notes for
- * scheduler state changes, TCP state transitions, and syscall attribution.
- * Gated on CONFIG_EVENTLOG - zero overhead when disabled.
+ * Emits machine-readable KTRACE lines; see the event schema notes for scheduler
+ * state changes, TCP state transitions, and syscall attribution. Gated on
+ * CONFIG_EVENTLOG - zero overhead when disabled.
  */
 
 #ifndef MAZU_EVENTLOG_H
@@ -17,16 +18,16 @@
 
 #ifdef CONFIG_EVENTLOG
 
-/* Write to the klog ring buffer only - not directly to UART.
- * The UART has no per-line atomicity on SMP, so concurrent KTRACE
- * from multiple harts would produce garbled serial output that
- * breaks check_eventv1.py replay parsing.  Instead:
+/* Write to the klog ring buffer only - not directly to UART. The UART has no
+ * per-line atomicity on SMP, so concurrent KTRACE from multiple harts would
+ * produce garbled serial output that breaks check_eventv1.py replay parsing.
+ * Instead:
  *   - klog ring: atomic under klog_lock, no interleaving
  *   - /api/klog: serves ring contents as JSON for host-side tools
  *   - make check: curls /api/klog and pipes through check_eventv1.py
  *
- * Each event is prefixed with an rdtime timestamp so host-side tools can
- * sort events from different harts into chronological order.
+ * Each event is prefixed with an rdtime timestamp so host-side tools can sort
+ * events from different harts into chronological order.
  */
 #define KTRACE(fmtstr, ...)                                   \
     do {                                                      \
@@ -61,10 +62,9 @@ static inline struct str ktrace_td_state(enum td_state s)
     }
 }
 
-/* Centralized task state setter with KTRACE emission.
- * Mirrors tcp_set_state() pattern: single choke-point for all task
- * state transitions ensures complete event coverage.
- * Filters idle-priority tasks to avoid flooding the klog ring.
+/* Centralized task state setter with KTRACE emission. Mirrors tcp_set_state()
+ * pattern: single choke-point for all task state transitions ensures complete
+ * event coverage. Filters idle-priority tasks to avoid flooding the klog ring.
  * No-op transitions (old == new) are suppressed.
  */
 static inline void sched_set_task_state(struct sched_task *td,

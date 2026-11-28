@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Host-side stub for mazu/asm.h -- replaces RISC-V instructions with no-ops.
+/*
+ * Host-side stub for mazu/asm.h -- replaces RISC-V instructions with no-ops.
  * Used by tests/host/ to compile kernel headers on the build host.
  */
 #ifndef MAZU_ASM_H

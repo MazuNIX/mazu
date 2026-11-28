@@ -19,20 +19,20 @@ struct shell_session {
     char out[SHELL_OUT_BUF_SIZE]; /* Circular output buffer. */
 };
 
-/* Initialize the shell module.  Must be called before any other shell_*
- * function.  File operations use VFS (must call vfs_init() first).
+/* Initialize the shell module. Must be called before any other shell_*
+ * function. File operations use VFS (must call vfs_init() first).
  */
 void shell_init(void);
 
-/* Return the session with the given 'sid', or create a new one.  When all
- * slots are occupied the oldest session (round-robin) is evicted and reused.
- * Never returns NULL.
+/* Return the session with the given 'sid', or create a new one. When all slots
+ * are occupied the oldest session (round-robin) is evicted and reused. Never
+ * returns NULL.
  */
 struct shell_session *shell_find_or_create(u32 sid);
 
 /* Create a new session with the given 'sid' and a freshly generated random
- * token.  If all slots are occupied, the oldest (round-robin) is evicted.
- * Never returns NULL.
+ * token. If all slots are occupied, the oldest (round-robin) is evicted. Never
+ * returns NULL.
  */
 struct shell_session *shell_create(u32 sid);
 
@@ -40,7 +40,7 @@ struct shell_session *shell_create(u32 sid);
 struct shell_session *shell_find(u32 sid);
 
 /* Execute the single-line command 'cmd' in session 'sess', writing any output
- * to the session's circular buffer.  'tmp' is a temporary arena.
+ * to the session's circular buffer. 'tmp' is a temporary arena.
  */
 void shell_exec(struct shell_session *sess, struct str cmd, struct arena tmp);
 

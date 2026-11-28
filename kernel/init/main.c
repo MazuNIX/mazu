@@ -192,7 +192,7 @@ __noreturn void kernel_init(void)
 
 #if CONFIG_SMP
     /* Set BSP's physical hartid before arch_init, because interrupt_init() uses
-     * get_hartid() to compute the PLIC context.  OpenSBI may pick any hart as
+     * get_hartid() to compute the PLIC context. OpenSBI may pick any hart as
      * the boot hart (not necessarily hart 0).
      */
     {
@@ -217,10 +217,10 @@ __noreturn void kernel_init(void)
 
     initgraph_run(INIT_FLAG_PRIMARY);
 
-    /* Start the klog ring buffer (tee mode).  After this point, printk
-     * output is captured in the ring buffer AND sent to the original
-     * console (UART/semihosting) synchronously.  The ring provides
-     * backing store for /api/klog and future /dev/kmesg.
+    /* Start the klog ring buffer (tee mode). After this point, printk output is
+     * captured in the ring buffer AND sent to the original console
+     * (UART/semihosting) synchronously. The ring provides backing store for
+     * /api/klog and future /dev/kmesg.
      */
     klog_init();
 
@@ -394,8 +394,8 @@ static void task_net_ping(void *ctx_ptr __unused)
     if (dom)
         sched_domain_attach(dom, sched_current_task());
 
-    /* Send a few pings to the default gateway to exercise the ICMP path
-     * and verify network reachability at boot time.
+    /* Send a few pings to the default gateway to exercise the ICMP path and
+     * verify network reachability at boot time.
      */
     struct ping_stats stats =
         icmp_ping(ipv4_addr_new(192, 168, 100, 1), 0xcafe, 3);
@@ -423,10 +423,10 @@ static void task_tcp_poll_retransmit(void *ctx_ptr __unused)
             pr_debug(STR("Error in TCP retransmission: %hu\n"), res.code);
 
         /* Sleep until the next TCP timer fires rather than a fixed poll.
-         * tcp_poll_retransmit() rebuilds the min-heap so tcp_timer_next_ms()
-         * is O(1).  Cap at TCP_DELAYED_ACK_MS (200ms) so that delayed ACKs
-         * armed by the RX path between poll cycles are serviced within the
-         * RFC 1122 §4.2.3.2 maximum of 500ms.
+         * tcp_poll_retransmit() rebuilds the min-heap so tcp_timer_next_ms() is
+         * O(1). Cap at TCP_DELAYED_ACK_MS (200ms) so that delayed ACKs armed by
+         * the RX path between poll cycles are serviced within the RFC 1122
+         * §4.2.3.2 maximum of 500ms.
          */
         u64 now_ms = time_current_ms().ms;
         u64 next_ms = tcp_timer_next_ms();
@@ -447,9 +447,9 @@ static void task_net_receive(void *ctx_ptr)
     assert(ctx_ptr);
     struct task_ctx_net_receive *ctx = ctx_ptr;
 
-    /* No domain: this is the sole inbound packet pump.  Throttling it
-     * throttles every protocol (ARP, ICMP, TCP) and every domain that
-     * depends on network I/O, including the WEB domain.
+    /* No domain: this is the sole inbound packet pump. Throttling it throttles
+     * every protocol (ARP, ICMP, TCP) and every domain that depends on network
+     * I/O, including the WEB domain.
      */
 
     while (true) {

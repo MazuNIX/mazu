@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal C string/memory functions.
+/*
+ * Minimal C string/memory functions.
  *
- * On x86-64 GCC can inline struct copies using REP MOVSB; on RISC-V it
- * emits calls to memcpy/memmove/memset.  Provide simple implementations so
- * the bare-metal build links cleanly on both architectures.
+ * On x86-64 GCC can inline struct copies using REP MOVSB; on RISC-V it emits
+ * calls to memcpy/memmove/memset. Provide simple implementations so the
+ * bare-metal build links cleanly on both architectures.
  */
 
 #include <mazu/base.h>

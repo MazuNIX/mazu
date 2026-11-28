@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX barrier (pthread_barrier).
+/*
+ * POSIX barrier (pthread_barrier).
  *
- * Generation-based design: waiters sleep on "generation changed", not
- * "count reached zero".  This prevents a fast thread from entering the
- * next barrier round before laggards from the previous round have left.
+ * Generation-based design: waiters sleep on "generation changed", not "count
+ * reached zero". This prevents a fast thread from entering the next barrier
+ * round before laggards from the previous round have left.
  *
  * Lock ordering: barrier->lock (WAITQ) -> pcpu_runq_lock (SCHED).
  */
@@ -29,7 +30,7 @@ struct barrier {
 /* Initialize a barrier for 'count' threads. */
 void barrier_init(struct barrier *b, u32 count);
 
-/* Wait at the barrier.  Blocks until 'count' threads have arrived.
+/* Wait at the barrier. Blocks until 'count' threads have arrived.
  * Returns PTHREAD_BARRIER_SERIAL_THREAD for exactly one waiter, 0 for rest.
  */
 i32 barrier_wait(struct barrier *b);

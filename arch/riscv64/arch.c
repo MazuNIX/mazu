@@ -14,8 +14,8 @@ extern struct result uart_console_init(void);
 extern struct result virtio_mmio_net_probe(void);
 #endif
 
-/* Called from kernel_init() before any portable subsystem.
- * Brings up the UART and installs the trap vector + PLIC.
+/* Called from kernel_init() before any portable subsystem. Brings up the UART
+ * and installs the trap vector + PLIC.
  */
 void arch_init(void)
 {

@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Message queue self-tests.
+/*
+ * Message queue self-tests.
  *
- * Test 1: basic send/receive round-trip.
- * Test 2: priority ordering: higher-priority messages dequeued first.
- * Test 3: blocking receive across tasks.
- * Test 4: timed receive timeout.
+ * Test 1: basic send/receive round-trip. Test 2: priority ordering:
+ * higher-priority messages dequeued first. Test 3: blocking receive across
+ * tasks. Test 4: timed receive timeout.
  */
 
 #include <kernel/ipc/mqueue.h>

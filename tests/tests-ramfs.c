@@ -333,8 +333,8 @@ static void test_ram_fs_create_file(struct arena arn)
     assert(file_res.is_error);
     assert(file_res.code == ENOTDIR);
 
-    /* Trailing '/' is accepted because ram_fs_create_file clearly
-     * expresses the intent of creating a file.
+    /* Trailing '/' is accepted because ram_fs_create_file clearly expresses the
+     * intent of creating a file.
      */
     file_res =
         ram_fs_create_file(rfs->root, STR("/foo/trailing_slash/"), false);
@@ -356,8 +356,8 @@ static void test_ram_fs_open(struct arena arn)
     struct arena arn_cpy = arn; /* copy so we can create fresh ram_fs twice */
     struct ram_fs *rfs = ram_fs_new(test_helper_create_alloc(&arn_cpy));
 
-    /* Manually set up the filesystem structure to avoid dependency on
-     * file creation logic.
+    /* Manually set up the filesystem structure to avoid dependency on file
+     * creation logic.
      */
     struct ram_fs_node *dir_node =
         arena_alloc_aligned(&arn_cpy, sizeof(*dir_node), alignof(*dir_node));
@@ -430,8 +430,9 @@ static void test_ram_fs_open(struct arena arn)
     assert(res.is_error);
     assert(res.code == ENOENT);
 
-    /* Tests for opening from a subdirectory instead of root: */
-    /* Create a file in the subdirectory first */
+    /* Tests for opening from a subdirectory instead of root: Create a file in
+     * the subdirectory first
+     */
     struct result_ram_fs_node create_res =
         ram_fs_create_file(dir_node, STR("/subfile"), false);
     assert(!create_res.is_error);
@@ -455,8 +456,8 @@ static void test_ram_fs_read(struct arena arn)
     struct result_sz res;
     struct byte_buf bbuf;
 
-    /* Manually set up the filesystem structure to avoid dependency on
-     * file creation logic.
+    /* Manually set up the filesystem structure to avoid dependency on file
+     * creation logic.
      */
     struct ram_fs_node *file_node =
         arena_alloc_aligned(&arn, sizeof(*file_node), alignof(*file_node));
@@ -528,8 +529,8 @@ static void test_ram_fs_write(struct arena arn)
 
     struct result_sz res;
 
-    /* Manually set up the filesystem structure to avoid dependency on
-     * file creation logic.
+    /* Manually set up the filesystem structure to avoid dependency on file
+     * creation logic.
      */
     struct ram_fs_node *file_node =
         arena_alloc_aligned(&arn, sizeof(*file_node), alignof(*file_node));
@@ -577,8 +578,8 @@ static void test_ram_fs_write(struct arena arn)
     assert(res.is_error);
     assert(res.code == EINVAL);
 
-    /* Write with an offset close to the end so part of the write
-     * exceeds the file boundary.
+    /* Write with an offset close to the end so part of the write exceeds the
+     * file boundary.
      */
     res = ram_fs_write(file_node, byte_view_from_str(STR("......")), 13);
     assert(!res.is_error);

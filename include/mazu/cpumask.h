@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-/* CPU mask API for IPI targeting and CPU set management.
+/*
+ * CPU mask API for IPI targeting and CPU set management.
  *
- * cpumask_t is a u64 bitmask -- bit N represents logical CPU N.
- * Enforced by static_assert(MAX_CPUS <= 64).
+ * cpumask_t is a u64 bitmask -- bit N represents logical CPU N. Enforced by
+ * static_assert(MAX_CPUS <= 64).
  *
- * Global CPU masks (active, idle, realtime) are maintained atomically
- * by the scheduler and IPI subsystem.  ipi_send_mask() converts the
- * logical CPU mask to a physical hart mask for a single batched SBI
- * ecall.
+ * Global CPU masks (active, idle, realtime) are maintained atomically by the
+ * scheduler and IPI subsystem. ipi_send_mask() converts the logical CPU mask to
+ * a physical hart mask for a single batched SBI ecall.
  */
 
 #ifndef MAZU_CPUMASK_H
@@ -25,9 +25,9 @@ static_assert(MAX_CPUS <= 64, "cpumask_t is u64; MAX_CPUS must be <= 64");
 #define CPUMASK_ALL \
     ((cpumask_t) ((MAX_CPUS == 64) ? ~(u64) 0 : ((u64) 1 << MAX_CPUS) - 1))
 
-/* Return the single-bit mask for cpu, or 0 if cpu is out of range.
- * DEBUG_ASSERT catches logical errors in debug builds; the runtime
- * guard prevents undefined behavior from shifting by >= 64.
+/* Return the single-bit mask for cpu, or 0 if cpu is out of range. DEBUG_ASSERT
+ * catches logical errors in debug builds; the runtime guard prevents undefined
+ * behavior from shifting by >= 64.
  */
 static inline cpumask_t cpumask_bit(u32 cpu)
 {
@@ -93,8 +93,7 @@ static inline u32 cpumask_popcount(cpumask_t m)
     for ((cpu) = cpumask_first(mask); (cpu) < MAX_CPUS; \
          (cpu) = cpumask_next((mask), (cpu)))
 
-/*
- * Global CPU state masks.
+/* Global CPU state masks.
  *
  * Updated atomically by the scheduler:
  *   active_cpus   -- set when a hart comes online, cleared on offline.

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V trap entry and dispatch.
+/*
+ * RISC-V trap entry and dispatch.
  *
  * Hard-RT invariants enforced here:
  * - every trap runs on the per-hart interrupt stack with interrupts masked
@@ -28,10 +29,10 @@
 
 #if CONFIG_SEMIHOSTING
 /* Forward-declare instead of #include <semihost.h>: that header defines
- * SYS_OPEN / SYS_READ / SYS_WRITE / SYS_EXIT etc. for the semihosting
- * ABI with different values than mazu/syscall.h's kernel syscall
- * numbers, and including it after mazu/syscall.h triggers redefinition
- * warnings.  semihost_exit is the only symbol we need here.
+ * SYS_OPEN / SYS_READ / SYS_WRITE / SYS_EXIT etc. for the semihosting ABI with
+ * different values than mazu/syscall.h's kernel syscall numbers, and including
+ * it after mazu/syscall.h triggers redefinition warnings. semihost_exit is the
+ * only symbol we need here.
  */
 __noreturn void semihost_exit(i32 code);
 #endif
@@ -41,8 +42,8 @@ __noreturn void semihost_exit(i32 code);
 /* Forward declaration for use in backtrace/diagnostic dump. */
 static struct str scause_str(u64 cause);
 
-/* Stack backtrace by walking the s0 (frame pointer) chain.
- * On RISC-V with -ggdb, GCC uses s0 as a frame pointer:
+/* Stack backtrace by walking the s0 (frame pointer) chain. On RISC-V with
+ * -ggdb, GCC uses s0 as a frame pointer:
  *   [s0-8] = return address (ra)
  *   [s0-16] = caller's s0 (previous frame pointer)
  * Each fp is validated against a plausible kernel address range.
@@ -325,8 +326,8 @@ __attribute__((naked, aligned(4))) void _trap_entry(void)
         "ld   x5, 31*8(sp)\n"
         "csrw sepc, x5\n"
 
-        /* Restore sscratch from pcpu->intr_stack_top (gp + 8).
-         * gp is about to be overwritten, so read it now.
+        /* Restore sscratch from pcpu->intr_stack_top (gp + 8). gp is about to
+         * be overwritten, so read it now.
          */
         "ld   x5,  2*8(sp)\n" /* x5 = saved gp (pcpu pointer) */
         "ld   x5,  8(x5)\n"   /* x5 = pcpu->intr_stack_top */
@@ -522,9 +523,9 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
     u16 pid = (td && td->proc) ? td->proc->pid : 0;
     u16 tid = td ? td->id : 0;
 
-    /* Fast syscall path: defer saving the frame until we know a reschedule
-     * is required. Other traps snapshot immediately because their handlers
-     * consume td->td_tf directly.
+    /* Fast syscall path: defer saving the frame until we know a reschedule is
+     * required. Other traps snapshot immediately because their handlers consume
+     * td->td_tf directly.
      */
     if (td && scause != SCAUSE_ECALL_U) {
         td->td_tf = *tf;
@@ -589,9 +590,9 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
 
         /* Thread-exit trampoline: a user thread that returns from its entry
          * function pops ra into pc and the unmapped trampoline page faults
-         * here. Translate into a clean SYS_THREAD_EXIT(0). Both the PC and
-         * the s11 magic must match: s11 is callee-saved across function calls
-         * in the RISC-V ABI, so a clean implicit return preserves the value we
+         * here. Translate into a clean SYS_THREAD_EXIT(0). Both the PC and the
+         * s11 magic must match: s11 is callee-saved across function calls in
+         * the RISC-V ABI, so a clean implicit return preserves the value we
          * stamped at thread creation. A wild-pointer jump that happens to land
          * on the trampoline PC will not have s11 preserved and falls through to
          * the normal user-fault path with a diagnostic dump.
@@ -671,9 +672,9 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
 
 /* Scheduler decision */
 schedule_decision:
-    /* Unconditionally consume need_resched so the flag never leaks to the
-     * next task.  If the current task is still RUNNING and the flag was set,
-     * demote it to READY so sched_schedule() picks a replacement.
+    /* Unconditionally consume need_resched so the flag never leaks to the next
+     * task. If the current task is still RUNNING and the flag was set, demote
+     * it to READY so sched_schedule() picks a replacement.
      */
     {
         bool resched =

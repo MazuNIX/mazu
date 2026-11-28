@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal mDNS (Multicast DNS, RFC 6762) responder.
- * Answers A-record queries for the compile-time hostname "mazu.local".
- * Compiled only when CONFIG_NET_MDNS is enabled.
+/*
+ * Minimal mDNS (Multicast DNS, RFC 6762) responder. Answers A-record queries
+ * for the compile-time hostname "mazu.local". Compiled only when
+ * CONFIG_NET_MDNS is enabled.
  */
 
 #ifndef MAZU_NET_MDNS_H
@@ -26,9 +27,9 @@
 
 /* Called by udp.c when a UDP datagram arrives on port 5353.
  * @recv_dev : interface query arrived on (used for source IP and send).
- * @src_ip'  : querier's IP address (for unicast responses when QU is set).
- * @payload  : raw DNS message (no UDP header).
- * @sb       : caller-provided send buffer for the response.
+ * @src_ip' : querier's IP address (for unicast responses when QU is set).
+ * @payload : raw DNS message (no UDP header).
+ * @sb : caller-provided send buffer for the response.
  */
 struct result mdns_handle_query(struct netdev *recv_dev,
                                 struct ipv4_addr src_ip,

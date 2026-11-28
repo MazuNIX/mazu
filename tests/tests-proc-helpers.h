@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* Shared proc/task helpers for syscall-facing selftests.
+/*
+ * Shared proc/task helpers for syscall-facing selftests.
  *
  * These helpers intentionally live in tests/ because they allocate mock
- * sched_task instances and wire them into the proc/cap tables without
- * going through the full user-thread creation path. That is appropriate
- * for syscall ABI validation where we need a stable proc + current-task
- * context but not a live scheduled peer thread.
+ * sched_task instances and wire them into the proc/cap tables without going
+ * through the full user-thread creation path. That is appropriate for syscall
+ * ABI validation where we need a stable proc + current-task context but not a
+ * live scheduled peer thread.
  */
 
 #ifndef TESTS_PROC_HELPERS_H

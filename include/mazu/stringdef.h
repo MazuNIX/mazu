@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Core string-view types.
+/*
+ * Core string-view types.
  *
- * Mazu uses explicit pointer plus length strings instead of NUL-terminated
- * C strings at subsystem boundaries. That keeps formatting, parsing, VFS,
- * networking, and logging on one representation with no hidden strlen()
- * cost and no requirement that buffers be NUL-terminated.
+ * Mazu uses explicit pointer plus length strings instead of NUL-terminated C
+ * strings at subsystem boundaries. That keeps formatting, parsing, VFS,
+ * networking, and logging on one representation with no hidden strlen() cost
+ * and no requirement that buffers be NUL-terminated.
  *
  * This header is split from string.h so low-level code such as assert and
  * printk can use struct str without pulling in higher-level helpers that
@@ -27,10 +28,10 @@ struct str_buf {
     sz cap;
 };
 
-/* STR() is the literal bridge into the string model.
- * It turns a compile-time string literal or fixed char array into struct str
- * with zero runtime work, which is why it appears throughout logging, command
- * parsing, protocol handling, and path manipulation code.
+/* STR() is the literal bridge into the string model. It turns a compile-time
+ * string literal or fixed char array into struct str with zero runtime work,
+ * which is why it appears throughout logging, command parsing, protocol
+ * handling, and path manipulation code.
  */
 #define STR(s)                         \
     (struct str)                       \
@@ -38,9 +39,9 @@ struct str_buf {
         .dat = (s), .len = lengthof(s) \
     }
 
-/* STR_STATIC() serves the same purpose as STR() for static initializers.
- * Use it when a context requires a constant initializer rather than a
- * compound literal expression.
+/* STR_STATIC() serves the same purpose as STR() for static initializers. Use it
+ * when a context requires a constant initializer rather than a compound literal
+ * expression.
  */
 #define STR_STATIC(s) {.dat = (s), .len = lengthof(s)}
 

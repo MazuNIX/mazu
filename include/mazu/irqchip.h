@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Interrupt controller vtable.
+/*
+ * Interrupt controller vtable.
  *
  * Abstracts the PLIC (or any future interrupt controller) behind a function
  * pointer table so that irq_desc and trap dispatch code are

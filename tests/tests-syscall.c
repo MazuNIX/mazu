@@ -619,8 +619,8 @@ static i32 selftest_sys_dup2(void)
     rc = syscall_dispatch(&tf, td);
     assert(rc == PROC_FD_STDOUT);
 
-    /* dup2 to a reserved CAP_TYPE_THREAD slot must fail without
-     * destroying the live thread handle stored there.
+    /* dup2 to a reserved CAP_TYPE_THREAD slot must fail without destroying the
+     * live thread handle stored there.
      */
     i64 thread_token = syscall_test_thread_token(p, td);
     assert(thread_token > 0);
@@ -687,10 +687,10 @@ static i32 selftest_sys_lseek(void)
 }
 DEFINE_SELFTEST(sys_lseek, selftest_sys_lseek);
 
-/* sys_chdir and sys_getcwd use copy_from_user/copy_to_user, which reject
- * kernel pointers in S-mode selftests.  Test the core logic by:
- * (1) verifying initial cwd state, (2) directly manipulating cwd to
- * simulate chdir, (3) verifying getcwd ERANGE boundary.
+/* sys_chdir and sys_getcwd use copy_from_user/copy_to_user, which reject kernel
+ * pointers in S-mode selftests. Test the core logic by: (1) verifying initial
+ * cwd state, (2) directly manipulating cwd to simulate chdir, (3) verifying
+ * getcwd ERANGE boundary.
  */
 
 static i32 selftest_sys_chdir_getcwd(void)
@@ -703,8 +703,8 @@ static i32 selftest_sys_chdir_getcwd(void)
     assert(p->cwd_len == 1);
     assert(p->cwd[0] == '/');
 
-    /* Simulate chdir: directly set cwd as sys_chdir would after
-     * VFS validation and copy_user_path succeed.
+    /* Simulate chdir: directly set cwd as sys_chdir would after VFS validation
+     * and copy_user_path succeed.
      */
     const char *newcwd = "/web";
     sz newlen = 4;
@@ -712,9 +712,8 @@ static i32 selftest_sys_chdir_getcwd(void)
     p->cwd_len = newlen;
     assert(p->cwd[0] == '/' && p->cwd[1] == 'w');
 
-    /* getcwd boundary: size < cwd_len+1 should produce ERANGE
-     * (POSIX requires space for NUL terminator). cwd_len=4 ("/web"),
-     * so need size >= 5.
+    /* getcwd boundary: size < cwd_len+1 should produce ERANGE (POSIX requires
+     * space for NUL terminator). cwd_len=4 ("/web"), so need size >= 5.
      */
     struct trap_frame tf = {0};
     tf.a0 = 0; /* NULL buffer - never reached due to size check */
@@ -776,8 +775,8 @@ static i32 selftest_sysconf_invalid(void)
 }
 DEFINE_SELFTEST(sysconf_invalid, selftest_sysconf_invalid);
 
-/* PSE51 option reporting: present features advertise their
- * _POSIX_* feature-test value, absent features return -1.
+/* PSE51 option reporting: present features advertise their _POSIX_*
+ * feature-test value, absent features return -1.
  */
 static i32 selftest_sysconf_pse51_present(void)
 {
@@ -807,21 +806,21 @@ DEFINE_SELFTEST(sysconf_pse51_present, selftest_sysconf_pse51_present);
 static i32 selftest_sysconf_pse51_absent(void)
 {
     /* Features intentionally absent: option reporting must return -1
-     * (POSIX-style "absent") rather than -EINVAL. _SC_SPIN_LOCKS is
-     * here because the userspace pthread_spin_* surface is not
-     * exposed; advertising the macro would let an app gate on
-     * _POSIX_SPIN_LOCKS and call absent APIs.
+     * (POSIX-style "absent") rather than -EINVAL. _SC_SPIN_LOCKS is here
+     * because the userspace pthread_spin_* surface is not exposed; advertising
+     * the macro would let an app gate on _POSIX_SPIN_LOCKS and call absent
+     * APIs.
      */
     assert(sys_sysconf_query(_SC_SPIN_LOCKS) == -1);
     return 0;
 }
 DEFINE_SELFTEST(sysconf_pse51_absent, selftest_sysconf_pse51_absent);
 
-/* SYS_NANOSLEEP argument validation: the kernel rejects bad timespec
- * values with EINVAL before calling into sleep_ms.  The EINTR remainder
- * path is exercised in higher-level integration tests because
- * deterministically interrupting sleep_ms from a selftest task requires
- * cross-task signal delivery.
+/* SYS_NANOSLEEP argument validation: the kernel rejects bad timespec values
+ * with EINVAL before calling into sleep_ms. The EINTR remainder path is
+ * exercised in higher-level integration tests because deterministically
+ * interrupting sleep_ms from a selftest task requires cross-task signal
+ * delivery.
  */
 static i32 selftest_nanosleep_einval(void)
 {
@@ -829,9 +828,9 @@ static i32 selftest_nanosleep_einval(void)
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
 
-    /* Map a user page for the timespec.  Use the same pattern as
-     * selftest_sys_sched_getaffinity_success: a page in the user data
-     * region with PT-flag permissions.
+    /* Map a user page for the timespec. Use the same pattern as
+     * selftest_sys_sched_getaffinity_success: a page in the user data region
+     * with PT-flag permissions.
      */
     const vaddr_t va = USER_DATA_BASE + (130UL * PAGE_SIZE);
     assert(proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error ==
@@ -860,8 +859,8 @@ static i32 selftest_nanosleep_einval(void)
     assert(syscall_dispatch(&tf, td) == -(i64) EINVAL);
 
     /* tv_sec near INT64_MAX must not be allowed to overflow the ns/ms
-     * conversions. The kernel caps tv_sec at U64_MAX / NSEC_PER_SEC; any
-     * value above that returns EINVAL.
+     * conversions. The kernel caps tv_sec at U64_MAX / NSEC_PER_SEC; any value
+     * above that returns EINVAL.
      */
     bad.tv_sec = I64_MAX;
     bad.tv_nsec = 0;
@@ -873,8 +872,8 @@ static i32 selftest_nanosleep_einval(void)
 }
 DEFINE_SELFTEST(nanosleep_einval, selftest_nanosleep_einval);
 
-/* mlock / munlock no-op coverage: argument validation runs but the
- * page tables are untouched.
+/* mlock / munlock no-op coverage: argument validation runs but the page tables
+ * are untouched.
  */
 static i32 selftest_mlock_munlock(void)
 {
@@ -909,10 +908,10 @@ static i32 selftest_mlock_munlock(void)
     tf.a1 = 16;
     assert(syscall_dispatch(&tf, td) == -(i64) ENOMEM);
 
-    /* Valid range inside user space -> success. proc_map_user_page does
-     * not register a VMA, so the VMA portion of user_addr_valid is
-     * skipped (n_vmas == 0); the handler still exercises the bounds,
-     * non-empty, and non-wrap checks plus the page-table walk.
+    /* Valid range inside user space -> success. proc_map_user_page does not
+     * register a VMA, so the VMA portion of user_addr_valid is skipped (n_vmas
+     * == 0); the handler still exercises the bounds, non-empty, and non-wrap
+     * checks plus the page-table walk.
      */
     tf.a7 = SYS_MLOCK;
     tf.a0 = (u64) va;
@@ -926,9 +925,9 @@ static i32 selftest_mlock_munlock(void)
 }
 DEFINE_SELFTEST(mlock_munlock, selftest_mlock_munlock);
 
-/* fsync / fdatasync validate the FD is open and return success;
- * Mazu has no separate sync path because SFS already commits
- * synchronously and synthetic/ram filesystems have no backing store.
+/* fsync / fdatasync validate the FD is open and return success; Mazu has no
+ * separate sync path because SFS already commits synchronously and
+ * synthetic/ram filesystems have no backing store.
  */
 static i32 selftest_fsync_fdatasync(void)
 {
@@ -979,16 +978,15 @@ static i32 selftest_fsync_fdatasync(void)
 }
 DEFINE_SELFTEST(fsync_fdatasync, selftest_fsync_fdatasync);
 
-/* sigprocmask: SIG_BLOCK / SIG_UNBLOCK / SIG_SETMASK update the
- * calling thread's blocked mask under sig_lock; SIGKILL cannot be
- * blocked.
+/* sigprocmask: SIG_BLOCK / SIG_UNBLOCK / SIG_SETMASK update the calling
+ * thread's blocked mask under sig_lock; SIGKILL cannot be blocked.
  *
- * Coverage limitation: with PROC_THREAD_MAX == 1 there is exactly one
- * thread per proc, so this test cannot distinguish per-thread storage
- * from per-process storage. A true test of state isolation between
- * threads only becomes possible once SYS_THREAD_CREATE lands; at that
- * point this test must be extended to spawn a second thread, mutate
- * thread A's mask, and assert thread B's mask is unchanged.
+ * Coverage limitation: with PROC_THREAD_MAX == 1 there is exactly one thread
+ * per proc, so this test cannot distinguish per-thread storage from per-process
+ * storage. A true test of state isolation between threads only becomes possible
+ * once SYS_THREAD_CREATE lands; at that point this test must be extended to
+ * spawn a second thread, mutate thread A's mask, and assert thread B's mask is
+ * unchanged.
  */
 static i32 selftest_sigprocmask(void)
 {
@@ -1012,8 +1010,8 @@ static i32 selftest_sigprocmask(void)
     tf.a2 = 0;
     assert(syscall_dispatch(&tf, td) == -(i64) EINVAL);
 
-    /* SIG_SETMASK with all bits, including SIGKILL: SIGKILL gets
-     * masked off internally but the call still succeeds.
+    /* SIG_SETMASK with all bits, including SIGKILL: SIGKILL gets masked off
+     * internally but the call still succeeds.
      */
     set = 0xFFFFFFFFu;
     assert(copy_to_user(va, &set, sizeof(set)) == 0);
@@ -1031,8 +1029,8 @@ static i32 selftest_sigprocmask(void)
     assert(syscall_dispatch(&tf, td) == 0);
     assert((td->td_sig.blocked & sig_bit(SIGTERM)) == 0);
 
-    /* SIG_BLOCK ORs new bits onto existing ones. Start with one bit
-     * set, ask to block another, verify both are now set.
+    /* SIG_BLOCK ORs new bits onto existing ones. Start with one bit set, ask to
+     * block another, verify both are now set.
      */
     td->td_sig.blocked = sig_bit(SIGUSR1);
     set = sig_bit(SIGTERM);
@@ -1044,10 +1042,9 @@ static i32 selftest_sigprocmask(void)
     assert((td->td_sig.blocked & sig_bit(SIGUSR1)) != 0);
     assert((td->td_sig.blocked & sig_bit(SIGTERM)) != 0);
 
-    /* Bad u_old pointer must NOT mutate the mask: pre-validation
-     * happens before lock acquisition. Save the mask, attempt with
-     * a bad oldset pointer, verify it failed with EFAULT and the
-     * mask is unchanged.
+    /* Bad u_old pointer must NOT mutate the mask: pre-validation happens before
+     * lock acquisition. Save the mask, attempt with a bad oldset pointer,
+     * verify it failed with EFAULT and the mask is unchanged.
      */
     u32 saved = td->td_sig.blocked;
     set = sig_bit(SIGCHLD);
@@ -1058,8 +1055,8 @@ static i32 selftest_sigprocmask(void)
     assert(syscall_dispatch(&tf, td) == -(i64) EFAULT);
     assert(td->td_sig.blocked == saved);
 
-    /* Read-only query (set == NULL) ignores how and returns the current
-     * mask via oldset, matching POSIX query-only semantics.
+    /* Read-only query (set == NULL) ignores how and returns the current mask
+     * via oldset, matching POSIX query-only semantics.
      */
     td->td_sig.blocked = sig_bit(SIGUSR1);
     tf.a0 = 0;
@@ -1111,9 +1108,9 @@ static i32 selftest_sys_sched_setaffinity(void)
 }
 DEFINE_SELFTEST(sys_sched_setaffinity, selftest_sys_sched_setaffinity);
 
-/* sys_sched_getaffinity uses copy_to_user, which rejects kernel pointers
- * in S-mode selftests.  Verify the core logic by checking td_affinity
- * directly after setaffinity, and test getaffinity error paths.
+/* sys_sched_getaffinity uses copy_to_user, which rejects kernel pointers in
+ * S-mode selftests. Verify the core logic by checking td_affinity directly
+ * after setaffinity, and test getaffinity error paths.
  */
 static i32 selftest_sys_sched_getaffinity_errors(void)
 {
@@ -1169,10 +1166,10 @@ static i32 selftest_sys_sched_getaffinity_success(void)
 DEFINE_SELFTEST(sys_sched_getaffinity_success,
                 selftest_sys_sched_getaffinity_success);
 
-/* Verify SYS_THREAD_GETSCHEDPARAM / SETSCHEDPARAM and SYS_SCHED_
- * GETSCHEDULER / SETSCHEDULER on the calling thread. The mock task's
- * td_base_prio is set explicitly so the privilege check (cannot raise
- * above own base) does not reject the test value.
+/* Verify SYS_THREAD_GETSCHEDPARAM / SETSCHEDPARAM and SYS_SCHED_ GETSCHEDULER /
+ * SETSCHEDULER on the calling thread. The mock task's td_base_prio is set
+ * explicitly so the privilege check (cannot raise above own base) does not
+ * reject the test value.
  */
 static i32 selftest_thread_schedparam(void)
 {
@@ -1180,10 +1177,10 @@ static i32 selftest_thread_schedparam(void)
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
     td->td_base_prio = (u8) (CONFIG_SCHED_NPRIO - 1);
+
     /* The setschedparam path calls pi_mutex_refresh_prio which walks
-     * td->pi_held_mutexes; the mock task is zero-initialized, so
-     * initialize the list head to an empty (self-referential) state
-     * before the syscall runs.
+     * td->pi_held_mutexes; the mock task is zero-initialized, so initialize the
+     * list head to an empty (self-referential) state before the syscall runs.
      */
     list_init(&td->pi_held_mutexes);
 
@@ -1210,9 +1207,9 @@ static i32 selftest_thread_schedparam(void)
     tf.a0 = (u64) -1;
     assert(syscall_dispatch(&tf, td) == -(i64) ESRCH);
 
-    /* sched_setscheduler / sched_getscheduler return SCHED_FIFO for
-     * the current process; SCHED_OTHER and SCHED_RR are accepted as
-     * input but coerced to the single supported policy.
+    /* sched_setscheduler / sched_getscheduler return SCHED_FIFO for the current
+     * process; SCHED_OTHER and SCHED_RR are accepted as input but coerced to
+     * the single supported policy.
      */
     tf.a7 = SYS_SCHED_GETSCHEDULER;
     tf.a0 = 0;
@@ -1233,10 +1230,10 @@ static i32 selftest_thread_schedparam(void)
 }
 DEFINE_SELFTEST(thread_schedparam, selftest_thread_schedparam);
 
-/* Verify SYS_THREAD_DETACH state transitions on a mock joinable
- * thread. Cannot truly run a second thread inside a selftest task
- * (we have no scheduler context for it here), but the lifecycle
- * helper paths can be exercised through state observations.
+/* Verify SYS_THREAD_DETACH state transitions on a mock joinable thread. Cannot
+ * truly run a second thread inside a selftest task (we have no scheduler
+ * context for it here), but the lifecycle helper paths can be exercised through
+ * state observations.
  */
 static i32 selftest_thread_detach_states(void)
 {
@@ -1244,10 +1241,9 @@ static i32 selftest_thread_detach_states(void)
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
 
-    /* Allocate a second mock task to act as the detach target.  Mark
-     * it JOINABLE and attach via the reservation path.  The test
-     * mutates state directly because no real scheduler context is
-     * present for the secondary thread.
+    /* Allocate a second mock task to act as the detach target. Mark it JOINABLE
+     * and attach via the reservation path. The test mutates state directly
+     * because no real scheduler context is present for the secondary thread.
      */
     struct sched_task *target = alloc_mock_task();
     assert(target);
@@ -1374,10 +1370,9 @@ static i32 selftest_thread_handle_stale_rejected_after_reuse(void)
 DEFINE_SELFTEST(thread_handle_stale_rejected_after_reuse,
                 selftest_thread_handle_stale_rejected_after_reuse);
 
-/* Verify clock_gettime on the per-thread and per-process CPU-time
- * clocks returns a valid timespec.  Mock task cpu_time_us is zero by
- * default; the values are still validated for shape (no fault, no
- * overflow into tv_nsec).
+/* Verify clock_gettime on the per-thread and per-process CPU-time clocks
+ * returns a valid timespec. Mock task cpu_time_us is zero by default; the
+ * values are still validated for shape (no fault, no overflow into tv_nsec).
  */
 static i32 selftest_clock_cputime(void)
 {
@@ -1414,8 +1409,8 @@ static i32 selftest_clock_cputime(void)
 }
 DEFINE_SELFTEST(clock_cputime, selftest_clock_cputime);
 
-/* pthread_kill: thread-directed signal lands on td_sig.pending of
- * the target, not on the per-proc proc_pending mask.
+/* pthread_kill: thread-directed signal lands on td_sig.pending of the target,
+ * not on the per-proc proc_pending mask.
  */
 static i32 selftest_pthread_kill(void)
 {
@@ -1483,8 +1478,8 @@ static i32 selftest_pthread_kill_exited_thread_esrch(void)
 DEFINE_SELFTEST(pthread_kill_exited_thread_esrch,
                 selftest_pthread_kill_exited_thread_esrch);
 
-/* pthread_setcancelstate: ENABLE / DISABLE flip td_cancel_disabled
- * and report the prior state.
+/* pthread_setcancelstate: ENABLE / DISABLE flip td_cancel_disabled and report
+ * the prior state.
  */
 static i32 selftest_thread_cancel_state(void)
 {
@@ -1526,8 +1521,8 @@ static i32 selftest_thread_cancel_state(void)
     assert(syscall_dispatch(&tf, td) == 0);
     assert(td->td_cancel_pending == true);
 
-    /* testcancel with cancellation disabled returns 0 without
-     * exiting the thread.
+    /* testcancel with cancellation disabled returns 0 without exiting the
+     * thread.
      */
     td->td_cancel_disabled = true;
     tf.a7 = SYS_THREAD_TESTCANCEL;
@@ -1567,8 +1562,8 @@ static i32 selftest_thread_cancel_exited_thread_esrch(void)
 DEFINE_SELFTEST(thread_cancel_exited_thread_esrch,
                 selftest_thread_cancel_exited_thread_esrch);
 
-/* sigtimedwait: zero set -> EINVAL; immediate timeout if no signals
- * pending; immediate dequeue if signal already pending.
+/* sigtimedwait: zero set -> EINVAL; immediate timeout if no signals pending;
+ * immediate dequeue if signal already pending.
  */
 static i32 selftest_sigtimedwait(void)
 {
@@ -1592,8 +1587,8 @@ static i32 selftest_sigtimedwait(void)
     tf.a3 = 0;
     assert(syscall_dispatch(&tf, td) == -(i64) EINVAL);
 
-    /* Pre-pend a signal in the per-thread mask, then sigtimedwait
-     * should dequeue it immediately and return its number.
+    /* Pre-pend a signal in the per-thread mask, then sigtimedwait should
+     * dequeue it immediately and return its number.
      */
     td->td_sig.pending = sig_bit(SIGUSR1) | sig_bit(SIGUSR2);
     set = sig_bit(SIGUSR2);
@@ -1684,8 +1679,8 @@ static i32 selftest_sigqueue_full(void)
 }
 DEFINE_SELFTEST(sigqueue_full, selftest_sigqueue_full);
 
-/* FIFO order across multiple queued sigqueue payloads: dequeues must
- * return values in the order they were posted.
+/* FIFO order across multiple queued sigqueue payloads: dequeues must return
+ * values in the order they were posted.
  */
 static i32 selftest_sigqueue_fifo(void)
 {
@@ -1731,10 +1726,9 @@ static i32 selftest_sigqueue_fifo(void)
 }
 DEFINE_SELFTEST(sigqueue_fifo, selftest_sigqueue_fifo);
 
-/* kill() followed by sigqueue() on the same signo: consuming the queued
- * payload must not silently clear the plain pending instance. The receiver
- * dequeues the sigqueue payload first (FIFO), then the plain kill instance
- * with no payload.
+/* kill() followed by sigqueue() on the same signo: consuming the queued payload
+ * must not silently clear the plain pending instance. The receiver dequeues the
+ * sigqueue payload first (FIFO), then the plain kill instance with no payload.
  */
 static i32 selftest_sigqueue_then_kill_coexist(void)
 {
@@ -1799,8 +1793,8 @@ static i32 selftest_sigqueue_then_kill_coexist(void)
 DEFINE_SELFTEST(sigqueue_then_kill_coexist,
                 selftest_sigqueue_then_kill_coexist);
 
-/* sigqueue() followed by kill() on the same signo: same invariant in
- * reverse arrival order. The queued payload still comes out first.
+/* sigqueue() followed by kill() on the same signo: same invariant in reverse
+ * arrival order. The queued payload still comes out first.
  */
 static i32 selftest_kill_then_sigqueue_coexist(void)
 {
@@ -1850,11 +1844,11 @@ static i32 selftest_kill_then_sigqueue_coexist(void)
 DEFINE_SELFTEST(kill_then_sigqueue_coexist,
                 selftest_kill_then_sigqueue_coexist);
 
-/* Realistic concurrent-producer rollback: queue is full at the producer cap,
- * a consumer dequeues the head, a producer immediately refills the vacated
- * slot, then the consumer's copy_to_user faults and triggers rollback. The
- * reserved internal slot must let the rollback succeed losslessly, restoring
- * FIFO order (the originally-popped value comes out next).
+/* Realistic concurrent-producer rollback: queue is full at the producer cap, a
+ * consumer dequeues the head, a producer immediately refills the vacated slot,
+ * then the consumer's copy_to_user faults and triggers rollback. The reserved
+ * internal slot must let the rollback succeed losslessly, restoring FIFO order
+ * (the originally-popped value comes out next).
  */
 static i32 selftest_sigqueue_restore_lossless(void)
 {
@@ -1886,8 +1880,8 @@ static i32 selftest_sigqueue_restore_lossless(void)
     assert(rc == 0);
     assert(p->sig_state.queued[SIGUSR1].count == SIGQUEUE_MAX_PER_SIGNO);
 
-    /* Consumer faults during copy_to_user and rolls back. The reserved
-     * internal slot makes the push lossless.
+    /* Consumer faults during copy_to_user and rolls back. The reserved internal
+     * slot makes the push lossless.
      */
     sflags = proc_sig_lock_irqsave(p);
     bool dropped = signal_restore_proc_pending_locked(p, SIGUSR1, popped, true);
@@ -1908,8 +1902,8 @@ DEFINE_SELFTEST(sigqueue_restore_lossless, selftest_sigqueue_restore_lossless);
 
 /* Defense-in-depth: if the ring is somehow filled past the user-visible cap
  * (pathological multi-consumer race), the rollback helper must still avoid
- * corrupting q->count and must surface a plain pending instance so the
- * signal stays observable. The payload is lost in this branch by design.
+ * corrupting q->count and must surface a plain pending instance so the signal
+ * stays observable. The payload is lost in this branch by design.
  */
 static i32 selftest_sigqueue_restore_overflow(void)
 {
@@ -1939,8 +1933,8 @@ static i32 selftest_sigqueue_restore_overflow(void)
 }
 DEFINE_SELFTEST(sigqueue_restore_overflow, selftest_sigqueue_restore_overflow);
 
-/* sigtimedwait pre-validation rejects an unwritable signo_out without
- * consuming the queued payload, so a retry can observe it.
+/* sigtimedwait pre-validation rejects an unwritable signo_out without consuming
+ * the queued payload, so a retry can observe it.
  */
 static i32 selftest_sigtimedwait_efault_rollback(void)
 {
@@ -1960,8 +1954,8 @@ static i32 selftest_sigtimedwait_efault_rollback(void)
     assert(syscall_dispatch(&tf, td) == 0);
 
     /* Pass an unmapped pointer for signo_out. Pre-validation in
-     * sys_sigtimedwait_h catches this before the bit is consumed, so the
-     * queue must still hold the payload.
+     * sys_sigtimedwait_h catches this before the bit is consumed, so the queue
+     * must still hold the payload.
      */
     u32 set = sig_bit(SIGUSR1);
     assert(copy_to_user(va, &set, sizeof(set)) == 0);

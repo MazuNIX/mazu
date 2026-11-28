@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Futex implementation: hash table of per-bucket wait lists.
+/*
+ * Futex implementation: hash table of per-bucket wait lists.
  *
  * Each hash bucket holds a list of waiters keyed by user virtual address.
- * FUTEX_WAIT reads the user word under the bucket lock to prevent lost
- * wakeups (the lock serializes the read-check-sleep sequence with FUTEX_WAKE).
+ * FUTEX_WAIT reads the user word under the bucket lock to prevent lost wakeups
+ * (the lock serializes the read-check-sleep sequence with FUTEX_WAKE).
  *
  * 64 buckets with a multiplicative hash; sufficient for an embedded kernel
  * where the total number of concurrent futex addresses is small.
@@ -25,9 +26,10 @@
 
 #define FUTEX_HASH_BITS 6
 #define FUTEX_HASH_SIZE (1U << FUTEX_HASH_BITS)
-/* PI states are statically allocated from this pool.  Sized for the
- * worst-case fan-out of pthread PI mutexes across all processes/threads
- * the RTOS expects to host; raising it costs ~64 bytes per slot.
+
+/* PI states are statically allocated from this pool. Sized for the worst-case
+ * fan-out of pthread PI mutexes across all processes/threads the RTOS expects
+ * to host; raising it costs ~64 bytes per slot.
  */
 #define FUTEX_PI_STATE_MAX 256
 #define FUTEX_OWNER_DIED 0x40000000U
@@ -121,10 +123,10 @@ static void futex_pi_refresh_task_locked(struct sched_task *task)
     if (!task)
         return;
 
-    /* Serialize the pi_held_futexes walk and the td_futex_pi_prio /
-     * td_prio writes through the per-task PI lock so cross-hart updates
-     * to different PI futexes owned by the same task cannot race against
-     * each other.  pi_mutex_refresh_prio_local expects the lock held.
+    /* Serialize the pi_held_futexes walk and the td_futex_pi_prio / td_prio
+     * writes through the per-task PI lock so cross-hart updates to different PI
+     * futexes owned by the same task cannot race against each other.
+     * pi_mutex_refresh_prio_local expects the lock held.
      */
     u64 pf = task_pi_lock(task);
     task->td_futex_pi_prio = 0;
@@ -228,11 +230,11 @@ static void futex_pi_state_maybe_free_locked(struct futex_bucket *b,
 static void futex_pi_link_owner_locked(struct futex_pi_state *st,
                                        struct sched_task *owner)
 {
-    /* Each owner_link mutation touches a task's pi_held_futexes list head,
-     * so the unlink must hold the previous owner's td_pi_lock and the
-     * relink must hold the new owner's lock.  Caller already serializes
-     * st->owner reads/writes through the futex bucket lock, so prev is
-     * stable across the unlink critical section.
+    /* Each owner_link mutation touches a task's pi_held_futexes list head, so
+     * the unlink must hold the previous owner's td_pi_lock and the relink must
+     * hold the new owner's lock. Caller already serializes st->owner
+     * reads/writes through the futex bucket lock, so prev is stable across the
+     * unlink critical section.
      */
     struct sched_task *prev = st->owner;
     if (st->owner_link.next != &st->owner_link) {
@@ -349,8 +351,8 @@ i64 futex_wait(ptr uaddr, u32 expected)
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&b->lock);
 
-    /* Read the user futex word under the bucket lock.  The lock
-     * serializes this read with futex_wake, preventing lost wakeups.
+    /* Read the user futex word under the bucket lock. The lock serializes this
+     * read with futex_wake, preventing lost wakeups.
      */
     u32 val;
     i64 rc = copy_from_user(&val, uaddr, sizeof(val));
@@ -486,9 +488,9 @@ i64 futex_cmp_requeue(ptr uaddr1,
             sched_wake_ready(w->task);
             woken++;
         } else if (requeued < nr_requeue) {
-            /* Move waiter from bucket 1 to bucket 2.
-             * Keep cleanup active and retarget it to the new bucket so the
-             * blocked task removes itself from the correct wait list on wake.
+            /* Move waiter from bucket 1 to bucket 2. Keep cleanup active and
+             * retarget it to the new bucket so the blocked task removes itself
+             * from the correct wait list on wake.
              */
             list_del_init(&w->node);
             if (w->pi_wait && w->pi_state) {
@@ -529,9 +531,9 @@ i64 futex_cmp_requeue_pi(ptr uaddr1,
                          u32 nr_wake,
                          u32 nr_requeue)
 {
-    /* Requeue-to-self is a logic error: the source and destination
-     * waitqueue are the same, so no waiter can transition between them
-     * meaningfully.  Match Linux behavior and reject early.
+    /* Requeue-to-self is a logic error: the source and destination waitqueue
+     * are the same, so no waiter can transition between them meaningfully.
+     * Match Linux behavior and reject early.
      */
     if (uaddr1 == uaddr2)
         return -(i64) EINVAL;
@@ -715,8 +717,9 @@ i64 futex_lock_pi(ptr uaddr)
 
         if (owner_tid == 0) {
             bool inherited_died = (val & FUTEX_OWNER_DIED) != 0;
-            /* Preserve FUTEX_OWNER_DIED in the futex word so userspace
-             * still sees the dead-owner marker; libc clears it via
+
+            /* Preserve FUTEX_OWNER_DIED in the futex word so userspace still
+             * sees the dead-owner marker; libc clears it via
              * pthread_mutex_consistent after recovering shared state.
              */
             u32 new_val = self_tid | (val & FUTEX_OWNER_DIED);
@@ -737,9 +740,10 @@ i64 futex_lock_pi(ptr uaddr)
             futex_pi_recompute_owner_locked(b, st);
             spin_unlock_irqrestore(&b->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
-            /* POSIX robust-mutex contract: the previous owner died
-             * holding the lock; tell userspace so it can run recovery
-             * before the next pthread_mutex_lock returns success.
+
+            /* POSIX robust-mutex contract: the previous owner died holding the
+             * lock; tell userspace so it can run recovery before the next
+             * pthread_mutex_lock returns success.
              */
             return inherited_died ? -(i64) EOWNERDEAD : 0;
         }
@@ -863,20 +867,20 @@ i64 futex_unlock_pi(ptr uaddr)
  *      knows the lock was orphaned and shared state may be inconsistent.
  *   3. Wake one waiter so a blocked task can acquire the orphaned futex.
  *
- * Also handles robust_pending (an entry being locked but not yet linked
- * into the list).
+ * Also handles robust_pending (an entry being locked but not yet linked into
+ * the list).
  *
- * Bounded to ROBUST_LIST_LIMIT iterations to prevent a corrupted user
- * list from wedging the kernel.
+ * Bounded to ROBUST_LIST_LIMIT iterations to prevent a corrupted user list from
+ * wedging the kernel.
  */
 #define ROBUST_LIST_LIMIT 2048
 
 static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
 {
-    /* Checked pointer arithmetic: reject overflow/underflow before
-     * computing the futex address.  A corrupted user list could craft
-     * entry + offset to wrap around and land on an unrelated address.
-     * Unsigned arithmetic avoids signed-overflow UB on corrupted input.
+    /* Checked pointer arithmetic: reject overflow/underflow before computing
+     * the futex address. A corrupted user list could craft entry + offset to
+     * wrap around and land on an unrelated address. Unsigned arithmetic avoids
+     * signed-overflow UB on corrupted input.
      */
     uptr uentry = (uptr) entry;
     uptr futex_uaddr;
@@ -937,12 +941,11 @@ static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
     futex_wake(futex_addr, 1);
 }
 
-/* Walk one thread's robust list and unlock its orphaned futexes,
- * then clear that thread's registration.  Snapshots the per-task
- * registration locally so the user-space walk runs without holding
- * any lock; copy_from_user can take a page fault and the kernel must
- * not be inside a spinlock or interrupts-disabled region when that
- * happens.
+/* Walk one thread's robust list and unlock its orphaned futexes, then clear
+ * that thread's registration. Snapshots the per-task registration locally so
+ * the user-space walk runs without holding any lock; copy_from_user can take a
+ * page fault and the kernel must not be inside a spinlock or
+ * interrupts-disabled region when that happens.
  */
 void futex_exit_robust_list_task(struct sched_task *td)
 {
@@ -970,9 +973,9 @@ void futex_exit_robust_list_task(struct sched_task *td)
     if (head == 0)
         return;
 
-    /* Walk the linked list.  Each entry's first sizeof(ptr) bytes
-     * is a pointer to the next entry (like Linux robust_list.next).
-     * The list is circular: terminates when we see the head again.
+    /* Walk the linked list. Each entry's first sizeof(ptr) bytes is a pointer
+     * to the next entry (like Linux robust_list.next). The list is circular:
+     * terminates when we see the head again.
      */
     ptr entry = head;
     for (u32 i = 0; i < ROBUST_LIST_LIMIT; i++) {
@@ -999,11 +1002,10 @@ void futex_exit_robust_list(struct proc *p)
     if (!p)
         return;
 
-    /* Snapshot the task pointer set under proc_table_lock, then
-     * walk each task's list with the lock dropped. The tasks
-     * themselves cannot be freed during this walk because proc_exit
-     * is the sole detacher and proc_exit is the caller. The
-     * structure scales with PROC_THREAD_MAX iterations.
+    /* Snapshot the task pointer set under proc_table_lock, then walk each
+     * task's list with the lock dropped. The tasks themselves cannot be freed
+     * during this walk because proc_exit is the sole detacher and proc_exit is
+     * the caller. The structure scales with PROC_THREAD_MAX iterations.
      */
     struct sched_task *snap[PROC_THREAD_MAX];
     u64 flags = proc_table_lock_irqsave();

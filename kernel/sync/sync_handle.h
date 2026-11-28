@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel-side handle table for PSE51 synchronization objects.
+/*
+ * Kernel-side handle table for PSE51 synchronization objects.
  *
  * User-space identifies sync objects by integer handles (returned from
- * SYS_MUTEX_INIT, SYS_COND_INIT, SYS_SEM_INIT).  The kernel maps
- * handles to pool-allocated objects.
+ * SYS_MUTEX_INIT, SYS_COND_INIT, SYS_SEM_INIT). The kernel maps handles to
+ * pool-allocated objects.
  *
  * Pool sizes are deliberately small (bare-metal RT: bounded resources).
  */
@@ -25,11 +26,10 @@
 #define SYNC_MAX_RWLOCKS 16
 
 /* refcount tracks how many cap_space slots reference this pool entry. The
- * underlying primitive is destroyed exactly once at the decrement that
- * returns zero. _free_idx is the brutal teardown path used when a process
- * is dying and its ownership is being repossessed wholesale; _put_idx is
- * the refcount-aware path the capability layer uses on cap_drop /
- * cap_revoke_delegate.
+ * underlying primitive is destroyed exactly once at the decrement that returns
+ * zero. _free_idx is the brutal teardown path used when a process is dying and
+ * its ownership is being repossessed wholesale; _put_idx is the refcount-aware
+ * path the capability layer uses on cap_drop / cap_revoke_delegate.
  */
 struct sync_mutex_slot {
     struct pi_mutex mtx;
@@ -74,14 +74,14 @@ struct sync_rwlock_slot {
 /* Initialize the sync handle table.  Called once during boot. */
 void sync_handle_init(void);
 
-/* All alloc functions take the owning process for isolation.
- * All get functions validate the caller matches the owner.
- */
-/* The _inc_idx helpers atomically take an active-use reference on the
- * underlying primitive. Returns true on success, false if the slot was
- * already torn down. Callers MUST pair every successful increment with
- * the matching _put_idx so the underlying object outlives the in-flight
- * operation (the cap_lookup_object pin contract).
+/* All alloc functions take the owning process for isolation. All get functions
+ * validate the caller matches the owner. The _inc_idx helpers atomically take
+ * an active-use reference on the underlying primitive.
+ *
+ * Returns true on success, false if the slot was already torn down. Callers
+ * MUST pair every successful increment with the matching _put_idx so the
+ * underlying object outlives the in-flight operation (the cap_lookup_object pin
+ * contract).
  */
 i32 sync_mutex_alloc(struct proc *owner);
 struct pi_mutex *sync_mutex_get(i32 handle);

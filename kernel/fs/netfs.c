@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /net synthetic filesystem.
+/*
+ * Plan 9-style /net synthetic filesystem.
  *
- * Exposes network state as read-only virtual files.  Content is
- * generated on each read - no heap allocation.
+ * Exposes network state as read-only virtual files. Content is generated on
+ * each read - no heap allocation.
  *
  * Files:
  *   /net/arp        ARP table (one line per entry)
@@ -119,8 +120,8 @@ static struct result_sz netfs_iface_read(struct byte_buf *buf, sz off)
     char arn_mem[128];
     struct arena arn = arena_new(byte_array_new(arn_mem, sizeof(arn_mem)));
 
-    /* Show the default interface info.  Look up the expected IP from SLIRP
-     * or show a generic message.
+    /* Show the default interface info. Look up the expected IP from SLIRP or
+     * show a generic message.
      */
     struct netdev *dev = netdev_lookup_ip_addr(ipv4_addr_new(192, 168, 100, 2));
 

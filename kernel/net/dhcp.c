@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal DHCPv4 client.
+/*
+ * Minimal DHCPv4 client.
  *
  * Implements the four-message exchange:
  *   DISCOVER (broadcast) -> OFFER -> REQUEST (broadcast) -> ACK
@@ -120,9 +121,10 @@ static void dhcp_build_msg(byte *buf,
     buf[opt] = DHCP_OPT_END;
 }
 
-/* Parse a raw IPv4 packet as a DHCP reply. Returns true and fills *out_yiaddr
- * (and optionally *out_server_id) when the packet matches 'expected_xid',
- * 'expected_mac', and 'want_type'.
+/* Parse a raw IPv4 packet as a DHCP reply.
+ *
+ * Returns true and fills *out_yiaddr (and optionally *out_server_id) when the
+ * packet matches 'expected_xid', 'expected_mac', and 'want_type'.
  */
 static bool dhcp_parse_reply(const byte *pkt,
                              sz pkt_len,

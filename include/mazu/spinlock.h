@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* Ticket-less test-and-set spinlock with RISC-V AMO ordering.
+/*
+ * Ticket-less test-and-set spinlock with RISC-V AMO ordering.
  *
- * On SMP: amoswap.w.aq for acquire, amoswap.w.rl for release.
- * On UP:  all operations compile to nothing (zero overhead).
+ * On SMP: amoswap.w.aq for acquire, amoswap.w.rl for release. On UP: all
+ * operations compile to nothing (zero overhead).
  *
- * irqsave variants combine interrupt disable with the spinlock for
- * contexts that may be entered from both thread and interrupt code.
+ * irqsave variants combine interrupt disable with the spinlock for contexts
+ * that may be entered from both thread and interrupt code.
  */
 
 #ifndef MAZU_SPINLOCK_H

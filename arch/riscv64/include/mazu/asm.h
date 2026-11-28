@@ -32,9 +32,9 @@ static inline void hlt(void)
     __asm__ volatile("wfi");
 }
 
-/* Pseudo-random number generator seeded from the hardware time CSR.
- * Not cryptographically secure; suitable only for non-security uses
- * such as ISN generation jitter and hash table salting.
+/* Pseudo-random number generator seeded from the hardware time CSR. Not
+ * cryptographically secure; suitable only for non-security uses such as ISN
+ * generation jitter and hash table salting.
  */
 static inline bool pseudo_rand_u64(u64 *result)
 {
@@ -94,9 +94,9 @@ static inline void mmio_write8(u64 addr, u8 val)
                      : "memory");
 }
 
-/* Trigger a supervisor software interrupt on the current hart.
- * Used as the local reschedule/self-kick mechanism because S-mode ecall does
- * not return through the kernel trap path.
+/* Trigger a supervisor software interrupt on the current hart. Used as the
+ * local reschedule/self-kick mechanism because S-mode ecall does not return
+ * through the kernel trap path.
  */
 static inline void trigger_ssi(void)
 {

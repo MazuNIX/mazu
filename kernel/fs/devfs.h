@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /dev synthetic filesystem.
+/*
+ * Plan 9-style /dev synthetic filesystem.
  *
  * Provides device files as VFS nodes:
  *   /dev/null      discard sink (writes succeed, reads return EOF)

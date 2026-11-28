@@ -1,17 +1,18 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit virtio-mmio network driver.
+/*
+ * RISC-V 64-bit virtio-mmio network driver.
  *
- * Supports both virtio-mmio version 1 (legacy, v0.9.5) and version 2
- * (modern, v1.0).  QEMU's -device virtio-net-device,netdev=net0 presents
- * version 1 by default on the RISC-V virt machine.
+ * Supports both virtio-mmio version 1 (legacy, v0.9.5) and version 2 (modern,
+ * v1.0). QEMU's -device virtio-net-device,netdev=net0 presents version 1 by
+ * default on the RISC-V virt machine.
  *
  * QEMU virt machine virtio-mmio memory map (8 slots):
  *   slot 0: base 0x10001000, PLIC IRQ 1
  *   ...
  *   slot 7: base 0x10008000, PLIC IRQ 8
  *
- * QEMU assigns devices to the highest available slot; -device
- * virtio-net-device typically appears at slot 7 (0x10008000, IRQ 8).
+ * QEMU assigns devices to the highest available slot; -device virtio-net-device
+ * typically appears at slot 7 (0x10008000, IRQ 8).
  */
 
 #include <fdt.h>
@@ -32,9 +33,8 @@
 
 /* Virtqueue sizing */
 
-/* Virtio spec §2.7 requires queue sizes to be powers of two.
- * Using a bitmask instead of modulo avoids integer division on every
- * enqueue/dequeue.
+/* Virtio spec §2.7 requires queue sizes to be powers of two. Using a bitmask
+ * instead of modulo avoids integer division on every enqueue/dequeue.
  */
 #define VIRTQ_SIZE 256
 static_assert((VIRTQ_SIZE & (VIRTQ_SIZE - 1)) == 0,
@@ -45,8 +45,8 @@ static_assert((VIRTQ_SIZE & (VIRTQ_SIZE - 1)) == 0,
 #define VIRTQ_RX 0
 #define VIRTQ_TX 1
 
-/* virtio_net_hdr sizes: 10 bytes in legacy mode (no num_buffers field),
- * 12 bytes in modern mode (VIRTIO_F_VERSION_1 negotiated).
+/* virtio_net_hdr sizes: 10 bytes in legacy mode (no num_buffers field), 12
+ * bytes in modern mode (VIRTIO_F_VERSION_1 negotiated).
  */
 #define VIRTQ_HDR_SIZE_LEGACY 10
 #define VIRTQ_HDR_SIZE_MODERN 12

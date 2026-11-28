@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Handle table for PSE51 synchronization objects.
+/*
+ * Handle table for PSE51 synchronization objects.
  *
- * Each slot tracks the owning process (pointer + generation) for
- * cross-process isolation.  get() returns NULL if the caller is not
- * the owner, preventing handle-guessing attacks.
+ * Each slot tracks the owning process (pointer + generation) for cross-process
+ * isolation. get() returns NULL if the caller is not the owner, preventing
+ * handle-guessing attacks.
  */
 
 #include "sync_handle.h"
@@ -30,18 +31,18 @@ static inline bool sync_owner_ok(struct proc *owner,
     return owner == caller && caller && gen == caller->generation;
 }
 
-/* Generate the five near-identical pool helper functions
- * (_inc_idx, _put_idx, _free_idx, _get, _free) for one sync type.
+/* Generate the five near-identical pool helper functions (_inc_idx, _put_idx,
+ * _free_idx, _get, _free) for one sync type.
  *
- * - prefix:       function-name prefix (e.g. sync_mutex)
- * - prim_type:    primitive struct exposed via _get (e.g. struct pi_mutex)
- * - prim_field:   field name of the primitive inside the slot (e.g. mtx)
- * - pool_var:     pool array (e.g. mutex_pool)
- * - pool_size:    pool capacity macro (e.g. SYNC_MAX_MUTEXES)
+ * - prefix: function-name prefix (e.g. sync_mutex)
+ * - prim_type: primitive struct exposed via _get (e.g. struct pi_mutex)
+ * - prim_field: field name of the primitive inside the slot (e.g. mtx)
+ * - pool_var: pool array (e.g. mutex_pool)
+ * - pool_size: pool capacity macro (e.g. SYNC_MAX_MUTEXES)
  *
- * The slot struct type is inferred via typeof((pool_var)[0]); this avoids
- * a redundant type parameter and the clang-tidy bugprone-macro-parentheses
- * false positive that triggers on bare type names inside macros.
+ * The slot struct type is inferred via typeof((pool_var)[0]); this avoids a
+ * redundant type parameter and the clang-tidy bugprone-macro-parentheses false
+ * positive that triggers on bare type names inside macros.
  *
  * _alloc and _init differ in arity (sem takes initial_count, barrier takes
  * count, the others take none), so each type still defines _alloc inline.
@@ -116,12 +117,12 @@ static inline bool sync_owner_ok(struct proc *owner,
         spin_unlock_irqrestore(&sync_lock, flags);                           \
     }
 
-/* Walk pool_var looking for the first slot with !in_use; stamp ownership
- * and refcount=1 into it, leave *slot_ptr pointing at it, and break with
- * idx set to its index. If no slot is free, idx remains -1.
+/* Walk pool_var looking for the first slot with !in_use; stamp ownership and
+ * refcount=1 into it, leave *slot_ptr pointing at it, and break with idx set to
+ * its index. If no slot is free, idx remains -1.
  *
- * The caller wires up the primitive after the reserve (the primitive's
- * init() signature differs per type, so it cannot be folded in here).
+ * The caller wires up the primitive after the reserve (the primitive's init()
+ * signature differs per type, so it cannot be folded in here).
  */
 #define SYNC_POOL_RESERVE(pool_var, pool_size, owner_arg, idx_out, slot_out) \
     do {                                                                     \
@@ -154,11 +155,10 @@ void sync_handle_init(void)
         rwlock_pool[i].in_use = false;
 }
 
-/* sync_*_get returns the kernel-internal primitive pointer for a live
- * pool slot. It assumes the capability layer has already authorized the
- * caller (and pinned an active-use refcount via sync_*_inc_idx); the
- * historical owner check is therefore retired: the cap is the
- * authority, not the pool's owner pointer.
+/* sync_*_get returns the kernel-internal primitive pointer for a live pool
+ * slot. It assumes the capability layer has already authorized the caller (and
+ * pinned an active-use refcount via sync_*_inc_idx); the historical owner check
+ * is therefore retired: the cap is the authority, not the pool's owner pointer.
  */
 SYNC_POOL_DEFINE(sync_mutex, struct pi_mutex, mtx, mutex_pool, SYNC_MAX_MUTEXES)
 SYNC_POOL_DEFINE(sync_condvar,

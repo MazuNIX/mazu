@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Host tests for HTTP integer parser (http_parse_u64).
+/*
+ * Host tests for HTTP integer parser (http_parse_u64).
  *
- * Source: user/net/web.c lines 1012-1028 (http_parse_u64).
- * Pure function depending only on struct str and overflow macros from base.h.
+ * Source: user/net/web.c lines 1012-1028 (http_parse_u64). Pure function
+ * depending only on struct str and overflow macros from base.h.
  */
 
 #include <mazu/base.h>

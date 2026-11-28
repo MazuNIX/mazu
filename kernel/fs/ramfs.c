@@ -16,6 +16,7 @@ struct path_name {
      * characters.
      */
     struct str src;
+
     /* The path '/' is represented by a 'struct path_name' where 'n_components'
      * is 0, the empty path.
      */
@@ -27,9 +28,10 @@ struct path_name {
 struct_result(path_name, struct path_name);
 
 /* Parse a path name into a 'struct path_name'. Uses 'arn' to allocate memory
- * for the fields in the returned 'struct path_name'. Returns an error if the
- * path is invalid or too long. The empty path ('n_components == 0') represents
- * the path '/'.
+ * for the fields in the returned 'struct path_name'.
+ *
+ * Returns an error if the path is invalid or too long. The empty path
+ * ('n_components == 0') represents the path '/'.
  */
 static struct result_path_name path_name_parse(struct str name,
                                                struct arena *arn)
@@ -67,9 +69,9 @@ static struct result_path_name path_name_parse(struct str name,
     /* A path of length N can at most have C = N / 2 + 1 components.
      *
      * A path with two components (C = 2) of minimum length one contains at
-     * least one '/' character, so N = 3 and C = N/2 + 1 = 2 gives the
-     * correct count. Adding one minimum-length component requires one more
-     * '/', so N' = N + 2 and
+     * least one '/' character, so N = 3 and C = N/2 + 1 = 2 gives the correct
+     * count. Adding one minimum-length component requires one more '/', so N' =
+     * N + 2 and
      *
      *   C' = N'/2 + 1 = (N + 2)/2 + 1 = N/2 + 1 + 1 = C + 1
      *
@@ -135,7 +137,7 @@ static struct str path_name_to_str(struct path_name path_name,
 }
 
 /* Node lookup
-
+ *
  * Lookup the node for 'path' starting at 'curr'. 'path' must be non-empty.
  * Returns 'NULL' if no suitable node was found or 'curr' is 'NULL'.
  */
@@ -248,9 +250,10 @@ static struct result_ram_fs_node ram_fs_create_common(
     }
 
     assert(path.is_absolute);
+
     /* path_name_parse() rejects relative paths, so path.is_absolute is an
-     * invariant here.
-     * Safe: n_components > 0 was checked above (path is not root).
+     * invariant here. Safe: n_components > 0 was checked above (path is not
+     * root).
      */
     struct str nodename = path.components[path.n_components - 1];
 

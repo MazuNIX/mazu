@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /proc synthetic filesystem.
+/*
+ * Plan 9-style /proc synthetic filesystem.
  *
  * Provides system information as virtual files:
  *   /proc/meminfo   free/used page counts from the kernel allocator

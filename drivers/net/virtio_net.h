@@ -52,9 +52,9 @@
 
 /* Virtqueue memory fences -- use generic barrier taxonomy from barrier.h.
  *
- * dma_wmb()  - descriptor writes visible before bumping avail->idx.
- * io_wmb()   - DRAM writes visible before MMIO doorbell store.
- * dma_rmb()  - used->idx read ordered before used_ring element reads.
+ *   dma_wmb() - descriptor writes visible before bumping avail->idx.
+ *   io_wmb()  - DRAM writes visible before MMIO doorbell store.
+ *   dma_rmb() - used->idx read ordered before used_ring element reads.
  *
  * Legacy aliases retained for grep-ability; prefer the generic names.
  */

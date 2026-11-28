@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /dev synthetic filesystem.
+/*
+ * Plan 9-style /dev synthetic filesystem.
  *
- * Each device is a static entry with name, read handler, and write handler.
- * The open path is matched against the device table; the device index is
- * stored in vfs_file.private_data (cast to uptr).  No heap allocation.
+ * Each device is a static entry with name, read handler, and write handler. The
+ * open path is matched against the device table; the device index is stored in
+ * vfs_file.private_data (cast to uptr). No heap allocation.
  */
 
 #include "devfs.h"
@@ -64,9 +65,8 @@ static struct result_sz dev_console_write(struct byte_view data,
     return result_sz_ok(data.len);
 }
 
-/* /dev/time: reads return ASCII nanosecond timestamp.
- * Uses time_current_ms() * 1000000 as an approximation since
- * time_current_ns() is not available.
+/* /dev/time: reads return ASCII nanosecond timestamp. Uses time_current_ms() *
+ * 1000000 as an approximation since time_current_ns() is not available.
  */
 static struct result_sz dev_time_read(struct byte_buf *buf, sz off)
 {

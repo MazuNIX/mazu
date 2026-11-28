@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Per-task resource cleanup (kres).
+/*
+ * Per-task resource cleanup (kres).
  *
- * Each kres is linked into the owning task's kres_list via list_add_tail
- * (FIFO insert).  kres_destroy_all iterates in reverse (LIFO order) so
- * resources are torn down in the opposite order they were registered -
- * matching the expectation that later resources depend on earlier ones.
+ * Each kres is linked into the owning task's kres_list via list_add_tail (FIFO
+ * insert). kres_destroy_all iterates in reverse (LIFO order) so resources are
+ * torn down in the opposite order they were registered - matching the
+ * expectation that later resources depend on earlier ones.
  */
 
 #include "kres.h"
@@ -28,6 +29,7 @@ void kres_register(struct kres *kr, void (*destroy)(struct kres *))
     assert(kr);
     assert(destroy);
     assert(kr->magic == KRES_MAGIC);
+
     /* Guard against double-register: node must be self-referential (unlinked).
      */
     assert(kr->node.next == &kr->node);
@@ -54,9 +56,9 @@ void kres_destroy_all(struct sched_task *td)
 {
     assert(td);
 
-    /* Pop from tail (LIFO order) so later resources are destroyed first.
-     * This pattern is safe even if a destroy callback unregisters other
-     * entries - the tail is always re-read the tail from the live list.
+    /* Pop from tail (LIFO order) so later resources are destroyed first. This
+     * pattern is safe even if a destroy callback unregisters other entries -
+     * the tail is always re-read the tail from the live list.
      */
     while (!list_empty(&td->kres_list)) {
         struct kres *kr = list_entry(td->kres_list.prev, struct kres, node);

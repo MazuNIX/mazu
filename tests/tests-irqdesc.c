@@ -2,8 +2,8 @@
 #include <mazu/irqdesc.h>
 #include <mazu/selftest.h>
 
-/* Test IRQ NACK back-off: a handler returning IRQ_NONE repeatedly
- * should increment unhandled_count and eventually disable the IRQ.
+/* Test IRQ NACK back-off: a handler returning IRQ_NONE repeatedly should
+ * increment unhandled_count and eventually disable the IRQ.
  */
 
 /* Use a high IRQ number unlikely to conflict with real devices. */

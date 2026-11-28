@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Syscall numbers for Mazu user-space.
+/*
+ * Syscall numbers for Mazu user-space.
  *
- * ABI: a7 = syscall number, a0-a5 = arguments, a0 = return value.
- * User code issues an ecall instruction; the trap handler dispatches
- * to the appropriate kernel function via syscall_dispatch().
+ * ABI: a7 = syscall number, a0-a5 = arguments, a0 = return value. User code
+ * issues an ecall instruction; the trap handler dispatches to the appropriate
+ * kernel function via syscall_dispatch().
  */
 
 #ifndef MAZU_SYSCALL_H
@@ -110,25 +111,25 @@
 #define SYS_TIMER_GETTIME 78
 #define SYS_TIMER_GETOVERRUN 79
 
-/* PSE51 range memory locking. mlock / munlock are required by PSE51
- * even when memory is permanently resident; ship them as no-op
- * success after argument validation, mirroring mlockall / munlockall.
+/* PSE51 range memory locking. mlock / munlock are required by PSE51 even when
+ * memory is permanently resident; ship them as no-op success after argument
+ * validation, mirroring mlockall / munlockall.
  */
 #define SYS_MLOCK 80
 #define SYS_MUNLOCK 81
 
-/* Synchronized I/O. PSE51 mandates _POSIX_FSYNC. The disk-backed SFS
- * already commits writes synchronously internally; the user-visible
- * syscalls validate their FD and return success.
+/* Synchronized I/O. PSE51 mandates _POSIX_FSYNC. The disk-backed SFS already
+ * commits writes synchronously internally; the user-visible syscalls validate
+ * their FD and return success.
  */
 #define SYS_FSYNC 82
 #define SYS_FDATASYNC 83
 
-/* Single-threaded sigprocmask. Modify-and-return-old of the
- * per-process blocked mask. Independent of the per-thread state
- * migration: today the blocked mask lives on struct proc and is
- * shared by the (single) thread; once pthread support lands, this
- * syscall must be re-shaped to a per-thread pthread_sigmask.
+/* Single-threaded sigprocmask. Modify-and-return-old of the per-process blocked
+ * mask. Independent of the per-thread state migration: today the blocked mask
+ * lives on struct proc and is shared by the (single) thread; once pthread
+ * support lands, this syscall must be re-shaped to a per-thread
+ * pthread_sigmask.
  */
 #define SYS_SIGPROCMASK 84
 
@@ -158,16 +159,16 @@
  *
  * SYS_PTHREAD_SIGMASK: identical wire shape to SYS_SIGPROCMASK (operates on the
  * calling thread's td_sig.blocked) but exposes the pthread_sigmask name for ABI
- * clarity.
- * Userspace libc maps pthread_sigmask -> this; sigprocmask -> SYS_SIGPROCMASK.
+ * clarity. Userspace libc maps pthread_sigmask -> this; sigprocmask ->
+ * SYS_SIGPROCMASK.
  */
 #define SYS_PTHREAD_KILL 89
 #define SYS_PTHREAD_SIGMASK 90
 
 /* PSE51 wait-for-signal variants. sigsuspend replaces the calling thread's
  * blocked mask with the supplied set, blocks until any signal arrives that is
- * not in the new mask, then restores the old mask. sigtimedwait blocks until
- * a signal in the supplied set becomes pending or the timeout expires, then
+ * not in the new mask, then restores the old mask. sigtimedwait blocks until a
+ * signal in the supplied set becomes pending or the timeout expires, then
  * dequeues the signal (without invoking its handler) and returns its number.
  * sigwait is the no-timeout variant, expressed by passing a NULL timeout.
  */
@@ -225,14 +226,14 @@
 
 struct sched_task;
 
-/* Per-syscall policy flags.  Checked by the authorization gate in
+/* Per-syscall policy flags. Checked by the authorization gate in
  * syscall_dispatch() before the handler is invoked.
  */
 #define SYSCALL_F_NEEDS_PROC BIT(0) /* requires td->proc != NULL */
 #define SYSCALL_F_WRITE_FS BIT(1)   /* reserved: not yet enforced */
 
-/* Dispatch a syscall from an ecall-from-U-mode trap.
- * tf->a7 = syscall number, tf->a0-a5 = arguments.
+/* Dispatch a syscall from an ecall-from-U-mode trap. tf->a7 = syscall number,
+ * tf->a0-a5 = arguments.
  * Returns the value to place in a0 (or negative error).
  */
 i64 syscall_dispatch(struct trap_frame *tf, struct sched_task *td);

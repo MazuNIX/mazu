@@ -4,8 +4,8 @@
 #include "tests-common.h"
 #include "tests-mock-blkdev.h"
 
-/* Common setup: reset mock, init bcache, format, mount.
- * Declares: struct bcache bc, struct sfs *fs, struct vfs_ops ops.
+/* Common setup: reset mock, init bcache, format, mount. Declares: struct bcache
+ * bc, struct sfs *fs, struct vfs_ops ops.
  * Returns 1 on any init failure.
  */
 #define SFS_TEST_SETUP()                               \

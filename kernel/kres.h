@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Per-task resource tracking - auto-destroyed on task exit.
+/*
+ * Per-task resource tracking - auto-destroyed on task exit.
  *
- * Named kres (kernel resource), inspired by Linux devres.  Each kres
- * is linked into the owning task's kres_list.  On task termination,
- * kres_destroy_all iterates the list and calls each destructor.
+ * Named kres (kernel resource), inspired by Linux devres. Each kres is linked
+ * into the owning task's kres_list. On task termination, kres_destroy_all
+ * iterates the list and calls each destructor.
  *
  * Ownership contract (no locking needed):
  *   kres_register / kres_unregister: called only by the owning task.

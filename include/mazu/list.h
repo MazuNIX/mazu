@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: MIT */
-/* Linux-style circular doubly-linked list.
+/*
+ * Linux-style circular doubly-linked list.
  *
- * A sentinel (head) node whose prev/next always point to valid nodes
- * (or back to itself when the list is empty) eliminates all NULL checks
- * and special cases.  Every list_del() makes the removed node
- * self-referential, so a double-remove is a harmless no-op.
+ * A sentinel (head) node whose prev/next always point to valid nodes (or back
+ * to itself when the list is empty) eliminates all NULL checks and special
+ * cases. Every list_del() makes the removed node self-referential, so a
+ * double-remove is a harmless no-op.
  *
  * In debug builds (__DEBUG__ > 0), list_del() poisons the removed node's
- * pointers so that a subsequent dereference crashes immediately instead
- * of silently operating on a stale linkage.  list_del_init() preserves
- * the original self-referential behavior for callers that need safe
- * double-remove (e.g. teardown paths that may unlink twice).
+ * pointers so that a subsequent dereference crashes immediately instead of
+ * silently operating on a stale linkage. list_del_init() preserves the original
+ * self-referential behavior for callers that need safe double-remove (e.g.
+ * teardown paths that may unlink twice).
  */
 
 #ifndef MAZU_LIST_H
@@ -91,9 +92,9 @@ static inline void list_add_tail(struct list_head *head, struct list_head *node)
 #endif
 }
 
-/* Unlink @node from its list and reinitialize as self-referential.
- * Safe to call on an already-removed (self-referential) node - no-op.
- * Use this in teardown paths where double-remove must be tolerated.
+/* Unlink @node from its list and reinitialize as self-referential. Safe to call
+ * on an already-removed (self-referential) node - no-op. Use this in teardown
+ * paths where double-remove must be tolerated.
  */
 static inline void list_del_init(struct list_head *node)
 {
@@ -102,9 +103,8 @@ static inline void list_del_init(struct list_head *node)
     list_init(node);
 }
 
-/* Unlink @node from its list.
- * In debug builds, poisons the removed node so that any subsequent
- * dereference crashes immediately (use-after-remove detection).
+/* Unlink @node from its list. In debug builds, poisons the removed node so that
+ * any subsequent dereference crashes immediately (use-after-remove detection).
  * In release builds, makes the node self-referential (double-remove safe).
  */
 static inline void list_del(struct list_head *node)
@@ -132,9 +132,9 @@ static inline bool list_empty(struct list_head *head)
 /* Get the struct that contains this list entry. */
 #define list_entry(ptr, type, member) __container_of(ptr, type, member)
 
-/* Safe iteration: pre-load the next link so removal of the current entry
- * within the loop body is safe. The iterator variable must be declared by
- * the caller before invoking this macro.
+/* Safe iteration: pre-load the next link so removal of the current entry within
+ * the loop body is safe. The iterator variable must be declared by the caller
+ * before invoking this macro.
  */
 #define list_for_each_entry_safe(_list, _iter, _type, _member)           \
     for (struct list_head *_iter##_node = (_list)->next,                 \

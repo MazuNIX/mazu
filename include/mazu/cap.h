@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Capability-based security: public interface.
+/*
+ * Capability-based security: public interface.
  *
  * Every process owns a fixed cap_space (CAP_SPACE_SLOTS entries). Each slot is
  * an unforgeable handle to a typed kernel object. Slot word packs object_index,
@@ -19,8 +20,8 @@
  *
  * Rights are a 4-bit lattice (READ, WRITE, EXEC, GRANT). Rights are
  * monotonically non-increasing on delegation: cap_transfer strips GRANT, while
- * spawn-style cap_inherit_fd preserves the source rights snapshot.
- * Plain sys_open does not mint GRANT.
+ * spawn-style cap_inherit_fd preserves the source rights snapshot. Plain
+ * sys_open does not mint GRANT.
  *
  * Implementation lives in kernel/proc/cap.c; the threat model, slot bit layout,
  * lock ordering, and refcount lifecycle are documented in that file's header.
@@ -36,9 +37,9 @@ struct pipe;
 struct posix_timer;
 struct proc;
 
-/* Per-process slot count. Sized from the actual object budget
- * (PROC_FD_MAX + thread/timer/IPC + reserve), not a round number.
- * No heap growth, no dynamic resize.
+/* Per-process slot count. Sized from the actual object budget (PROC_FD_MAX +
+ * thread/timer/IPC + reserve), not a round number. No heap growth, no dynamic
+ * resize.
  */
 #define CAP_SPACE_SLOTS 128
 
@@ -49,8 +50,8 @@ struct proc;
 #define CAP_DELEGATE_RECORD_MAX 1024
 
 /* Typed handle kinds. The slot word stores 4 bits, so up to 16 types fit; the
- * unused 2 are reserved for future kernel-object surfaces.
- * Adding a transferable type also requires extending cap_release_object and
+ * unused 2 are reserved for future kernel-object surfaces. Adding a
+ * transferable type also requires extending cap_release_object and
  * cap_object_inc_ref dispatches in kernel/proc/cap.c.
  */
 enum cap_type {
@@ -86,14 +87,14 @@ enum cap_type {
 #define CAP_RIGHT_EXEC BIT(2)  /* reserved for future memory caps */
 #define CAP_RIGHT_GRANT BIT(3) /* may be cap_transfer'd or inherited */
 
-/* type_meta bit assignments for CAP_TYPE_FD. Other types reserve their
- * own bits in the same 11-bit field but do not use them today.
+/* type_meta bit assignments for CAP_TYPE_FD. Other types reserve their own bits
+ * in the same 11-bit field but do not use them today.
  */
 #define CAP_FD_META_CLOEXEC BIT(0) /* close-on-exec; dup() clears it */
 
-/* Backend tag for CAP_TYPE_FD entries. The kind selects the dispose
- * hook (vfs_close vs pipe_close vs noop for console) when the last cap
- * to the underlying object drops.
+/* Backend tag for CAP_TYPE_FD entries. The kind selects the dispose hook
+ * (vfs_close vs pipe_close vs noop for console) when the last cap to the
+ * underlying object drops.
  */
 enum cap_fd_kind {
     CAP_FD_KIND_CONSOLE = 0,
@@ -236,6 +237,7 @@ bool cap_lookup_token(struct proc *p,
                       u8 required_rights,
                       u8 expected_type,
                       struct cap_slot_view *out);
+
 /* cap_lookup_object: validates a cap slot AND takes an active-use ref on the
  * underlying object. The returned cap_ref carries the type and object_index;
  * caller MUST pair every non-zero return with cap_put_ref so the object

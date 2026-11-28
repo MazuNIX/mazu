@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* SMP secondary hart boot.
+/*
+ * SMP secondary hart boot.
  *
  * _secondary_start() is the SBI HSM entry point for secondary harts.
  * smp_boot_secondaries() is called from kernel_init() after full init to bring
@@ -24,8 +25,8 @@
 #include <mazu/time.h>
 #include <sbi.h>
 
-/* Shared satp value written by BSP before starting secondaries.
- * Secondaries load this into their satp register.
+/* Shared satp value written by BSP before starting secondaries. Secondaries
+ * load this into their satp register.
  */
 static u64 _shared_satp;
 
@@ -179,8 +180,8 @@ void smp_boot_secondaries(void)
         if (ret.error == SBI_SUCCESS) {
             started++;
         } else if (ret.error == SBI_ERR_ALREADY_AVAILABLE) {
-            /* Hart is running (spinning in the entry lottery loop).
-             * Release it via __boot_ap.
+            /* Hart is running (spinning in the entry lottery loop). Release it
+             * via __boot_ap.
              */
             __atomic_store_n(&__boot_ap[i], (u64) (uptr) &pcpu_array[cpuid],
                              __ATOMIC_RELEASE);
@@ -218,9 +219,9 @@ void ipi_send(u32 cpuid, u32 type)
         return;
     struct pcpu *target = &pcpu_array[cpuid];
 
-    /* Atomically OR the type into the target's pending_ipis.
-     * Use .aqrl so the bit is globally visible before sbi_send_ipi() triggers
-     * the software interrupt on the target hart.
+    /* Atomically OR the type into the target's pending_ipis. Use .aqrl so the
+     * bit is globally visible before sbi_send_ipi() triggers the software
+     * interrupt on the target hart.
      */
     __asm__ volatile("amoor.w.aqrl zero, %1, (%0)"
                      :
@@ -231,12 +232,12 @@ void ipi_send(u32 cpuid, u32 type)
     sbi_send_ipi(1, target->hartid);
 }
 
-/* Send an IPI to all CPUs in mask.  Converts logical CPU mask to a
- * physical hart mask and issues a single batched SBI ecall.
+/* Send an IPI to all CPUs in mask. Converts logical CPU mask to a physical hart
+ * mask and issues a single batched SBI ecall.
  *
- * SBI IPI uses hart_mask relative to hart_mask_base.  For simplicity
- * we use base=0 and guard against hartid >= 64 (which would be UB
- * in the shift).  Harts with id >= 64 fall back to individual ecalls.
+ * SBI IPI uses hart_mask relative to hart_mask_base. For simplicity we use
+ * base=0 and guard against hartid >= 64 (which would be UB in the shift). Harts
+ * with id >= 64 fall back to individual ecalls.
  */
 void ipi_send_mask(cpumask_t mask, u32 type)
 {
@@ -286,16 +287,16 @@ void ipi_handle(void)
         __asm__ volatile("sfence.vma zero, zero" ::: "memory");
 
     if (pending & IPI_SCHED) {
-        /* Signal need_resched so trap_dispatch handles the preemption.
-         * This ensures need_resched is cleared properly and prevents leaks.
+        /* Signal need_resched so trap_dispatch handles the preemption. This
+         * ensures need_resched is cleared properly and prevents leaks.
          */
         __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
     }
 
     if (pending & IPI_TIMER) {
         /* Remote cross-hart callout cancellation removed the list head.
-         * Recompute the local merged deadline and reprogram the HW timer
-         * so no stale deadline fires a spurious interrupt.
+         * Recompute the local merged deadline and reprogram the HW timer so no
+         * stale deadline fires a spurious interrupt.
          */
         callout_reprogram_local();
     }

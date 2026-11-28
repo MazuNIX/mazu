@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Signal delivery for PSE51.
+/*
+ * Signal delivery for PSE51.
  *
  * Signal delivery model:
  * - Plain kill-style signals are pending bits.
@@ -22,9 +23,9 @@
 
 void signal_init(struct signal_state *ss)
 {
-    /* Per-task signal state (pending/blocked/frame_*) is zeroed at
-     * task creation in sched_create_user_task; this initializer is
-     * for the per-process disposition table only.
+    /* Per-task signal state (pending/blocked/frame_*) is zeroed at task
+     * creation in sched_create_user_task; this initializer is for the
+     * per-process disposition table only.
      */
     ss->proc_pending = 0;
     ss->proc_pending_plain = 0;
@@ -49,8 +50,8 @@ static bool signal_value_queue_push_locked(struct signal_state *ss,
 {
     struct signal_value_queue *q = &ss->queued[signo];
 
-    /* Producers cap at the user-visible limit; the +1 internal slot is
-     * reserved for the rollback-after-fault path below.
+    /* Producers cap at the user-visible limit; the +1 internal slot is reserved
+     * for the rollback-after-fault path below.
      */
     if (q->count >= SIGQUEUE_MAX_PER_SIGNO)
         return false;
@@ -78,8 +79,10 @@ static bool signal_value_queue_pop_locked(struct signal_state *ss,
 /* Push a payload back at the queue head (LIFO insert used only to undo a
  * previous pop). Always succeeds for a single in-flight consumer because the
  * ring is sized SIGQUEUE_MAX_PER_SIGNO + 1 (the producer cap leaves one slot
- * unused for exactly this case). Returns false only on the pathological case
- * where multiple consumers race their rollbacks past the reserved slot.
+ * unused for exactly this case).
+ *
+ * Returns false only on the pathological case where multiple consumers race
+ * their rollbacks past the reserved slot.
  */
 static bool signal_value_queue_push_head_locked(struct signal_state *ss,
                                                 i32 signo,
@@ -134,23 +137,23 @@ static inline void signal_restore_tf(struct trap_frame *dst,
     dst->sstatus = SSTATUS_SPIE;
 }
 
-/* Interrupt a task that is blocked in a wait state so it can observe
- * a newly posted signal at the earliest opportunity.
+/* Interrupt a task that is blocked in a wait state so it can observe a newly
+ * posted signal at the earliest opportunity.
  *
- * TD_STATE_SLEEPING (nanosleep): sched_wake_sleeping cancels the sleep
- * callout, removes from sleep_list, and enqueues as READY, all under
- * sched_lock, which serializes against the normal sleep callout wake.
+ * TD_STATE_SLEEPING (nanosleep): sched_wake_sleeping cancels the sleep callout,
+ * removes from sleep_list, and enqueues as READY, all under sched_lock, which
+ * serializes against the normal sleep callout wake.
  *
- * TD_STATE_BLOCKED / TD_STATE_SEM_WAIT (sync primitives): we cannot
- * safely call sched_wake_ready because the normal wake path (sem_post,
- * condvar_signal, etc.) may concurrently wake and enqueue the same task,
- * causing double-enqueue corruption.  Instead, the pending-signal bit
- * is already set in sig_state.pending, and every interruptible wait loop
- * checks signal_pending_current() at its next iteration.  For timed waits
- * the callout will fire and re-enter the loop.  For untimed waits the
- * signal is delivered when the primitive's normal wake path fires (post,
- * signal, broadcast, unlock).  SIGKILL bypasses this entirely via the
- * dedicated proc_exit + TD_STATE_TERMINATING path.
+ * TD_STATE_BLOCKED / TD_STATE_SEM_WAIT (sync primitives): we cannot safely call
+ * sched_wake_ready because the normal wake path (sem_post, condvar_signal,
+ * etc.) may concurrently wake and enqueue the same task, causing double-enqueue
+ * corruption. Instead, the pending-signal bit is already set in
+ * sig_state.pending, and every interruptible wait loop checks
+ * signal_pending_current() at its next iteration. For timed waits the callout
+ * will fire and re-enter the loop. For untimed waits the signal is delivered
+ * when the primitive's normal wake path fires (post, signal, broadcast,
+ * unlock). SIGKILL bypasses this entirely via the dedicated proc_exit +
+ * TD_STATE_TERMINATING path.
  */
 static void signal_interrupt_task(struct sched_task *td)
 {
@@ -161,9 +164,9 @@ static void signal_interrupt_task(struct sched_task *td)
         sched_wake_sleeping(td);
 }
 
-/* True if this thread is alive enough to receive a signal: attached
- * to its proc, not in a dying join state, and not already terminating
- * for unrelated reasons.
+/* True if this thread is alive enough to receive a signal: attached to its
+ * proc, not in a dying join state, and not already terminating for unrelated
+ * reasons.
  */
 static bool signal_thread_is_alive(const struct sched_task *td)
 {
@@ -185,11 +188,12 @@ static bool signal_thread_waits_for_signo(const struct sched_task *td,
             sig_bit(signo)) != 0;
 }
 
-/* Pick a thread to nudge (wake / interrupt) so a process-directed
- * signal is observed promptly. Used purely as a wakeup hint; the bit
- * itself lives on proc->sig_state.proc_pending and is observable by
- * any thread when it returns to user space. Returns NULL if no live
- * thread is found.
+/* Pick a thread to nudge (wake / interrupt) so a process-directed signal is
+ * observed promptly. Used purely as a wakeup hint; the bit itself lives on
+ * proc->sig_state.proc_pending and is observable by any thread when it returns
+ * to user space.
+ *
+ * Returns NULL if no live thread is found.
  */
 static struct sched_task *signal_pick_wake_target_locked(struct proc *p,
                                                          i32 signo)
@@ -226,14 +230,14 @@ i32 signal_send(struct proc *p, i32 signo)
     if (!p || !sig_valid(signo))
         return -(i32) EINVAL;
 
-    /* Process-directed: write the bit into the per-proc pending mask
-     * (not into any single thread's td_sig.pending). At return-to-user
-     * each thread folds proc_pending into its delivery view, so the
-     * signal survives the picked thread exiting before delivery.
+    /* Process-directed: write the bit into the per-proc pending mask (not into
+     * any single thread's td_sig.pending). At return-to-user each thread folds
+     * proc_pending into its delivery view, so the signal survives the picked
+     * thread exiting before delivery.
      *
-     * The picked target here is just for the wakeup hint -- if it has
-     * exited by the time anyone returns to user space, some other
-     * live thread will still observe the bit via signal_has_deliverable.
+     * The picked target here is just for the wakeup hint -- if it has exited by
+     * the time anyone returns to user space, some other live thread will still
+     * observe the bit via signal_has_deliverable.
      */
     bool need_kill = false;
     bool delivered = false;
@@ -342,9 +346,9 @@ bool signal_restore_proc_pending_locked(struct proc *p,
         if (!signal_value_queue_push_head_locked(&p->sig_state, signo, value)) {
             /* Queue filled up via a concurrent sigqueue after the pop. The
              * exact payload is lost, but a same-signo instance is still in
-             * flight via the queue, so observability of the signal is not
-             * lost. Surface a plain pending instance as well so the receiver
-             * is guaranteed to retry.
+             * flight via the queue, so observability of the signal is not lost.
+             * Surface a plain pending instance as well so the receiver is
+             * guaranteed to retry.
              */
             p->sig_state.proc_pending_plain |= sig_bit(signo);
             payload_dropped = true;
@@ -371,11 +375,12 @@ bool signal_deliver(struct sched_task *td, struct trap_frame *tf)
 {
     if (!td)
         return false;
-    /* Snapshot td->proc under proc_table_lock so a concurrent
-     * proc_exit on another hart cannot detach the back-pointer
-     * mid-function. After the snapshot, the proc memory itself is
-     * stable (proc_table[] is statically allocated; only state and
-     * magic transition). Bail if magic was poisoned by proc_free.
+
+    /* Snapshot td->proc under proc_table_lock so a concurrent proc_exit on
+     * another hart cannot detach the back-pointer mid-function. After the
+     * snapshot, the proc memory itself is stable (proc_table[] is statically
+     * allocated; only state and magic transition). Bail if magic was poisoned
+     * by proc_free.
      */
     struct proc *p;
     {
@@ -387,9 +392,10 @@ bool signal_deliver(struct sched_task *td, struct trap_frame *tf)
         return false;
 
     u64 flags = proc_sig_lock_irqsave(p);
-    /* Fold the per-proc pending mask into this thread's delivery
-     * view so a process-directed signal whose original wake target
-     * has since exited still gets observed by a surviving thread.
+
+    /* Fold the per-proc pending mask into this thread's delivery view so a
+     * process-directed signal whose original wake target has since exited still
+     * gets observed by a surviving thread.
      */
     u32 thread_pending = td->td_sig.pending;
     u32 proc_pending = p->sig_state.proc_pending;
@@ -433,7 +439,7 @@ bool signal_deliver(struct sched_task *td, struct trap_frame *tf)
          * sigsuspend: the signal was dequeued but no handler ran, and POSIX
          * requires the original mask to be effective when sigsuspend returns
          * -EINTR. Doing this under sig_lock keeps the lockless reader
-         *  (signal_has_deliverable) consistent.
+         * (signal_has_deliverable) consistent.
          */
         if (td->td_sig.sigsuspend_active) {
             td->td_sig.blocked = td->td_sig.sigsuspend_saved_blocked;
@@ -566,9 +572,10 @@ bool signal_handle_trampoline_fault(struct sched_task *td,
         p = td->proc;
         proc_table_unlock_irqrestore(tflags);
     }
-    /* Defensive magic check: if proc_free poisoned the slot between the
-     * unlock and this read, va_stack_top inside signal_trampoline_pc would
-     * be stale.  Matches the guards in signal_deliver / signal_return.
+
+    /* Defensive magic check: if proc_free poisoned the slot between the unlock
+     * and this read, va_stack_top inside signal_trampoline_pc would be stale.
+     * Matches the guards in signal_deliver / signal_return.
      */
     if (!p || p->magic != PROC_MAGIC ||
         tf->sepc != (u64) signal_trampoline_pc(p))

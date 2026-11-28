@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Simple Filesystem (SFS).
+/*
+ * Simple Filesystem (SFS).
  *
- * Minimal on-disk filesystem: contiguous allocation, flat directory
- * with parent indices, bitmap free-space tracker.
+ * Minimal on-disk filesystem: contiguous allocation, flat directory with parent
+ * indices, bitmap free-space tracker.
  *
  * Layout:
  *   Sector 0:        Superblock
@@ -57,7 +58,8 @@ struct sfs {
     struct sfs_super super;
     spinlock_t lock;
     char readdir_name[48]; /* persistent buffer for readdir results (matches
-                            * sizeof(sfs_dirent.name), not SFS_NAME_MAX) */
+                            * sizeof(sfs_dirent.name), not SFS_NAME_MAX)
+                            */
 };
 
 struct result sfs_format(struct bcache *cache, u32 total_sectors);

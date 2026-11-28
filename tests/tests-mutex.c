@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* PI mutex self-tests.
+/*
+ * PI mutex self-tests.
  *
- * Test 1: uncontended lock/unlock.
- * Test 2: trylock succeeds when free, fails when held.
- * Test 3: priority inheritance, low-priority holder is boosted.
- * Test 4: two tasks contend; correct count via mutex.
- * Test 5: multi-mutex priority recomputation, unlocking one mutex
+ * Test 1: uncontended lock/unlock. Test 2: trylock succeeds when free, fails
+ * when held. Test 3: priority inheritance, low-priority holder is boosted. Test
+ * 4: two tasks contend; correct count via mutex. Test 5: multi-mutex priority
+ * recomputation, unlocking one mutex
  *          retains boost from another mutex's waiters.
  */
 
@@ -107,8 +107,8 @@ static i32 test_mutex_priority_inheritance(void)
 }
 DEFINE_SELFTEST(mutex_priority_inheritance, test_mutex_priority_inheritance);
 
-/* Test 4: two tasks contend on mutex, increment shared counter.
- * Result must equal exactly 2 * iterations.
+/* Test 4: two tasks contend on mutex, increment shared counter. Result must
+ * equal exactly 2 * iterations.
  */
 static struct pi_mutex contend_mtx;
 static volatile i32 contend_counter;
@@ -144,10 +144,9 @@ static i32 test_mutex_contention(void)
 }
 DEFINE_SELFTEST(mutex_contention, test_mutex_contention);
 
-/* Test 5: multi-mutex priority recomputation.
- * Task holds two mutexes (M1 and M2).  A high-priority task contends
- * on M1, boosting the holder.  Unlocking M2 must NOT drop the boost
- * inherited from M1's waiter.
+/* Test 5: multi-mutex priority recomputation. Task holds two mutexes (M1 and
+ * M2). A high-priority task contends on M1, boosting the holder. Unlocking M2
+ * must NOT drop the boost inherited from M1's waiter.
  */
 static struct pi_mutex multi_mtx1;
 static struct pi_mutex multi_mtx2;
@@ -164,8 +163,8 @@ static void multi_holder_task(void *ctx __unused)
     /* Let the high-priority task run and contend on M1. */
     SELFTEST_KICK_AND_YIELD(80);
 
-    /* Unlock M2 first; priority should remain boosted because
-     * M1 still has a high-priority waiter.
+    /* Unlock M2 first; priority should remain boosted because M1 still has a
+     * high-priority waiter.
      */
     pi_mutex_unlock(&multi_mtx2);
 

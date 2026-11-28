@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX barrier implementation.
+/*
+ * POSIX barrier implementation.
  *
- * Generation-based: on last arrival, increment generation, reset count,
- * select one serial thread, wake all waiters from the old generation.
- * Waiters check generation change, not count == 0.
+ * Generation-based: on last arrival, increment generation, reset count, select
+ * one serial thread, wake all waiters from the old generation. Waiters check
+ * generation change, not count == 0.
  */
 
 #include "barrier.h"
@@ -70,8 +71,8 @@ i32 barrier_wait_interruptible(struct barrier *b)
         b->count = b->trip_count;
         b->generation++;
 
-        /* Wake all waiters from the old generation.
-         * The first waiter gets SERIAL_THREAD, rest get 0.
+        /* Wake all waiters from the old generation. The first waiter gets
+         * SERIAL_THREAD, rest get 0.
          */
         bool first = true;
         while (!list_empty(&b->waiters)) {
@@ -88,8 +89,8 @@ i32 barrier_wait_interruptible(struct barrier *b)
         lockdep_release(LOCK_LEVEL_WAITQ);
 
         /* The arriving thread that trips the barrier is NOT the serial thread
-         * (the serial thread is the first waiter that was already sleeping).
-         * If no one was waiting (count==1 barrier), this thread is serial.
+         * (the serial thread is the first waiter that was already sleeping). If
+         * no one was waiting (count==1 barrier), this thread is serial.
          */
         return first ? PTHREAD_BARRIER_SERIAL_THREAD : 0;
     }

@@ -3,8 +3,8 @@
 #include <mazu/selftest.h>
 
 /* Each test below arms refill callouts on the stack-local hi/lo domains via
- * sched_domain_init; both callouts must be drained on every exit so they
- * cannot fire against the unwound stack frame.
+ * sched_domain_init; both callouts must be drained on every exit so they cannot
+ * fire against the unwound stack frame.
  */
 
 /* Test: MC pair initialization sets criticality fields. */

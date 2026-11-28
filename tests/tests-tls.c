@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* TLS self-tests.
+/*
+ * TLS self-tests.
  *
- * Test 1: basic tls_set/tls_get round-trip on current task.
- * Test 2: two tasks set errno concurrently; values do not cross-contaminate.
+ * Test 1: basic tls_set/tls_get round-trip on current task. Test 2: two tasks
+ * set errno concurrently; values do not cross-contaminate.
  */
 
 #include <mazu/ipi.h>
@@ -23,8 +24,8 @@ static i32 test_tls_basic(void)
 }
 DEFINE_SELFTEST(tls_basic, test_tls_basic);
 
-/* Test 2: two tasks write different errno values concurrently.
- * Each task checks that its own errno was not clobbered by the other.
+/* Test 2: two tasks write different errno values concurrently. Each task checks
+ * that its own errno was not clobbered by the other.
  */
 static volatile bool tls_worker_ready;
 static volatile bool tls_worker_pass;

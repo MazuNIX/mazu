@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* DNS stub resolver - synchronous A-record queries over UDP.
+/*
+ * DNS stub resolver - synchronous A-record queries over UDP.
  *
  * The resolver picks an ephemeral port, registers a temporary UDP listener,
  * builds an A-record query, sends it to the nameserver, and then blocks on a
@@ -34,9 +35,9 @@
 sz dns_build_query(struct str hostname, u16 tx_id, u8 *out, sz out_cap)
 {
     /* Worst case: 12 (header) + hostname.len + 2 (leading len + trailing 0)
-     * + 4 (QTYPE + QCLASS).  Hostname labels add one length byte per label
-     * but the dot between labels is consumed, so net overhead is +1 for the
-     * first label length byte.
+     * + 4 (QTYPE + QCLASS). Hostname labels add one length byte per label but
+     * the dot between labels is consumed, so net overhead is +1 for the first
+     * label length byte.
      */
     if (hostname.len == 0 || hostname.len > 253)
         return 0;
@@ -94,9 +95,10 @@ sz dns_build_query(struct str hostname, u16 tx_id, u8 *out, sz out_cap)
 }
 
 /* dns_parse_response
-
- * Skip a DNS name (handles compression pointers).  Returns bytes consumed
- * from the current position, or 0 on error.
+ *
+ * Skip a DNS name (handles compression pointers).
+ *
+ * Returns bytes consumed from the current position, or 0 on error.
  */
 static sz dns_skip_name(const u8 *pkt, sz pkt_len, sz off)
 {
@@ -201,10 +203,10 @@ struct result dns_parse_response(const u8 *data,
 }
 
 /* dns_resolve (blocking)
-
- * Shared state between dns_resolve() and its UDP callback.
- * dns_in_flight prevents concurrent resolves (checked under dns_lock).
- * dns_lock protects the response buffer for the produce/consume handoff.
+ *
+ * Shared state between dns_resolve() and its UDP callback. dns_in_flight
+ * prevents concurrent resolves (checked under dns_lock). dns_lock protects the
+ * response buffer for the produce/consume handoff.
  */
 static bool dns_response_ready;
 static u8 dns_response_buf[DNS_MAX_PACKET];
@@ -286,8 +288,8 @@ struct result_ipv4_addr dns_resolve(struct ipv4_addr nameserver,
     dns_response_len = 0;
     spin_unlock_irqrestore(&dns_lock, gflags);
 
-    /* Pick an ephemeral source port and transaction ID using PRNG to
-     * resist DNS cache poisoning (wider port range + less predictable ID).
+    /* Pick an ephemeral source port and transaction ID using PRNG to resist DNS
+     * cache poisoning (wider port range + less predictable ID).
      */
     u64 rand_val;
     pseudo_rand_u64(&rand_val);

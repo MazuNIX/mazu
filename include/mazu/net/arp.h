@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Address Resolution Protocol (ARP) implementation for IPv4 address
- * resolution.
+/*
+ * Address Resolution Protocol (ARP) implementation for IPv4 address resolution.
  */
 
 #ifndef MAZU_NET_ARP_H
@@ -39,10 +39,11 @@ struct result arp_send_request(struct ipv4_addr dest_ip,
                                struct send_buf sb,
                                struct arena tmp);
 
-/* Lookup a MAC address associated with the given IPv4 address in the ARP
- * table. Returns either the MAC address or nothing. The read path is lockless;
- * expired entries are treated as misses and are reclaimed later by update or
- * iteration paths.
+/* Lookup a MAC address associated with the given IPv4 address in the ARP table.
+ *
+ * Returns either the MAC address or nothing. The read path is lockless; expired
+ * entries are treated as misses and are reclaimed later by update or iteration
+ * paths.
  */
 struct option_mac_addr arp_lookup_mac_addr(struct ipv4_addr ip_addr);
 
@@ -59,8 +60,7 @@ struct result arp_handle_packet(struct input_packet *pkt,
                                 struct arena tmp);
 
 /* Send a gratuitous ARP reply (unsolicited) to announce the host IP->MAC
- * binding.
- * Call on boot and on IP address changes.
+ * binding. Call on boot and on IP address changes.
  */
 struct result arp_send_gratuitous(struct netdev *netdev,
                                   struct send_buf sb,

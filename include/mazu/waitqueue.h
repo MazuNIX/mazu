@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Public type definition for wait_queue_head.
+/*
+ * Public type definition for wait_queue_head.
  *
  * The struct is exposed here so other headers (notably mazu/sched.h) can embed
  * it in larger objects without circular includes. The full blocking API

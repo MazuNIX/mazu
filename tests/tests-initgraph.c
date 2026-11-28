@@ -81,15 +81,15 @@ static i32 test_initgraph_order(void)
 {
     ig_test_reset();
 
-    /* Run CPU_RESUME lifecycle: picks up tasks A, B, C (and test hooks
-     * from tests-hooks.c) but not D (SECONDARY) or production PRIMARY
-     * tasks.  Re-running CPU_RESUME is safe because those tasks are idempotent.
+    /* Run CPU_RESUME lifecycle: picks up tasks A, B, C (and test hooks from
+     * tests-hooks.c) but not D (SECONDARY) or production PRIMARY tasks.
+     * Re-running CPU_RESUME is safe because those tasks are idempotent.
      */
     initgraph_run(INIT_FLAG_CPU_RESUME);
 
-    /* The tasks wrote 1, 2, 3 to ig_test_order.  Other CPU_RESUME tasks
-     * (from tests-hooks.c) write to separate globals.  Verify the
-     * subsequence 1 -> 2 -> 3 appears in order.
+    /* The tasks wrote 1, 2, 3 to ig_test_order. Other CPU_RESUME tasks (from
+     * tests-hooks.c) write to separate globals. Verify the subsequence 1 -> 2
+     * -> 3 appears in order.
      */
     if (ig_test_idx < 3)
         return 1;
@@ -120,10 +120,10 @@ DEFINE_SELFTEST(initgraph_order, test_initgraph_order);
 
 /* Selftest: lifecycle filtering. */
 
-/* Test that SECONDARY-only tasks do not fire under CPU_RESUME.
- * Cannot safely re-run INIT_FLAG_PRIMARY because production tasks
- * (sched_init, tcp_init) are not idempotent.  Instead, verify the
- * SECONDARY counter stays at zero across CPU_RESUME invocations.
+/* Test that SECONDARY-only tasks do not fire under CPU_RESUME. Cannot safely
+ * re-run INIT_FLAG_PRIMARY because production tasks (sched_init, tcp_init) are
+ * not idempotent. Instead, verify the SECONDARY counter stays at zero across
+ * CPU_RESUME invocations.
  */
 static volatile i32 ig_secondary_counter;
 

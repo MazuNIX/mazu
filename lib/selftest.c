@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Self-test runner.
+/*
+ * Self-test runner.
  *
- * Iterates DEFINE_SELFTEST entries collected by the linker into
- * .selftest, runs each, and prints OK/FAIL + test name.
+ * Iterates DEFINE_SELFTEST entries collected by the linker into .selftest, runs
+ * each, and prints OK/FAIL + test name.
  * Returns 0 if all pass, 1 if any fail.
  */
 
@@ -18,8 +19,8 @@
 extern struct selftest __selftest_start[];
 extern struct selftest __selftest_end[];
 
-/* Print one aligned progress line.
- * Format: "  [NNN/TTT] <name>.... "
+/* Print one aligned progress line: two spaces, "[NNN/TTT] ", then the name
+ * padded with dots.
  */
 static void print_test_line(const char *name,
                             sz name_len,

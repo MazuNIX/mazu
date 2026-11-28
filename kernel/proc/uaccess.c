@@ -11,9 +11,10 @@
 #include <mazu/string.h>
 #include <mazu/uaccess.h>
 
-/* Common range check for user address validation.  Returns false if the
- * address wraps, lies outside the user VA range, or (when VMAs are
- * registered) falls outside a VMA with the required permissions.
+/* Common range check for user address validation.
+ *
+ * Returns false if the address wraps, lies outside the user VA range, or (when
+ * VMAs are registered) falls outside a VMA with the required permissions.
  */
 static bool user_addr_range_ok(ptr addr, sz len, u16 vma_perms)
 {
@@ -239,6 +240,7 @@ i64 copy_to_user(ptr udst, const void *src, sz len)
         return 0;
 
     uaccess_begin((u64) (uptr) __extension__ && fault_recover);
+
     /* Set SUM so S-mode can access U-mode pages. Faults are recovered in
      * trap_dispatch via uaccess_handle_page_fault().
      */
@@ -284,11 +286,11 @@ out:
     return rc;
 }
 
-/* Validate destination against page-table permissions (not VMAs).
- * Used by the loader to write into a child's address space during spawn.
- * VMA permission is deliberately skipped: the loader has already validated
- * the address against the child's VA window bounds, and the VMA records
- * final (post-load) permissions while PTEs have temporary R+W during load.
+/* Validate destination against page-table permissions (not VMAs). Used by the
+ * loader to write into a child's address space during spawn. VMA permission is
+ * deliberately skipped: the loader has already validated the address against
+ * the child's VA window bounds, and the VMA records final (post-load)
+ * permissions while PTEs have temporary R+W during load.
  */
 static bool user_addr_writable_proc(struct proc *p, ptr addr, sz len)
 {

@@ -137,8 +137,8 @@ DEFINE_SELFTEST(devfs_enoent, selftest_devfs_enoent);
 /* Test: readdir enumerates all device entries. */
 static i32 selftest_devfs_readdir(void)
 {
-    /* There should be at least 6 entries (null, zero, console, time,
-     * sysname, osversion). Enumerate until ENOENT.
+    /* There should be at least 6 entries (null, zero, console, time, sysname,
+     * osversion). Enumerate until ENOENT.
      */
     sz count = 0;
     for (sz i = 0; i < 32; i++) {

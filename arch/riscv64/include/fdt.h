@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Flattened Device Tree (FDT) parser.
+/*
+ * Flattened Device Tree (FDT) parser.
  *
  * Minimal read-only in-place FDT walker that extracts board-level info (PLIC,
  * UART, VirtIO, CLINT, memory, timebase) from the DTB passed by OpenSBI in a1.

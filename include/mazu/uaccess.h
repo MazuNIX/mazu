@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* User-space memory access helpers.
+/*
+ * User-space memory access helpers.
  *
- * copy_to_user / copy_from_user toggle sstatus.SUM around a memcpy
- * and validate that the user pointer falls within the user-space
- * address range.  Returns 0 on success, -EFAULT on bounds violation.
+ * copy_to_user / copy_from_user toggle sstatus.SUM around a memcpy and validate
+ * that the user pointer falls within the user-space address range.
+ *
+ * Returns 0 on success, -EFAULT on bounds violation.
  */
 
 #ifndef MAZU_UACCESS_H
@@ -20,14 +22,14 @@ struct trap_frame;
 #define USER_STACK_SIZE (4UL * PAGE_SIZE)
 
 /* Check whether [uaddr, uaddr+len) is a valid user-accessible range.
- * Returns true if the range falls within the user address window and
- * every covered page has PTE_U set.  Does not fault.
+ * Returns true if the range falls within the user address window and every
+ * covered page has PTE_U set. Does not fault.
  */
 bool user_addr_valid(ptr uaddr, sz len);
 
-/* Check whether [uaddr, uaddr+len) is a valid user-writable range.
- * Like user_addr_valid but also verifies PTE_W on every covered page.
- * Use for destinations of copy_to_user / pipe_read pre-validation.
+/* Check whether [uaddr, uaddr+len) is a valid user-writable range. Like
+ * user_addr_valid but also verifies PTE_W on every covered page. Use for
+ * destinations of copy_to_user / pipe_read pre-validation.
  */
 bool user_addr_writable(ptr uaddr, sz len);
 
@@ -41,10 +43,11 @@ __must_check i64 copy_to_user(ptr udst, const void *src, sz len);
  */
 __must_check i64 copy_from_user(void *dst, ptr usrc, sz len);
 
-/* Copy 'len' bytes from kernel buffer 'src' to user address 'udst',
- * validating the destination against process 'p' instead of the calling
- * task.  Used by the loader to write into a child process's VA space
- * during spawn.  Returns 0 on success, -EFAULT on validation failure.
+/* Copy 'len' bytes from kernel buffer 'src' to user address 'udst', validating
+ * the destination against process 'p' instead of the calling task. Used by the
+ * loader to write into a child process's VA space during spawn.
+ *
+ * Returns 0 on success, -EFAULT on validation failure.
  */
 struct proc;
 __must_check i64 copy_to_user_proc(struct proc *p,

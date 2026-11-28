@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel log ring buffer.
+/*
+ * Kernel log ring buffer.
  *
- * IRQ-safe write path (irqsave spinlock).  Drain kthread consumes the
- * ring to UART.  After klog_init, printk output goes through the ring
- * instead of directly to UART, decoupling console I/O from task latency.
+ * IRQ-safe write path (irqsave spinlock). Drain kthread consumes the ring to
+ * UART. After klog_init, printk output goes through the ring instead of
+ * directly to UART, decoupling console I/O from task latency.
  *
  * Overflow: oldest data is dropped, klog_dropped() tracks lost bytes.
  */

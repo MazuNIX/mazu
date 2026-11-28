@@ -40,8 +40,8 @@ struct result archive_extract(struct byte_view archive, struct ram_fs *rfs)
         return result_error(EINVAL);
 
     /* Cast directly from the archive bytes because the archive uses
-     * little-endian encoding matching the target (RISC-V 64-bit / x86-64).
-     * This assumption is architecture-specific.
+     * little-endian encoding matching the target (RISC-V 64-bit / x86-64). This
+     * assumption is architecture-specific.
      */
     struct ar_header *header = (struct ar_header *) archive.dat;
 

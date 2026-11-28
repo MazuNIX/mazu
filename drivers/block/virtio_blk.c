@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 
-/* RISC-V 64-bit virtio-mmio block driver.
+/*
+ * RISC-V 64-bit virtio-mmio block driver.
  *
- * Supports both virtio-mmio version 1 (legacy) and version 2 (modern).
- * Uses a single requestq with synchronous and asynchronous I/O paths.
- * Both submit a three-descriptor chain (header + data + status).
- * Sync: poll until ISR sets io_done.  Async: ISR invokes callback.
+ * Supports both virtio-mmio version 1 (legacy) and version 2 (modern). Uses a
+ * single requestq with synchronous and asynchronous I/O paths. Both submit a
+ * three-descriptor chain (header + data + status). Sync: poll until ISR sets
+ * io_done. Async: ISR invokes callback.
  *
  * QEMU virt machine: -drive file=disk.img,format=raw,if=none,id=blk0
  *                    -device virtio-blk-device,drive=blk0
@@ -70,10 +71,10 @@ struct virtio_blk_dev {
     paddr_t req_pa;            /* phys addr of req, cached at probe */
     paddr_t st_pa;             /* phys addr of status_byte, cached at probe */
 
-    /* Async I/O completion callback.  Set before submit, cleared after
-     * the ISR invokes it.  NULL = synchronous mode (io_done poll).
-     * Accessed via __atomic_{load,store} with release/acquire ordering
-     * because the ISR may run on a different hart than the submitter.
+    /* Async I/O completion callback. Set before submit, cleared after the ISR
+     * invokes it. NULL = synchronous mode (io_done poll). Accessed via
+     * __atomic_{load,store} with release/acquire ordering because the ISR may
+     * run on a different hart than the submitter.
      */
     blk_callback_t async_cb;
     void *async_cb_ctx;
@@ -101,15 +102,14 @@ static struct result vblk_vq_alloc(struct virtio_blk_dev *dev)
 }
 
 /* I/O submission
-
- * I/O timeout: ~2 seconds at 10 MHz timebase (20 million ticks).
- * QEMU virtio-blk completes in microseconds; this is a safety net.
+ *
+ * I/O timeout: ~2 seconds at 10 MHz timebase (20 million ticks). QEMU
+ * virtio-blk completes in microseconds; this is a safety net.
  */
 #define VBLK_IO_TIMEOUT_TICKS 20000000ULL
 
-/* Build and submit a three-descriptor chain (header + data + status).
- * Must be called with dev->lock held.  Sets dev->inflight = true if the slot
- * is free.
+/* Build and submit a three-descriptor chain (header + data + status). Must be
+ * called with dev->lock held. Sets dev->inflight = true if the slot is free.
  * Returns with the request submitted and the lock still held; caller is
  * responsible for releasing the lock.
  */
@@ -162,9 +162,9 @@ static struct result vblk_submit_chain(struct virtio_blk_dev *dev,
     dev->vq.desc[2].flags = VIRTQ_DESC_F_WRITE;
     dev->vq.desc[2].next = 0;
 
-    /* Clear completion flag before making the request visible to the
-     * device.  Otherwise, a fast completion could set io_done = true
-     * before the clear, causing the poll loop to spin until timeout.
+    /* Clear completion flag before making the request visible to the device.
+     * Otherwise, a fast completion could set io_done = true before the clear,
+     * causing the poll loop to spin until timeout.
      */
     __atomic_store_n(&dev->io_done, false, __ATOMIC_RELAXED);
 
@@ -189,12 +189,11 @@ static struct result vblk_do_io(struct virtio_blk_dev *dev,
                                 u32 count,
                                 byte *buf)
 {
-    /* Serialize the entire submit-wait sequence so two harts cannot
-     * interleave requests that share the per-device req/status_byte
-     * and descriptor chain.  The lock is held across the wait; this
-     * is safe because PLIC interrupts are selectively enabled below
-     * and the only ISR that fires (vblk_isr) does not acquire this
-     * lock - it only sets io_done.
+    /* Serialize the entire submit-wait sequence so two harts cannot interleave
+     * requests that share the per-device req/status_byte and descriptor chain.
+     * The lock is held across the wait; this is safe because PLIC interrupts
+     * are selectively enabled below and the only ISR that fires (vblk_isr) does
+     * not acquire this lock - it only sets io_done.
      */
     u64 spin_flags = spin_lock_irqsave(&dev->lock);
 
@@ -204,22 +203,22 @@ static struct result vblk_do_io(struct virtio_blk_dev *dev,
         return res;
     }
 
-    /* Selectively enable external (PLIC) interrupts so the completion
-     * ISR can fire, while keeping timer (STIE) and software (SSIE)
-     * masked to prevent preemption or IPI processing.
+    /* Selectively enable external (PLIC) interrupts so the completion ISR can
+     * fire, while keeping timer (STIE) and software (SSIE) masked to prevent
+     * preemption or IPI processing.
      *
-     * Safety: the only ISR that can fire is vblk_isr, which does NOT
-     * acquire dev->lock - it only writes io_done and acks the device.
-     * So no lock re-entry is possible despite sstatus.SIE being set.
+     * Safety: the only ISR that can fire is vblk_isr, which does NOT acquire
+     * dev->lock - it only writes io_done and acks the device. So no lock
+     * re-entry is possible despite sstatus.SIE being set.
      *
-     * Poll instead of wfi: on SMP the PLIC may route the completion
-     * interrupt to a different hart, so wfi could block indefinitely.
-     * The ISR sets io_done on whichever hart handles the interrupt;
-     * the atomic acquire-load here picks it up.
+     * Poll instead of wfi: on SMP the PLIC may route the completion interrupt
+     * to a different hart, so wfi could block indefinitely. The ISR sets
+     * io_done on whichever hart handles the interrupt; the atomic acquire-load
+     * here picks it up.
      *
-     * Ordering: disable sstatus.SIE first, then snapshot/modify sie,
-     * then re-enable sstatus.SIE.  This avoids a window where a trap
-     * could modify sie between snapshot and disable.
+     * Ordering: disable sstatus.SIE first, then snapshot/modify sie, then
+     * re-enable sstatus.SIE. This avoids a window where a trap could modify sie
+     * between snapshot and disable.
      */
     u64 wait_sstatus_sie = intr_disable();
     u64 wait_sie;
@@ -263,9 +262,9 @@ static struct result vblk_do_io(struct virtio_blk_dev *dev,
     return result_ok();
 }
 
-/* Async I/O: submit request and return immediately.  The ISR calls cb
- * on completion.  Caller must ensure buf remains valid until callback.
- * dev->lock serializes with synchronous I/O and other async submits.
+/* Async I/O: submit request and return immediately. The ISR calls cb on
+ * completion. Caller must ensure buf remains valid until callback. dev->lock
+ * serializes with synchronous I/O and other async submits.
  */
 static struct result vblk_do_io_async(struct virtio_blk_dev *dev,
                                       u32 type,
@@ -280,18 +279,18 @@ static struct result vblk_do_io_async(struct virtio_blk_dev *dev,
 
     u64 spin_flags = spin_lock_irqsave(&dev->lock);
 
-    /* Check inflight before publishing callback - if another request is
-     * already in flight, its async_cb must not be overwritten.
+    /* Check inflight before publishing callback - if another request is already
+     * in flight, its async_cb must not be overwritten.
      */
     if (__atomic_load_n(&dev->inflight, __ATOMIC_ACQUIRE)) {
         spin_unlock_irqrestore(&dev->lock, spin_flags);
         return result_error(EBUSY);
     }
 
-    /* Register async callback before submit - ISR may fire on another
-     * hart immediately after notify.  Store cb_ctx first, then release-
-     * store cb so the ISR's acquire-load sees both fields consistently.
-     * Note: the callback may fire before this function returns.
+    /* Register async callback before submit - ISR may fire on another hart
+     * immediately after notify. Store cb_ctx first, then release-store cb so
+     * the ISR's acquire-load sees both fields consistently. Note: the callback
+     * may fire before this function returns.
      */
     dev->async_cb_ctx = cb_ctx;
     __atomic_store_n(&dev->async_cb, cb, __ATOMIC_RELEASE);
@@ -377,22 +376,22 @@ static int vblk_isr(int irq __unused, void *arg)
         return IRQ_NONE;
     mmio_write32(dev->base + VMIO_INT_ACK, isr);
 
-    /* Mark used entries consumed.  The read barrier must come after
-     * reading used->idx so that subsequent reads of descriptor data
-     * (e.g. status_byte) see the device's writes.
+    /* Mark used entries consumed. The read barrier must come after reading
+     * used->idx so that subsequent reads of descriptor data (e.g. status_byte)
+     * see the device's writes.
      */
     if (dev->vq.last_used_idx != dev->vq.used->idx) {
         virtio_rmb();
         dev->vq.last_used_idx = dev->vq.used->idx;
 
-        /* Check for async callback.  Acquire-load pairs with the
-         * release-store in vblk_do_io_async to ensure cross-hart
-         * visibility of async_cb_ctx and descriptor state.
+        /* Check for async callback. Acquire-load pairs with the release-store
+         * in vblk_do_io_async to ensure cross-hart visibility of async_cb_ctx
+         * and descriptor state.
          */
         blk_callback_t cb = __atomic_load_n(&dev->async_cb, __ATOMIC_ACQUIRE);
         if (cb) {
-            /* Async path: clear inflight before callback so the
-             * callback can legally resubmit to this device.
+            /* Async path: clear inflight before callback so the callback can
+             * legally resubmit to this device.
              */
             void *cb_ctx = dev->async_cb_ctx;
             __atomic_store_n(&dev->async_cb, NULL, __ATOMIC_RELAXED);
@@ -400,9 +399,8 @@ static int vblk_isr(int irq __unused, void *arg)
             int status = (dev->status_byte == VIRTIO_BLK_S_OK) ? 0 : -EIO;
             cb(cb_ctx, status);
         } else {
-            /* Sync path: release-store pairs with acquire-load in
-             * the poll loop.  inflight is cleared by the poll caller
-             * under dev->lock.
+            /* Sync path: release-store pairs with acquire-load in the poll
+             * loop. inflight is cleared by the poll caller under dev->lock.
              */
             __atomic_store_n(&dev->io_done, true, __ATOMIC_RELEASE);
         }

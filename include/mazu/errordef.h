@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* This file defines a basic error type without a value in it. See error.h for
+/*
+ * This file defines a basic error type without a value in it. See error.h for
  * the version that can contain a value on success. The reason for the split is
  * that assert is used by the result with values, but the implementation of
  * assert uses 'struct result' and to avoid a recursive dependency.
@@ -24,19 +25,19 @@
  * 2. An error pointer that also contains either an error or a pointer
  *
  * The downsides of each of these is that at the type-level, it's not visible
- * that some values are potential errors while other aren't. It is also easy
- * to ignore possible error values or forget checks. Additionally, just from
+ * that some values are potential errors while other aren't. It is also easy to
+ * ignore possible error values or forget checks. Additionally, just from
  * looking at the function interface, there is no way to know what values are
  * errors and what values are valid.
  *
  * The 'struct result' type aims to be a middle-ground. It contains fields
  * indicating if there has been an error, an error code, and, possibly, a value
  * that's returned on success. To make the structure generic over the type of
- * the return value, a macro is provided that defines the struct along with
- * its default functions for any type.
+ * the return value, a macro is provided that defines the struct along with its
+ * default functions for any type.
  *
- * This is likely less performant than using the aforementioned methods of
- * error handling. However, it's conceivable to optimize some common cases like
+ * This is likely less performant than using the aforementioned methods of error
+ * handling. However, it's conceivable to optimize some common cases like
  * pointers with niching. Regardless, clarity and safety should come first, and
  * once both are established and code has been written, the performance of this
  * code can be measured and the implementation of the result type can be
@@ -67,9 +68,8 @@ static inline struct result result_ok(void)
     };
 }
 
-/* Error codes.
- * These are the errno values because these are well-known and seem exhaustive
- * enough. For example, see https://en.wikipedia.org/wiki/Errno.h
+/* Error codes. These are the errno values because these are well-known and seem
+ * exhaustive enough. For example, see https://en.wikipedia.org/wiki/Errno.h
  */
 
 #define EPERM 1
@@ -114,9 +114,10 @@ static inline struct result result_ok(void)
 #define EHOSTUNREACH 113
 #define ECANCELED 125 /* operation canceled (POSIX, pthread_cancel) */
 #define ENOTSUP 95    /* operation not supported (POSIX) */
+
 /* POSIX robust-mutex semantics: the previous owner died holding the lock
- * (EOWNERDEAD), or the protected state cannot be recovered and the mutex
- * is now permanently unusable (ENOTRECOVERABLE).  Numbers match Linux's
+ * (EOWNERDEAD), or the protected state cannot be recovered and the mutex is now
+ * permanently unusable (ENOTRECOVERABLE). Numbers match Linux's
  * asm-generic/errno.h so libc wrappers do not need translation.
  */
 #define EOWNERDEAD 130

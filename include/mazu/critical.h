@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-/* Nestable interrupt-disable critical sections.
+/*
+ * Nestable interrupt-disable critical sections.
  *
  * critical_enter() disables supervisor interrupts and increments a per-hart
- * nesting counter.  critical_exit() decrements the counter and restores
+ * nesting counter. critical_exit() decrements the counter and restores
  * interrupts only when the outermost section exits.
  *
- * On UP builds the nesting counter is a plain global.  On SMP builds it
- * lives in struct pcpu (accessed via the gp register).
+ * On UP builds the nesting counter is a plain global. On SMP builds it lives in
+ * struct pcpu (accessed via the gp register).
  */
 
 #ifndef MAZU_CRITICAL_H
@@ -15,8 +16,10 @@
 #include <mazu/assert.h>
 #include <mazu/base.h>
 
-/* Read sstatus.SIE and clear it atomically.  Returns the old SIE value
- * (bit 1 of sstatus) - nonzero means interrupts were enabled.
+/* Read sstatus.SIE and clear it atomically.
+ *
+ * Returns the old SIE value (bit 1 of sstatus) - nonzero means interrupts were
+ * enabled.
  */
 static inline u64 intr_disable(void)
 {
@@ -34,10 +37,9 @@ static inline void intr_restore(u64 saved)
 
 #if CONFIG_SMP
 
-/* SMP version: nesting state lives in struct pcpu (via gp register).
- * The pcpu fields critnest and saved_sie are at known offsets.
- * Defined after pcpu.h is available; forward-declared here for the
- * inline functions.
+/* SMP version: nesting state lives in struct pcpu (via gp register). The pcpu
+ * fields critnest and saved_sie are at known offsets. Defined after pcpu.h is
+ * available; forward-declared here for the inline functions.
  */
 #include <mazu/pcpu.h>
 

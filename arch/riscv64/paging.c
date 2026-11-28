@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit paging - Sv39 three-level identity-mapped page tables.
+/*
+ * RISC-V 64-bit paging - Sv39 three-level identity-mapped page tables.
  *
  * Builds identity-mapped (virt == phys) Sv39 page tables using 2 MiB
- * superpages.  Page-table pages are stolen from the front of the dynamic
- * region before kvalloc_init.
+ * superpages. Page-table pages are stolen from the front of the dynamic region
+ * before kvalloc_init.
  *
  * The software addr_mapping table is retained so that virt_to_phys /
  * phys_to_virt work for DMA address conversion.
@@ -153,11 +154,12 @@ static pte_t *sv39_walk_l0(pte_t *root, u64 vaddr)
 
     if (pte_is_leaf(l1[i1])) {
         sv39_shatter_2m(&l1[i1]);
+
         /* Flush the stale 2 MiB TLB entry on this hart and broadcast to others.
          * A 4 KiB sfence.vma may not invalidate a megapage entry on hardware
          * with split TLBs, so use the 2 MiB-aligned base.
          *
-         * The IPI is asynchronous (fire-and-forget).  This is safe because
+         * The IPI is asynchronous (fire-and-forget). This is safe because
          * shattering only occurs during task setup (guard page creation, user
          * page mapping) before the affected address range is accessed by tasks
          * on other harts. The shattered 4 KiB pages initially map the same
@@ -347,8 +349,8 @@ struct byte_array paging_init(struct addr_mapping code_addrs,
     u64 uart_sp = ALIGN_DOWN(uart, SV39_SUPERPAGE);
     sv39_map_2m(root_pt, uart_sp, PTE_KERN_RW);
 
-    /* VirtIO slots - map if they fall on a different 2 MiB page.
-     * Track mapped superpages to avoid duplicate L1 entries.
+    /* VirtIO slots - map if they fall on a different 2 MiB page. Track mapped
+     * superpages to avoid duplicate L1 entries.
      */
     for (u32 i = 0; i < board_info.virtio_count; i++) {
         u64 vio = ALIGN_DOWN(board_info.virtio_base[i], SV39_SUPERPAGE);

@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel pipe implementation.
+/*
+ * Kernel pipe implementation.
  *
- * Fixed-size (4 KiB) circular buffer with blocking read/write.
- * Read blocks when buffer empty and writers exist; returns 0 (EOF) when
- * no writers remain.  Write blocks when buffer full and readers exist;
- * returns -EPIPE when no readers remain.
+ * Fixed-size (4 KiB) circular buffer with blocking read/write. Read blocks when
+ * buffer empty and writers exist; returns 0 (EOF) when no writers remain. Write
+ * blocks when buffer full and readers exist; returns -EPIPE when no readers
+ * remain.
  *
- * The buffer uses head/tail indices with power-of-2 masking.  Space
- * used = tail - head; space free = PIPE_BUF_SIZE - used.
+ * The buffer uses head/tail indices with power-of-2 masking. Space used = tail
+ * - head; space free = PIPE_BUF_SIZE - used.
  *
- * Pipe lifetime: allocated by sys_pipe, freed when the last close
- * brings both readers and writers to zero.
+ * Pipe lifetime: allocated by sys_pipe, freed when the last close brings both
+ * readers and writers to zero.
  */
 
 #include <mazu/error.h>
@@ -44,11 +45,12 @@ static void pipe_close_end(struct pipe *p, bool close_reader)
         p->writers--;
 
     bool free_pipe = (p->readers == 0 && p->writers == 0);
+
     /* Wake the peer side only when this endpoint is the last of its kind but
-     * the opposite side still has live references.  When free_pipe is true
-     * both counts are zero, so no task can be blocked on either waitqueue
-     * (a blocked reader/writer holds an fd that keeps its count > 0) and
-     * waking would touch the struct after the other hart frees it.
+     * the opposite side still has live references. When free_pipe is true both
+     * counts are zero, so no task can be blocked on either waitqueue (a blocked
+     * reader/writer holds an fd that keeps its count > 0) and waking would
+     * touch the struct after the other hart frees it.
      */
     bool wake_peer =
         !free_pipe && (close_reader ? (p->readers == 0) : (p->writers == 0));
@@ -116,12 +118,11 @@ i64 pipe_write(struct pipe *p, const void *kbuf, sz len)
     if (len == 0)
         return 0;
 
-    /* POSIX: writes <= PIPE_BUF are atomic - the entire message must
-     * appear contiguously in the pipe, never interleaved with another
-     * writer's data.  Since sys_write caps pipe writes to PIPE_BUF_SIZE,
-     * every call here is in the atomicity range.  Block until the
-     * full len bytes of space are available, then write in one shot
-     * under the lock.
+    /* POSIX: writes <= PIPE_BUF are atomic - the entire message must appear
+     * contiguously in the pipe, never interleaved with another writer's data.
+     * Since sys_write caps pipe writes to PIPE_BUF_SIZE, every call here is in
+     * the atomicity range. Block until the full len bytes of space are
+     * available, then write in one shot under the lock.
      */
     for (;;) {
         wait_event(p->wr_wq, pipe_space(p) >= len || p->readers == 0);
@@ -141,6 +142,7 @@ i64 pipe_write(struct pipe *p, const void *kbuf, sz len)
             return (i64) len;
         }
         spin_unlock_irqrestore(&p->lock, flags);
+
         /* Concurrent writer consumed space between wait_event and lock
          * acquisition - retry.
          */

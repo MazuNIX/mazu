@@ -274,8 +274,8 @@ static i32 selftest_pipe_wraparound(void)
 }
 DEFINE_SELFTEST(pipe_wraparound, selftest_pipe_wraparound);
 
-/* Test dup refcount: closing original write FD doesn't signal EOF
- * if a dup'd copy still exists (i.e., writers refcount is accurate).
+/* Test dup refcount: closing original write FD doesn't signal EOF if a dup'd
+ * copy still exists (i.e., writers refcount is accurate).
  */
 static i32 selftest_pipe_dup_refcount(void)
 {
@@ -294,8 +294,8 @@ static i32 selftest_pipe_dup_refcount(void)
     pipe_close_write(p);
     assert(p->writers == 1);
 
-    /* Pipe should NOT be dead: reader should still be able to receive
-     * data from the remaining writer.
+    /* Pipe should NOT be dead: reader should still be able to receive data from
+     * the remaining writer.
      */
     const char msg[] = "dup-ok";
     i64 w = pipe_write(p, msg, 6);

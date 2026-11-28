@@ -87,6 +87,7 @@ static inline sz ipv4_mask_prefix_length(struct ipv4_addr mask)
         prefix_length--;
         inv = inv >> 1;
     }
+
     /* This assertion hold for all subnet masks because they are made up of all
      * ones in the most significant bits and all zeros in the lower bits.
      */

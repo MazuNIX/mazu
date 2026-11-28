@@ -22,12 +22,12 @@
 static bool global_tcp_is_initialized;
 
 /* Two-level locking:
- *  1. tcp_pool_lock: coarse-grained. Protects the connection pool, hash table,
+ * 1. tcp_pool_lock: coarse-grained. Protects the connection pool, hash table,
  *     accept queues, send/recv buffers, state transitions, and packet
  *     processing.
  *     Every public API function that touches shared connection state acquires
  *     this lock. Internal helpers assume it is already held.
- *  2. conn->lock: per-connection. Protects high-frequency metadata reads and
+ * 2. conn->lock: per-connection. Protects high-frequency metadata reads and
  *     updates (state polls, notify pointer, buffered-data counters, pending
  *     accept counters) that should not contend on tcp_pool_lock.
  *
@@ -46,9 +46,9 @@ static sz global_tcp_stats_pool_exhaustion;
 static sz global_tcp_stats_n_connections;
 
 /* SYN flood guard: max half-open (SYN_RCVD) connections from a single peer IP.
- * A real browser opening multiple tabs to the same origin can have several
- * SYNs in flight simultaneously; the cap must accommodate that while still
- * bounding the half-open queue.
+ * A real browser opening multiple tabs to the same origin can have several SYNs
+ * in flight simultaneously; the cap must accommodate that while still bounding
+ * the half-open queue.
  */
 #define TCP_MAX_SYN_RCVD_PER_IP 16
 
@@ -56,8 +56,8 @@ static sz global_tcp_stats_n_connections;
  * connections from any single peer IP. Protects the fixed-size connection pool
  * from a single client exhausting all slots.
  *
- * Keep this above the web server's WEB_MAX_CONNS so a browser can establish
- * one more socket and give the HTTP layer a chance to evict an older idle
+ * Keep this above the web server's WEB_MAX_CONNS so a browser can establish one
+ * more socket and give the HTTP layer a chance to evict an older idle
  * keep-alive connection rather than being reset in TCP first.
  */
 #define TCP_MAX_CONNS_PER_IP 32
@@ -205,9 +205,9 @@ static_assert(sizeof(struct tcp_option_ts) == 12,
 #endif
 
 /* Circular receive buffer
-
- * Power-of-2 ring buffer: use bitwise AND instead of modulo for wrapping.
- * On RISC-V, % compiles to a multi-cycle div/rem; & is always 1 cycle.
+ *
+ * Power-of-2 ring buffer: use bitwise AND instead of modulo for wrapping. On
+ * RISC-V, % compiles to a multi-cycle div/rem; & is always 1 cycle.
  */
 static inline bool is_power_of_2(sz n)
 {
@@ -551,11 +551,9 @@ static_assert((TCP_CONN_RECV_BUF_SIZE & (TCP_CONN_RECV_BUF_SIZE - 1)) == 0,
 
 /* Congestion control vtable.
  *
- * Pluggable congestion control algorithm.  Each connection holds a pointer to
- * a const struct tcp_cc_ops.
- * Default: Reno (RFC 5681).
- * TODO: Implement Cubic and BBR.
- * All callbacks run under tcp_pool_lock (coarse lock).
+ * Pluggable congestion control algorithm. Each connection holds a pointer to a
+ * const struct tcp_cc_ops. Default: Reno (RFC 5681). TODO: Implement Cubic and
+ * BBR. All callbacks run under tcp_pool_lock (coarse lock).
  */
 struct tcp_conn; /* forward */
 
@@ -642,8 +640,9 @@ struct tcp_conn {
     u8 send_window_scale;
     bool use_time_stamps;
     bool in_fast_recovery;
-    /* recv_ready_bytes removed: use recv_buf_count() under tcp_pool_lock
-     * for the authoritative byte count, or the lockless hint below for polls.
+
+    /* recv_ready_bytes removed: use recv_buf_count() under tcp_pool_lock for
+     * the authoritative byte count, or the lockless hint below for polls.
      */
     u32 accept_ready;
     struct ipv4_addr host_addr;
@@ -699,8 +698,8 @@ static struct tcp_conn global_tcp_conn_table[TCP_CONN_MAX_NUM];
 
 static inline bool tcp_conn_needs_user_close(struct tcp_conn *conn);
 
-/* TCP state transition helper with KTRACE emission.
- * tcp_conn_alloc_and_init() is exempt (freshly allocated slot).
+/* TCP state transition helper with KTRACE emission. tcp_conn_alloc_and_init()
+ * is exempt (freshly allocated slot).
  */
 #ifdef CONFIG_EVENTLOG
 static inline struct str ktrace_tcp_state(enum tcp_conn_state s)
@@ -747,9 +746,9 @@ static inline void tcp_set_state(struct tcp_conn *conn,
     conn->state = new_state;
 }
 
-/* Insert a connection into the hash table by its 4-tuple.
- * Only called for connections with a known peer (not listen sockets).
- * Caller must hold tcp_pool_lock.
+/* Insert a connection into the hash table by its 4-tuple. Only called for
+ * connections with a known peer (not listen sockets). Caller must hold
+ * tcp_pool_lock.
  */
 static void tcp_hash_insert(struct tcp_conn *conn)
 {
@@ -860,8 +859,8 @@ static void tcp_free_conn(struct tcp_conn *conn)
 
 static inline bool tcp_conn_needs_user_close(struct tcp_conn *conn)
 {
-    /* User-visible connections remain owned by the caller until close().
-     * That includes SYN_SENT, ESTABLISHED, CLOSE_WAIT, and RESET.
+    /* User-visible connections remain owned by the caller until close(). That
+     * includes SYN_SENT, ESTABLISHED, CLOSE_WAIT, and RESET.
      */
     return conn->state == TCP_CONN_STATE_SYN_SENT ||
            conn->state == TCP_CONN_STATE_ESTABLISHED ||
@@ -879,9 +878,9 @@ static inline bool tcp_conn_is_internal(struct tcp_conn *conn)
            conn->state == TCP_CONN_STATE_TIME_WAIT;
 }
 
-/* Nudge the cached next-timer if 'deadline_ms' is earlier.  Lock-free:
- * the worst case is a stale read that delays discovery by one poll cycle,
- * which is bounded by the caller's retransmit/keepalive interval.
+/* Nudge the cached next-timer if 'deadline_ms' is earlier. Lock-free: the worst
+ * case is a stale read that delays discovery by one poll cycle, which is
+ * bounded by the caller's retransmit/keepalive interval.
  */
 static inline void tcp_timer_hint(u64 deadline_ms)
 {
@@ -976,9 +975,9 @@ static struct tcp_conn *tcp_lookup_conn(struct ipv4_addr host_addr,
     }
 
     /* Robustness fallback: if the hashed exact lookup misses, do a linear
-     * exact-match scan before falling back to wildcard/listen sockets.
-     * This preserves correct demux for established and half-open sockets even
-     * if a hash link was lost during teardown or slot reuse.
+     * exact-match scan before falling back to wildcard/listen sockets. This
+     * preserves correct demux for established and half-open sockets even if a
+     * hash link was lost during teardown or slot reuse.
      */
     for (sz i = 0; i < TCP_CONN_MAX_NUM; i++) {
         conn = &global_tcp_conn_table[i];
@@ -992,9 +991,9 @@ static struct tcp_conn *tcp_lookup_conn(struct ipv4_addr host_addr,
             return conn;
     }
 
-    /* Slow path: linear scan for wildcard/listen sockets (typically 1).
-     * Listen sockets have peer 0.0.0.0:0 and cannot be hashed.
-     * Wildcard match: 0.0.0.0 or port 0 matches any address/port.
+    /* Slow path: linear scan for wildcard/listen sockets (typically 1). Listen
+     * sockets have peer 0.0.0.0:0 and cannot be hashed. Wildcard match: 0.0.0.0
+     * or port 0 matches any address/port.
      */
     struct ipv4_addr zero = IPV4_ADDR_ANY;
     for (sz i = 0; i < TCP_CONN_MAX_NUM; i++) {
@@ -1150,9 +1149,9 @@ static inline sz seq_num_relative(struct tcp_conn *conn, sz seq_num)
     return (u32) seq_num - (u32) conn->iss;
 }
 
-/* Wrapping-safe TCP sequence number comparisons (RFC 793 §3.3).
- * Sequence numbers are unsigned 32-bit integers that wrap past 0xFFFFFFFF.
- * Signed comparison of the difference handles the wraparound correctly:
+/* Wrapping-safe TCP sequence number comparisons (RFC 793 §3.3). Sequence
+ * numbers are unsigned 32-bit integers that wrap past 0xFFFFFFFF. Signed
+ * comparison of the difference handles the wraparound correctly:
  * seq_lt(0xFFFFFFFF, 0x00000001) is true because (i32)(0xFFFFFFFF - 1) == -2.
  */
 static inline bool seq_lt(u32 a, u32 b)
@@ -1201,13 +1200,13 @@ static void tcp_conn_update_rtt(struct tcp_conn *conn, u32 rtt_sample)
 
 /* Reno congestion control (RFC 5681).
  *
- * Slow start: cwnd += MSS per ACK (exponential growth) while cwnd < ssthresh.
- * Congestion avoidance: cwnd += MSS * MSS / cwnd per ACK (linear growth).
- * Fast recovery entry (3 dup-ACKs): ssthresh = max(flight/2, 2*MSS),
- * cwnd = ssthresh + 3*MSS, in_fast_recovery = true.
- * Fast recovery inflation (4th+ dup-ACK): cwnd += MSS.
- * Fast recovery exit (new ACK): cwnd = ssthresh (deflate), exit recovery.
- * RTO: ssthresh = max(flight/2, 2*MSS), cwnd = 1*MSS.
+ *   Slow start: cwnd += MSS per ACK (exponential growth) while cwnd < ssthresh.
+ *   Congestion avoidance: cwnd += MSS * MSS / cwnd per ACK (linear growth).
+ *   Fast recovery entry (3 dup-ACKs): ssthresh = max(flight/2, 2*MSS),
+ *     cwnd = ssthresh + 3*MSS, in_fast_recovery = true.
+ *   Fast recovery inflation (4th+ dup-ACK): cwnd += MSS.
+ *   Fast recovery exit (new ACK): cwnd = ssthresh (deflate), exit recovery.
+ *   RTO: ssthresh = max(flight/2, 2*MSS), cwnd = 1*MSS.
  *
  * cwnd is capped at 0x7FFFFFFFU to prevent u32 overflow on long-lived flows.
  */
@@ -1236,8 +1235,8 @@ static void tcp_cc_reno_on_ack(struct tcp_conn *c, u32 bytes_acked)
         u32 inc = MIN(bytes_acked, mss);
         c->cwnd = (c->cwnd + inc > TCP_CWND_MAX) ? TCP_CWND_MAX : c->cwnd + inc;
     } else {
-        /* Congestion avoidance: approximately one MSS per RTT.
-         * cwnd += MSS * (bytes_acked / cwnd), with minimum 1 byte.
+        /* Congestion avoidance: approximately one MSS per RTT. cwnd += MSS *
+         * (bytes_acked / cwnd), with minimum 1 byte.
          */
         u32 inc = (u32) ((u64) mss * bytes_acked / c->cwnd);
         if (inc == 0)
@@ -1506,8 +1505,9 @@ static struct result tcp_send_segment_noqueue_raw(struct ipv4_addr host_addr,
         return result_error(iface_res.code);
     if (!ipv4_addr_is_equal(result_ipv4_addr_checked(iface_res), host_addr)) {
         pr_warn(STR("TCP: interface addr mismatch, forcing RST\n"));
-        /* Strip SYN to avoid emitting SYN|RST with MSS/WS options —
-         * peers commonly ignore malformed resets.
+
+        /* Strip SYN to avoid emitting SYN|RST with MSS/WS options — peers
+         * commonly ignore malformed resets.
          */
         flags = TCP_HDR_FLAG_RST | TCP_HDR_FLAG_ACK;
     }
@@ -1765,9 +1765,9 @@ static struct result tcp_poll_retransmit_conn(struct tcp_conn *conn,
             conn->stats_pkts_sent++;
             conn->stats_bytes_sent += sbq->len;
 
-            /* Notify congestion control of RTO once per loss epoch.
-             * Guard: cwnd == mss means the window already collapsed for this
-             * epoch; no need to recalculate ssthresh from the reduced cwnd.
+            /* Notify congestion control of RTO once per loss epoch. Guard: cwnd
+             * == mss means the window already collapsed for this epoch; no need
+             * to recalculate ssthresh from the reduced cwnd.
              */
             if (sbq->n_transmissions == 2 && conn->cc && conn->cc->on_timeout &&
                 conn->cwnd > tcp_cc_mss(conn))
@@ -1912,15 +1912,14 @@ u64 tcp_timer_next_ms(void)
 
 static struct result tcp_poll_retransmit_locked(struct arena tmp)
 {
-    /* Service only connections whose earliest timer has actually expired.
-     * The heap root identifies the next due connection in O(1); rebuilding
-     * after each serviced connection keeps the root current even if the
-     * handler freed the connection or re-armed a different timer.
-     */
-    /* Rebuild the heap from the live connection table on every poll.
-     * This ensures heap entries always reference the correct connection —
-     * a freed-and-reused pool slot cannot produce a stale match.
-     * O(N) on the connection table, bounded by TCP_CONN_MAX_NUM.
+    /* Service only connections whose earliest timer has actually expired. The
+     * heap root identifies the next due connection in O(1); rebuilding after
+     * each serviced connection keeps the root current even if the handler freed
+     * the connection or re-armed a different timer. Rebuild the heap from the
+     * live connection table on every poll. This ensures heap entries always
+     * reference the correct connection — a freed-and-reused pool slot cannot
+     * produce a stale match. O(N) on the connection table, bounded by
+     * TCP_CONN_MAX_NUM.
      */
     tcp_heap_rebuild();
 
@@ -1964,10 +1963,10 @@ struct result tcp_poll_retransmit(struct arena tmp)
 {
     assert(global_tcp_is_initialized);
 
-    /* Fast path: if a known future deadline exists and hasn't arrived yet,
-     * skip the pool lock and full connection scan.  TIME_MS_MAX means no
-     * cached deadline — fall through so tcp_heap_rebuild discovers newly
-     * armed timers that haven't been reflected in the cache yet.
+    /* Fast path: if a known future deadline exists and hasn't arrived yet, skip
+     * the pool lock and full connection scan. TIME_MS_MAX means no cached
+     * deadline — fall through so tcp_heap_rebuild discovers newly armed timers
+     * that haven't been reflected in the cache yet.
      */
     u64 cached = tcp_timer_next_ms();
     u64 now_ms = tcp_net_ops->current_ms().ms;
@@ -2104,6 +2103,7 @@ static struct result tcp_handle_receive_listen(struct tcp_conn *listen_conn,
                     "conns >= limit %d)\n"),
                 ipv4_addr_format(peer_addr, &tmp), peer_port,
                 (u64) total_conns_from_peer, (u64) TCP_MAX_CONNS_PER_IP);
+
         /* RFC 793 §3.4: if incoming has ACK, RST SEQ=ACK_field, no ACK in
          * response. If incoming has no ACK (SYN only, payload not available
          * here), RST|ACK with SEQ=0, ACK=SEQ+1 (SYN consumes 1 sequence
@@ -2142,6 +2142,7 @@ static struct result tcp_handle_receive_listen(struct tcp_conn *listen_conn,
     conn->peer_addr = peer_addr;
     conn->peer_port = peer_port;
     tcp_hash_insert(conn);
+
     /* The SYN in the incoming header has consumed one sequence number, so add
      * one to the ISN sent by the peer.
      */
@@ -2187,8 +2188,8 @@ static struct result tcp_handle_receive_syn_sent(struct tcp_conn *conn,
     if (!((hdr->flags & TCP_HDR_FLAG_SYN) && (hdr->flags & TCP_HDR_FLAG_ACK)))
         return result_ok();
 
-    /* Verify the ACK acknowledges the SYN: must be iss+1.
-     * RFC 9293 §3.10.7.2: unacceptable ACK in SYN_SENT → send RST.
+    /* Verify the ACK acknowledges the SYN: must be iss+1. RFC 9293 §3.10.7.2:
+     * unacceptable ACK in SYN_SENT → send RST.
      */
     u32 ack_num = u32_from_net_u32(hdr->ack_num);
     if (ack_num != conn->iss + 1) {
@@ -2249,15 +2250,15 @@ static struct result tcp_handle_receive_syn_rcvd(struct tcp_conn *conn,
     if (hdr->flags & TCP_HDR_FLAG_RST) {
         /* Connections in the SYN_RECV state are in the processes of
          * establishing the connection. They can't be used yet and users of the
-         * TCP API can't access them.  Delete the connection.
+         * TCP API can't access them. Delete the connection.
          */
         tcp_free_conn(conn);
         return result_ok();
     }
 
-    /* A SYN is always sent before moving to the SYN_RCVD state.  At this
-     * point only an ACK for that SYN matters.  Validate that the ACK
-     * acknowledges our SYN (ISS + 1) per RFC 793 Section 3.4.
+    /* A SYN is always sent before moving to the SYN_RCVD state. At this point
+     * only an ACK for that SYN matters. Validate that the ACK acknowledges our
+     * SYN (ISS + 1) per RFC 793 Section 3.4.
      */
     if (!(hdr->flags & TCP_HDR_FLAG_ACK))
         return result_ok();
@@ -2275,8 +2276,8 @@ static struct result tcp_handle_receive_syn_rcvd(struct tcp_conn *conn,
     TCP_NOTIFY(conn, on_establish);
     tcp_conn_update_send_state(conn, hdr, tsopt);
 
-    /* Data reception begins in the ESTABLISHED state, so allocate a
-     * receive buffer at this point.
+    /* Data reception begins in the ESTABLISHED state, so allocate a receive
+     * buffer at this point.
      */
     struct result buf_alloc_res =
         recv_buf_alloc(&conn->recv_buf, &global_tcp_recv_buf_alloc);
@@ -2334,7 +2335,7 @@ static struct result tcp_handle_receive_established(struct tcp_conn *conn,
     }
 
     if (n_received > 0 || payload.len > 0) {
-        /* ACK any data-carrying segment.  When n_received == 0 the data was
+        /* ACK any data-carrying segment. When n_received == 0 the data was
          * dropped or out-of-order; this DUPACK triggers Fast Retransmit at the
          * sender (RFC 5681 §3.2).
          */
@@ -2517,10 +2518,9 @@ static struct result tcp_handle_receive_time_wait(struct tcp_conn *conn,
         return result_ok();
     }
 
-    /* No user will ever see data received here.  The only purpose of
-     * updating the send and receive states at this point is to ensure
-     * that all data from the peer is ACKed when returning from this
-     * function.
+    /* No user will ever see data received here. The only purpose of updating
+     * the send and receive states at this point is to ensure that all data from
+     * the peer is ACKed when returning from this function.
      */
     tcp_conn_update_send_state(conn, hdr, tsopt);
     tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
@@ -2580,9 +2580,10 @@ static struct tsopt tcp_handle_options(struct tcp_conn *conn,
             /* The length field can be ignored because it is always 4. */
             if (i + TCP_OPT_MSS_LENGTH > opts.len)
                 return tsopt;
-            /* MSS is a handshake-only option (RFC 9293 §3.2). Parsing it
-             * before state validation must not let a stray SYN rewrite an
-             * established connection's segment size.
+
+            /* MSS is a handshake-only option (RFC 9293 §3.2). Parsing it before
+             * state validation must not let a stray SYN rewrite an established
+             * connection's segment size.
              */
             if (allow_syn_options) {
                 u16 mss = ((u16) opts.dat[i + 2] << 8) | (u16) opts.dat[i + 3];
@@ -2648,11 +2649,12 @@ static struct tsopt tcp_handle_options(struct tcp_conn *conn,
 #endif /* CONFIG_TCP_SACK */
         default:
             /* All options except for EOL and NOP have a "length" field after
-             * the "kind" field.  Use the "length" field to skip the rest of
-             * this option.
+             * the "kind" field. Use the "length" field to skip the rest of this
+             * option.
              */
             if (i + 2 > opts.len)
                 return tsopt;
+
             /* RFC 9293: the minimum option length is 2 (kind + length bytes
              * themselves). A length of 0 or 1 would cause the index to stall or
              * regress, looping forever.
@@ -2681,17 +2683,18 @@ static struct result tcp_handle_packet_locked(struct byte_view segment,
         tcp_lookup_conn(host_addr, peer_addr, host_port, peer_port);
 
     if (!conn) {
-        /* No matching connection - send RST to reset the peer.
-         * This is standard TCP behavior for unexpected segments.
+        /* No matching connection - send RST to reset the peer. This is standard
+         * TCP behavior for unexpected segments.
          */
         pr_debug(STR("TCP: No connection found for segment from %s:%hu -> "
                      "%s:%hu. "
                      "Sending RST.\n"),
                  ipv4_addr_format(peer_addr, &tmp), peer_port,
                  ipv4_addr_format(host_addr, &tmp), host_port);
-        /* RFC 793 §3.4: RST generation for segments to unknown connections.
-         * If ACK is set: SEQ = SEG.ACK, flags = RST.
-         * If ACK is not set: SEQ = 0, ACK = SEG.SEQ + SEG.LEN, flags = RST|ACK.
+
+        /* RFC 793 §3.4: RST generation for segments to unknown connections. If
+         * ACK is set: SEQ = SEG.ACK, flags = RST. If ACK is not set: SEQ = 0,
+         * ACK = SEG.SEQ + SEG.LEN, flags = RST|ACK.
          */
         if (tcp_hdr->flags & TCP_HDR_FLAG_ACK) {
             return tcp_send_segment_noqueue_raw(
@@ -2925,7 +2928,7 @@ struct tcp_conn *tcp_conn_connect(struct ipv4_addr remote_addr,
     conn->internal_timeout =
         time_ms_new(tcp_net_ops->current_ms().ms + TCP_CONN_SYN_SENT_TIMEOUT);
 
-    /* Send the initial SYN.  send_next is advanced by tcp_send_segment_empty
+    /* Send the initial SYN. send_next is advanced by tcp_send_segment_empty
      * (SYN consumes one sequence number).
      */
     struct result syn_res = tcp_send_segment_empty(conn, TCP_HDR_FLAG_SYN, tmp);
@@ -3003,8 +3006,9 @@ bool tcp_conn_has_data(struct tcp_conn *conn)
 {
     assert(global_tcp_is_initialized);
     assert(conn);
-    /* recv_buf head/tail are mutated under tcp_pool_lock in the RX path,
-     * so we must hold the same lock for a consistent read.
+
+    /* recv_buf head/tail are mutated under tcp_pool_lock in the RX path, so we
+     * must hold the same lock for a consistent read.
      */
     u64 flags = spin_lock_irqsave(&tcp_pool_lock);
     bool ret = recv_buf_count(conn->recv_buf) != 0;
@@ -3029,7 +3033,7 @@ bool tcp_conn_has_pending(struct tcp_conn *listen_conn)
 
     /* Match the actual accept behavior: the queue head must be an established
      * connection that tcp_conn_accept would return, not a SYN_RCVD half-open
-     * that would cause accept to return NULL.  This prevents callers from
+     * that would cause accept to return NULL. This prevents callers from
      * spinning on accept when a stale handshake blocks the queue head.
      */
     u64 flags = spin_lock_irqsave(&tcp_pool_lock);
@@ -3057,10 +3061,9 @@ static inline sz tcp_send_window_avail(struct tcp_conn *conn)
     /* Bytes in flight (wrapping-safe). */
     u32 in_flight = send_next - send_unack;
 
-    /* Effective window = min(rwnd, cwnd) per RFC 5681 §3.1.
-     * The receiver's advertised window (rwnd) limits how much the peer
-     * can buffer; the congestion window (cwnd) limits how much is injected
-     * into the network.
+    /* Effective window = min(rwnd, cwnd) per RFC 5681 §3.1. The receiver's
+     * advertised window (rwnd) limits how much the peer can buffer; the
+     * congestion window (cwnd) limits how much is injected into the network.
      */
     u32 rwnd = (conn->send_window_real > U32_MAX)
                    ? U32_MAX
@@ -3257,9 +3260,9 @@ static struct str tcp_conn_state_name(enum tcp_conn_state state)
 
 void tcp_for_each_conn(tcp_conn_iter_cb_t cb, void *ctx)
 {
-    /* Snapshot connection info under the lock, then invoke the callback
-     * without holding it.  This avoids blocking packet processing during
-     * potentially expensive JSON formatting in the /api/tcp handler.
+    /* Snapshot connection info under the lock, then invoke the callback without
+     * holding it. This avoids blocking packet processing during potentially
+     * expensive JSON formatting in the /api/tcp handler.
      */
     struct tcp_conn_info snapshot[TCP_CONN_MAX_NUM];
     sz n = 0;
@@ -3316,10 +3319,9 @@ void tcp_pmtu_update(struct ipv4_addr dest, u16 new_mtu)
 }
 #endif /* CONFIG_PMTUD */
 
-/* SACK stubs -- compile-time placeholders for CONFIG_TCP_SACK.
- * These satisfy the test harness (tests/tests-tcp.c) so that an
- * allyesconfig builds.  Every stub test returns failure until the
- * real implementation lands.
+/* SACK stubs -- compile-time placeholders for CONFIG_TCP_SACK. These satisfy
+ * the test harness (tests/tests-tcp.c) so that an allyesconfig builds. Every
+ * stub test returns failure until the real implementation lands.
  */
 #if CONFIG_TCP_SACK
 
@@ -3356,9 +3358,9 @@ static u32 tcp_syncookie_encode_mss(u16 mss)
     return best;
 }
 
-/* Simple hash of the 4-tuple for cookie generation.  Uses a Jenkins
- * one-at-a-time hash seeded with a compile-time secret.  The low 3 bits
- * encode the MSS table index; the remaining bits are the hash.
+/* Simple hash of the 4-tuple for cookie generation. Uses a Jenkins
+ * one-at-a-time hash seeded with a compile-time secret. The low 3 bits encode
+ * the MSS table index; the remaining bits are the hash.
  */
 static u32 syncookie_hash(struct ipv4_addr la,
                           u16 lp,

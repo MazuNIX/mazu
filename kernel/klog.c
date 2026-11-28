@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel log ring buffer (tee mode - no drain thread).
+/*
+ * Kernel log ring buffer (tee mode - no drain thread).
  *
- * klog_write captures printk output into a power-of-2 ring buffer while
- * the original console_write path provides immediate UART/semihosting
- * output.  The ring buffer is read by /api/klog (peek) and future
- * /dev/kmesg.  All ring operations are serialized by klog_lock (irqsave).
+ * klog_write captures printk output into a power-of-2 ring buffer while the
+ * original console_write path provides immediate UART/semihosting output. The
+ * ring buffer is read by /api/klog (peek) and future /dev/kmesg. All ring
+ * operations are serialized by klog_lock (irqsave).
  */
 
 #include <mazu/assert.h>
@@ -26,10 +27,10 @@ static spinlock_t klog_lock = SPINLOCK_INITIALIZER;
 
 static bool klog_initialized;
 
-/* Original console backend (UART or semihosting), saved by klog_init()
- * when installing the klog tee writer.  Used by klog_fault_event() and
- * klog_security_event() to output to UART without double-writing to the
- * klog ring (print_str routes through klog_tee_write after init).
+/* Original console backend (UART or semihosting), saved by klog_init() when
+ * installing the klog tee writer. Used by klog_fault_event() and
+ * klog_security_event() to output to UART without double-writing to the klog
+ * ring (print_str routes through klog_tee_write after init).
  */
 static console_write_fn_t original_console_write;
 
@@ -97,8 +98,8 @@ void klog_write(const char *msg, sz len)
 
     u64 flags = spin_lock_irqsave(&klog_lock);
 
-    /* If the message is larger than the ring, skip the prefix that would
-     * be overwritten anyway - only the last KLOG_SIZE bytes survive.
+    /* If the message is larger than the ring, skip the prefix that would be
+     * overwritten anyway - only the last KLOG_SIZE bytes survive.
      */
     if (len > KLOG_SIZE) {
         klog_dropped_bytes += (klog_head - klog_tail) + (len - KLOG_SIZE);
@@ -168,8 +169,8 @@ sz klog_peek(char *out, sz max)
 
 bool klog_has_data(void)
 {
-    /* Relaxed atomics prevent the compiler from caching across calls
-     * (e.g. in a polling loop).  No lock needed - this is a hint.
+    /* Relaxed atomics prevent the compiler from caching across calls (e.g. in a
+     * polling loop). No lock needed - this is a hint.
      */
     u64 h = __atomic_load_n(&klog_head, __ATOMIC_RELAXED);
     u64 t = __atomic_load_n(&klog_tail, __ATOMIC_RELAXED);
@@ -181,9 +182,9 @@ u64 klog_dropped(void)
     return __atomic_load_n(&klog_dropped_bytes, __ATOMIC_RELAXED);
 }
 
-/* Printk tee: writes to both the original console and the klog ring.
- * This preserves direct UART/semihosting output while also capturing
- * log data in the ring buffer for /api/klog.
+/* Printk tee: writes to both the original console and the klog ring. This
+ * preserves direct UART/semihosting output while also capturing log data in the
+ * ring buffer for /api/klog.
  */
 static struct result klog_tee_write(struct str s)
 {
@@ -201,10 +202,10 @@ void klog_init(void)
 
     klog_initialized = true;
 
-    /* Tee printk output: messages go to both the klog ring buffer
-     * and the original console (UART or semihosting).  The ring buffer
-     * accumulates log data for /api/klog; the original path ensures
-     * immediate console output is preserved.  No drain thread needed.
+    /* Tee printk output: messages go to both the klog ring buffer and the
+     * original console (UART or semihosting). The ring buffer accumulates log
+     * data for /api/klog; the original path ensures immediate console output is
+     * preserved. No drain thread needed.
      */
     print_switch_to_klog(klog_tee_write, &original_console_write);
 }

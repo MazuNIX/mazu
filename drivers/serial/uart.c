@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V UART driver - MMIO 16550A on the QEMU virt machine.
+/*
+ * RISC-V UART driver - MMIO 16550A on the QEMU virt machine.
  *
- * Provides com_init / com_write for kernel console output.
- * The 'port' argument is ignored; the MMIO base comes from the FDT.
+ * Provides com_init / com_write for kernel console output. The 'port' argument
+ * is ignored; the MMIO base comes from the FDT.
  */
 
 #include <fdt.h>
@@ -42,8 +43,8 @@ struct result com_init(u16 port __unused)
     /* Resolve UART base from FDT, fall back to QEMU-virt default. */
     uart_base = board_info.uart_base ? board_info.uart_base : UART_DEFAULT_BASE;
 
-    /* OpenSBI / QEMU already configures the UART, but re-apply 8N1
-     * settings and disable interrupts to match the x86 COM driver behavior.
+    /* OpenSBI / QEMU already configures the UART, but re-apply 8N1 settings and
+     * disable interrupts to match the x86 COM driver behavior.
      */
     uart_out(UART_IER, 0x00);          /* no interrupts */
     uart_out(UART_LCR, UART_LCR_8N1);  /* 8N1 framing */

@@ -12,15 +12,15 @@
  */
 struct result kvalloc_init(struct byte_array vaddrs);
 
-/* Allocate 'n_bytes' bytes with an alignment of at least 'align' bytes.
- * kvalloc must be initialized before calling this function for the first time.
- * Hard-RT rule: never call from interrupt context (timer, external IRQ, IPI).
+/* Allocate 'n_bytes' bytes with an alignment of at least 'align' bytes. kvalloc
+ * must be initialized before calling this function for the first time. Hard-RT
+ * rule: never call from interrupt context (timer, external IRQ, IPI).
  * Syscall/exception context is fine — those handlers may block.
  */
 struct option_byte_array kvalloc_alloc(sz n_bytes, sz align);
 
-/* Deallocate the memory in the 'ba'.
- * Hard-RT rule: never call from interrupt context (timer, external IRQ, IPI).
+/* Deallocate the memory in the 'ba'. Hard-RT rule: never call from interrupt
+ * context (timer, external IRQ, IPI).
  */
 void kvalloc_free(struct byte_array ba);
 

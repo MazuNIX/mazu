@@ -4,8 +4,8 @@
 
 static i32 test_buddy_alloc_free(void)
 {
-    /* Allocate a page, write to it, free it, allocate again - the buddy
-     * should hand back the same page.
+    /* Allocate a page, write to it, free it, allocate again - the buddy should
+     * hand back the same page.
      */
     struct option_byte_array ba1 = kvalloc_alloc(PAGE_SIZE, PAGE_SIZE);
     if (ba1.is_none)

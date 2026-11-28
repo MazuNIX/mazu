@@ -277,10 +277,12 @@ struct option_byte_array buddy_alloc(struct buddy *buddy, sz size)
 {
     assert(buddy);
     assert(size > 0);
+
     /* 'order_of' expects the argument to be greater than 0. Round up to
      * 'PAGE_SIZE' so 'order_of' is not passed 0 if 'size' is below 'PAGE_SIZE'.
      */
     sz real_size = ALIGN_UP(size, PAGE_SIZE);
+
     /* The buddy system can only allocate memory in power-of-two-sized blocks so
      * the size must be rounded up to the nearest power of two. Because this
      * implementation deals in pages as the smallest unit, divide by the page

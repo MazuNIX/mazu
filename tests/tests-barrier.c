@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Barrier self-tests.
+/*
+ * Barrier self-tests.
  *
- * Test 1: 4 tasks barrier-wait; all proceed after last arrives.
- * Test 2: exactly one receives PTHREAD_BARRIER_SERIAL_THREAD.
- * Test 3: destroy while blocked returns EBUSY.
- * Test 4: cyclic reuse: two consecutive rounds.
+ * Test 1: 4 tasks barrier-wait; all proceed after last arrives. Test 2: exactly
+ * one receives PTHREAD_BARRIER_SERIAL_THREAD. Test 3: destroy while blocked
+ * returns EBUSY. Test 4: cyclic reuse: two consecutive rounds.
  */
 
 #include <kernel/sync/barrier.h>

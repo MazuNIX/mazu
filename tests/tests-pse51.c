@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* PSE51 conformance suite.
+/*
+ * PSE51 conformance suite.
  *
- * Inspired by externals/posix-conformance: group checks by API
- * category, cover positive plus targeted negative/boundary cases,
- * and exercise the user-visible syscall semantics where practical.
+ * Inspired by externals/posix-conformance: group checks by API category, cover
+ * positive plus targeted negative/boundary cases, and exercise the user-visible
+ * syscall semantics where practical.
  *
- * Lower-level primitive tests still live in the subsystem-specific
- * selftests. This file is the consolidated "does the PSE51-facing
- * surface still match the matrix?" suite.
+ * Lower-level primitive tests still live in the subsystem-specific selftests.
+ * This file is the consolidated "does the PSE51-facing surface still match the
+ * matrix?" suite.
  */
 
 #include <kernel/proc/pipe.h>
@@ -540,8 +541,8 @@ static i32 test_pse51_pthread_attr_profile(void)
     param.sched_priority = -1;
     SELFTEST_ASSERT(pthread_attr_setschedparam(&attr, &param) == EINVAL, 65);
 
-    /* stacksize: below-min rejected; only the kernel's fixed per-thread
-     * size is accepted.
+    /* stacksize: below-min rejected; only the kernel's fixed per-thread size is
+     * accepted.
      */
     SELFTEST_ASSERT(
         pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN - 1) == EINVAL, 70);
@@ -555,9 +556,8 @@ static i32 test_pse51_pthread_attr_profile(void)
 
     /* setstack always returns ENOTSUP. POSIX semantics need a real
      * caller-supplied stack region; Mazu's shared-VA model places every
-     * thread's stack at a fixed kernel-chosen VA, so the call cannot
-     * be honored. getstack still round-trips whatever pthread_attr_init
-     * stored.
+     * thread's stack at a fixed kernel-chosen VA, so the call cannot be
+     * honored. getstack still round-trips whatever pthread_attr_init stored.
      */
     SELFTEST_ASSERT(
         pthread_attr_setstack(&attr, NULL, PTHREAD_STACK_MIN) == ENOTSUP, 80);
@@ -569,10 +569,10 @@ static i32 test_pse51_pthread_attr_profile(void)
 
     /* Resolve helpers: inherit-sched uses the historical two-argument
      * SYS_THREAD_CREATE ABI. EXPLICIT_SCHED selects the dedicated
-     * SYS_THREAD_CREATE_EXPLICIT entry point and encodes (prio + 1) in
-     * a2. If a caller has bypassed the setters and parked an out-of-range
-     * priority, the helper passes it through and the kernel returns
-     * EINVAL, instead of silently demoting the request to inherit.
+     * SYS_THREAD_CREATE_EXPLICIT entry point and encodes (prio + 1) in a2. If a
+     * caller has bypassed the setters and parked an out-of-range priority, the
+     * helper passes it through and the kernel returns EINVAL, instead of
+     * silently demoting the request to inherit.
      */
     SELFTEST_ASSERT(
         pthread_attr_setinheritsched(&attr, PTHREAD_INHERIT_SCHED) == 0, 90);
@@ -592,11 +592,12 @@ static i32 test_pse51_pthread_attr_profile(void)
     SELFTEST_ASSERT(
         pthread_attr_resolve_create_syscall(NULL) == SYS_THREAD_CREATE, 97);
     SELFTEST_ASSERT(pthread_attr_resolve_prio_arg(NULL) == 0, 98);
+
     /* Direct-write out-of-range priority encodes to a sentinel above
-     * CONFIG_SCHED_NPRIO, which the kernel's a2 bound check rejects.
-     * The negative case is the load-bearing one: a naive (u64) cast
-     * of i32 -1 plus 1 wraps to 0 and would mimic the inherit
-     * encoding, so the bound check has to run before the cast.
+     * CONFIG_SCHED_NPRIO, which the kernel's a2 bound check rejects. The
+     * negative case is the load-bearing one: a naive (u64) cast of i32 -1 plus
+     * 1 wraps to 0 and would mimic the inherit encoding, so the bound check has
+     * to run before the cast.
      */
     attr.sched_priority = CONFIG_SCHED_NPRIO + 5;
     SELFTEST_ASSERT(
@@ -707,18 +708,16 @@ DEFINE_SELFTEST(pse51_pthread_primitive_attr_profile,
 
 /* SYS_THREAD_CREATE stays a strict two-argument ABI: it ignores a2 so
  * pre-existing callers that do not clear unused registers keep working.
- * SYS_THREAD_CREATE_EXPLICIT carries the opt-in explicit-priority
- * encoding in a2 so a libc pthread_create with PTHREAD_EXPLICIT_SCHED
- * can spawn at a non-default priority without the
- * SYS_THREAD_SETSCHEDPARAM race window. Encoding: a2 == 0 -> inherit,
- * a2 in [1, CONFIG_SCHED_NPRIO] -> explicit prio (a2 - 1).
- * Out-of-range -> EINVAL; raising above the creator's base priority
+ * SYS_THREAD_CREATE_EXPLICIT carries the opt-in explicit-priority encoding in
+ * a2 so a libc pthread_create with PTHREAD_EXPLICIT_SCHED can spawn at a
+ * non-default priority without the SYS_THREAD_SETSCHEDPARAM race window.
+ * Encoding: a2 == 0 -> inherit, a2 in [1, CONFIG_SCHED_NPRIO] -> explicit prio
+ * (a2 - 1). Out-of-range -> EINVAL; raising above the creator's base priority
  * -> EPERM.
  *
- * The test passes u_entry = 0, which fails proc_vma_check_access with
- * EFAULT after the priority arm of the handler runs. That lets us
- * exercise the validation path without standing up an executable VMA
- * and a runnable stack.
+ * The test passes u_entry = 0, which fails proc_vma_check_access with EFAULT
+ * after the priority arm of the handler runs. That lets us exercise the
+ * validation path without standing up an executable VMA and a runnable stack.
  */
 static i32 test_pse51_thread_create_prio_abi(void)
 {
@@ -728,8 +727,8 @@ static i32 test_pse51_thread_create_prio_abi(void)
 
     SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
 
-    /* Establish a known creator base priority so the privilege bound
-     * has a non-trivial threshold to assert against.
+    /* Establish a known creator base priority so the privilege bound has a
+     * non-trivial threshold to assert against.
      */
     td->td_base_prio = SCHED_PRIO_HIGH;
 
@@ -747,8 +746,8 @@ static i32 test_pse51_thread_create_prio_abi(void)
     tf.a2 = 0;
     SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EFAULT, 3);
 
-    /* a2 == 1: explicit prio 0 (IDLE), passes prio check, falls through
-     * to EFAULT for the same reason.
+    /* a2 == 1: explicit prio 0 (IDLE), passes prio check, falls through to
+     * EFAULT for the same reason.
      */
     tf.a2 = 1;
     SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EFAULT, 4);
@@ -757,8 +756,8 @@ static i32 test_pse51_thread_create_prio_abi(void)
     tf.a2 = (u64) td->td_base_prio + 1;
     SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EFAULT, 5);
 
-    /* a2 = base + 2: explicit prio == base + 1, would raise above the
-     * creator. EPERM gates this before the entry check.
+    /* a2 = base + 2: explicit prio == base + 1, would raise above the creator.
+     * EPERM gates this before the entry check.
      */
     if ((u64) td->td_base_prio + 2 <= (u64) CONFIG_SCHED_NPRIO) {
         tf.a2 = (u64) td->td_base_prio + 2;

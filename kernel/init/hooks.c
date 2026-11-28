@@ -7,9 +7,9 @@
 extern const struct init_hook __inithook_start[];
 extern const struct init_hook __inithook_end[];
 
-/* Legacy init-hook dispatcher.  Retained for any DEFINE_INIT_HOOK users
- * that have not yet been migrated to INIT_TASK.  New code should use
- * INIT_TASK and initgraph_run() exclusively.
+/* Legacy init-hook dispatcher. Retained for any DEFINE_INIT_HOOK users that
+ * have not yet been migrated to INIT_TASK. New code should use INIT_TASK and
+ * initgraph_run() exclusively.
  */
 void do_init_hooks(u32 lifecycle_flag)
 {
