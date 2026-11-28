@@ -98,7 +98,7 @@ int kthread_stop(struct kthread *kt)
 
 bool kthread_should_stop(void)
 {
-    struct sched_task *td = get_pcpu()->curthread;
+    struct sched_task *td = get_curthread();
     assert(td);
     struct kthread *kt = td->context;
     if (!kt)

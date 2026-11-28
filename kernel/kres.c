@@ -35,7 +35,7 @@ void kres_register(struct kres *kr, void (*destroy)(struct kres *))
     assert(kr->node.next == &kr->node);
     assert(kr->owner == NULL);
 
-    struct sched_task *td = get_pcpu()->curthread;
+    struct sched_task *td = get_curthread();
     assert(td);
 
     kr->owner = td;

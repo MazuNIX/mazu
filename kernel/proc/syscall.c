@@ -15,6 +15,7 @@
 
 #include <mazu/assert.h>
 #include <mazu/cap.h>
+#include <mazu/critical.h>
 #include <mazu/eventlog.h>
 #include <mazu/ipi.h>
 #include <mazu/klog.h>
@@ -1078,19 +1079,26 @@ static i64 sys_sched_setaffinity(struct trap_frame *tf, struct sched_task *td)
 #endif
         proc_table_unlock_irqrestore(pflags);
 #if CONFIG_SMP
+        u64 irq = intr_disable();
         if (last_cpu < MAX_CPUS && last_cpu != get_cpuid())
             ipi_send(last_cpu, IPI_SCHED);
+        intr_restore(irq);
 #endif
         return 0;
     }
 
 #if CONFIG_SMP
     {
+        /* Syscalls are preemptible: keep the hart fixed between comparing
+         * against it and flagging it.
+         */
+        u64 irq = intr_disable();
         u32 last_cpu = target->td_last_cpu;
         if (last_cpu < MAX_CPUS && last_cpu != get_cpuid())
             ipi_send(last_cpu, IPI_SCHED);
         else
             __atomic_store_n(&get_pcpu()->need_resched, 1, __ATOMIC_RELEASE);
+        intr_restore(irq);
     }
 #endif
 

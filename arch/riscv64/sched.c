@@ -78,8 +78,8 @@ __naked void sched_do_context_switch(u64 **old_sp __unused,
 /* Switch sp to new_sp and call fn(arg).
  *
  * Used by sched_enter_secondary to move off the interrupt stack onto the idle
- * task's own stack before entering the idle loop. Without this, _trap_entry's
- * csrrw would overwrite the active call stack (both share intr_stack_top).
+ * task's own stack before entering the idle loop. Task code must not run on the
+ * interrupt stack: _trap_entry hands it to every non-nested S-mode trap.
  */
 __naked __noreturn void sched_call_on_stack(u64 new_sp __unused,
                                             void (*fn)(void *) __unused,

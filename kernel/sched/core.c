@@ -759,13 +759,12 @@ struct sched_task *sched_schedule(struct sched_task *old)
         pc->nr_migrations++;
     next->td_last_cpu = pc->cpuid;
 
-    /* Fix gp for task migration: _trap_entry restores gp from the trapframe,
-     * and also uses it to find pcpu->intr_stack_top for sscratch. If the task
-     * last ran on a different hart, its saved gp points to the wrong pcpu.
-     * Always stamp the current hart's pcpu so both gp and sscratch are correct
-     * after sret.
+    /* U-mode traps land on the running task's own kernel stack. The trap exit
+     * path never restores gp for an S-mode frame and restores the user's own gp
+     * for a U-mode frame, so the frame's gp needs no fixup when the task
+     * migrates.
      */
-    next->td_tf.gp = (u64) (uptr) pc;
+    pc->user_kstack_top = (u64 *) (next->stack + TASK_STACK_SIZE);
 
     /* Update idle status for IPI notification. Atomic store: cross-hart readers
      * (watchdog_check_harts, IPI sender) load with RELAXED.
@@ -824,8 +823,8 @@ static void sched_idle_thread(void *ctx __unused)
     /* Ensure interrupts are enabled. On the BSP this is a no-op (sret already
      * set SIE via SPIE). On secondary harts, interrupts were deliberately kept
      * disabled until after sched_call_on_stack moved sp off the interrupt stack
-     * - enabling here avoids the race where a trap fires while sp and sscratch
-     * alias the same stack.
+     * - task code must never run there, because other traps on this hart reuse
+     * the interrupt stack from the top.
      */
     enable_interrupts();
 
@@ -908,13 +907,12 @@ static void sched_init_idle(struct sched_task *idle, struct pcpu *pc, u8 prio)
                    0);
     idle->td_tf.sepc = (u64) (uptr) sched_task_entry;
     idle->td_tf.sp = (u64) (uptr) (idle->stack + TASK_STACK_SIZE);
-    idle->td_tf.gp = (u64) (uptr) pc;
     idle->td_tf.sstatus = SSTATUS_SPP | SSTATUS_SPIE;
 }
 
 static void sched_task_finish(void)
 {
-    struct sched_task *td = get_pcpu()->curthread;
+    struct sched_task *td = get_curthread();
     assert(td != &global_main_task);
 
     sched_domain_detach(td);
@@ -939,7 +937,7 @@ static void sched_task_finish(void)
 
 static void sched_task_entry(void)
 {
-    struct sched_task *td = get_pcpu()->curthread;
+    struct sched_task *td = get_curthread();
     assert(td);
     assert(td->callback);
 
@@ -1005,9 +1003,6 @@ static struct sched_task *sched_task_alloc_init(void)
 #if CONFIG_SCHED_DEADLINE
     sched_dl_task_init(task);
 #endif
-
-    /* gp must point to pcpu so get_pcpu() works in the new task. */
-    task->td_tf.gp = (u64) (uptr) get_pcpu();
 
     return task;
 }
@@ -1352,7 +1347,7 @@ u16 sched_current_id(void)
 {
     if (!global_sched_initialized)
         return 0;
-    struct sched_task *td = get_pcpu()->curthread;
+    struct sched_task *td = get_curthread();
     if (!td)
         return 0;
     return td->id;
@@ -1360,7 +1355,7 @@ u16 sched_current_id(void)
 
 struct sched_task *sched_current_task(void)
 {
-    return get_pcpu()->curthread;
+    return get_curthread();
 }
 
 /* Sleep
@@ -1447,7 +1442,7 @@ void sleep_ms(struct time_ms duration)
     assert(global_sched_initialized);
     DEBUG_ASSERT(!in_interrupt_context());
 
-    struct sched_task *td = get_pcpu()->curthread;
+    struct sched_task *td = get_curthread();
 
     disable_interrupts();
 
@@ -1564,16 +1559,11 @@ void sched_enter_secondary(void)
     mp_set_cpu_idle(cpuid);
 
     /* Do NOT enable interrupts here. Still running on the interrupt stack (set
-     * by _secondary_start). If a timer fires now, _trap_entry's csrrw would
-     * reset sp to intr_stack_top, clobbering the active call frame. Interrupts
-     * are enabled inside sched_idle_thread() after sched_call_on_stack has
-     * moved sp to the idle task's own stack.
-     */
-
-    /* Switch to the idle task's own stack before entering the loop. Secondary
-     * harts were running on intr_stack_top (set by _secondary_start).
-     * _trap_entry also uses intr_stack_top via sscratch, so the hart must
-     * vacate it to avoid stack corruption.
+     * by _secondary_start). A trap taken now would nest below this frame, and a
+     * switch away from it would leave the frame where other traps on this hart
+     * reuse the interrupt stack. Interrupts are enabled inside
+     * sched_idle_thread() after sched_call_on_stack has moved sp to the idle
+     * task's own stack.
      */
     sched_call_on_stack((u64) (uptr) (idle->stack + TASK_STACK_SIZE),
                         sched_idle_thread, NULL);

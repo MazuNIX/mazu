@@ -173,26 +173,29 @@ $(BUILD_DIR)/%.c.o: %.c $(HEADER_CONFIG) | $(BUILD_DIR)
 
 # --- User-space programs ------------------------------------------------------
 
-USER_HELLO_SRC := user/hello.S
-USER_HELLO_OBJ := $(BUILD_DIR)/user/hello.o
-USER_HELLO_ELF := $(BUILD_DIR)/user/hello.elf
-USER_HELLO_BIN := rootfs/bin/hello
+# Each user/<name>.S becomes the flat binary rootfs/bin/<name>, linked at
+# 0x10000 and loaded at the process's own code base (so it must be PIC).
+USER_ASM_SRCS := $(wildcard user/*.S)
+USER_BINS := $(patsubst user/%.S,rootfs/bin/%,$(USER_ASM_SRCS))
 
-$(USER_HELLO_OBJ): $(USER_HELLO_SRC) $(HEADER_CONFIG) | $(BUILD_DIR)
+# Keep the chained .o and .elf (symbols for GDB) instead of letting make delete
+# them as intermediates.
+.SECONDARY: $(patsubst user/%.S,$(BUILD_DIR)/user/%.o,$(USER_ASM_SRCS)) \
+            $(patsubst user/%.S,$(BUILD_DIR)/user/%.elf,$(USER_ASM_SRCS))
+
+$(BUILD_DIR)/user/%.o: user/%.S $(HEADER_CONFIG) | $(BUILD_DIR)
 	$(Q)mkdir -p $(dir $@)
 	@echo "  AS      $<"
 	$(Q)$(CC) $(CPPFLAGS) -I$(dir $(HEADER_CONFIG)) $(ARCH_CFLAGS) -nostdlib -c $< -o $@
 
-$(USER_HELLO_ELF): $(USER_HELLO_OBJ) | $(BUILD_DIR)
+$(BUILD_DIR)/user/%.elf: $(BUILD_DIR)/user/%.o | $(BUILD_DIR)
 	@echo "  LD      $@"
 	$(Q)$(LD) -m elf64lriscv --no-relax -Ttext=0x10000 -o $@ $<
 
-$(USER_HELLO_BIN): $(USER_HELLO_ELF)
+rootfs/bin/%: $(BUILD_DIR)/user/%.elf
 	$(Q)mkdir -p $(dir $@)
 	@echo "  OBJCOPY $@"
 	$(Q)$(OBJCOPY) -O binary $< $@
-
-USER_BINS := $(USER_HELLO_BIN)
 
 # --- Rootfs archive -----------------------------------------------------------
 
@@ -546,7 +549,7 @@ install-hooks:
 # --- Clean --------------------------------------------------------------------
 
 clean:
-	$(Q)$(RM) -r $(BUILD_DIR)
+	$(Q)$(RM) -r $(BUILD_DIR) $(ROOTFS_DIR)/bin
 	$(Q)$(RM) -f ./*.plist
 	@echo Deleted artifacts
 

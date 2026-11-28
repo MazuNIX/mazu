@@ -9,6 +9,7 @@
 
 #include <mazu/assert.h>
 #include <mazu/cap.h>
+#include <mazu/critical.h>
 #include <mazu/eventlog.h>
 #include <mazu/kvalloc.h>
 #include <mazu/paging.h>
@@ -63,44 +64,57 @@ static i32 proc_detach_thread_cap_slot_locked(struct sched_task *td)
     return slot;
 }
 
+/* Interrupts go off before lockdep_acquire and back on after lockdep_release:
+ * lockdep state is per hart, and a preemptible syscall could otherwise migrate
+ * between the two and leave the level marked held on the wrong hart.
+ */
 u64 proc_table_lock_irqsave(void)
 {
+    u64 flags = intr_disable();
     lockdep_acquire(LOCK_LEVEL_PROC);
-    return spin_lock_irqsave(&proc_table_lock);
+    spin_lock(&proc_table_lock);
+    return flags;
 }
 
 void proc_table_unlock_irqrestore(u64 flags)
 {
-    spin_unlock_irqrestore(&proc_table_lock, flags);
+    spin_unlock(&proc_table_lock);
     lockdep_release(LOCK_LEVEL_PROC);
+    intr_restore(flags);
 }
 
 u64 proc_fd_lock_irqsave(struct proc *p)
 {
     assert(p);
+    u64 flags = intr_disable();
     lockdep_acquire(LOCK_LEVEL_FD);
-    return spin_lock_irqsave(&p->fd_lock);
+    spin_lock(&p->fd_lock);
+    return flags;
 }
 
 void proc_fd_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock_irqrestore(&p->fd_lock, flags);
+    spin_unlock(&p->fd_lock);
     lockdep_release(LOCK_LEVEL_FD);
+    intr_restore(flags);
 }
 
 u64 proc_sig_lock_irqsave(struct proc *p)
 {
     assert(p);
+    u64 flags = intr_disable();
     lockdep_acquire(LOCK_LEVEL_SIG);
-    return spin_lock_irqsave(&p->sig_lock);
+    spin_lock(&p->sig_lock);
+    return flags;
 }
 
 void proc_sig_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock_irqrestore(&p->sig_lock, flags);
+    spin_unlock(&p->sig_lock);
     lockdep_release(LOCK_LEVEL_SIG);
+    intr_restore(flags);
 }
 
 static u16 proc_alloc_pid_locked(void)

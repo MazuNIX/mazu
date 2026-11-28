@@ -51,14 +51,6 @@ u32 nr_cpus_possible = 1;
 /* C portion of secondary init, called from _secondary_start asm. */
 static void __used secondary_init_c(struct pcpu *pc)
 {
-    /* Defensive re-write: sscratch is already set to intr_stack_top in
-     * _secondary_start asm, but reaffirm it before installing stvec.
-     */
-    __asm__ volatile("csrw sscratch, %0"
-                     :
-                     : "r"(pc->intr_stack_top)
-                     : "memory");
-
     /* Initialize trap vector, PLIC threshold, and interrupt enables for this
      * hart so it can receive device and IPI interrupts.
      */
@@ -108,11 +100,8 @@ __attribute__((naked, section(".text"), noreturn)) void _secondary_start(void)
         /* Set gp = pcpu pointer (a1). */
         "mv    gp, a1\n"
 
-        /* Set sscratch = pcpu->intr_stack_top (offset 8) for trap handler.
-         * _trap_entry expects sscratch = interrupt stack pointer, not pcpu.
-         */
-        "ld    t0, 8(a1)\n"
-        "csrw  sscratch, t0\n"
+        /* sscratch = 0 marks S-mode for _trap_entry. */
+        "csrw  sscratch, zero\n"
 
         /* Load sp from pcpu->intr_stack_top (offset 8). */
         "ld    sp, 8(a1)\n"

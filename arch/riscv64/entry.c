@@ -13,7 +13,7 @@
  *   4. Point sp at the top of the boot stack.
  *   5. Save the FDT pointer before BSS zeroing.
  *   6. Zero the .bss section.
- *   7. Initialize BSP's sscratch to its pcpu address.
+ *   7. Clear sscratch, which marks S-mode for _trap_entry.
  *   8. Call kernel_init(), the portable C entry point.
  *
  * Secondary harts (under OpenSBI HSM) never reach _start; they are started
@@ -105,14 +105,10 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
         "la    gp, pcpu_array\n"
         ".option pop\n"
 
-        /* Set sscratch = boot stack top as the early interrupt stack.
-         * _trap_entry expects sscratch = interrupt stack pointer, not pcpu.
-         * interrupt_init() overwrites this with intr_stack_top later.
+        /* sscratch = 0 marks S-mode for _trap_entry. Until interrupt_init sets
+         * intr_stack_top, a trap stays on the boot stack.
          */
-        "la    t0, _boot_stack\n"
-        "li    t1, 0x4000\n"
-        "add   t0, t0, t1\n"
-        "csrw  sscratch, t0\n"
+        "csrw  sscratch, zero\n"
 
         /* Set sp to the top of the boot stack. 0x4000 does not fit in a 12-bit
          * addi immediate, so use li + add.

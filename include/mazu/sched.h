@@ -328,6 +328,23 @@ struct sched_task {
      * on its own.
      */
     bool td_cancel_pending;
+
+    /* copy_{to,from}_user fault recovery. Per task, not per hart, because a
+     * syscall copy is preemptible and can resume on another hart. A page fault
+     * taken while active (and not from an interrupt handler) resumes at
+     * recover_sepc and the copy returns -EFAULT.
+     */
+    struct {
+        bool active;
+        bool faulted;
+        u64 recover_sepc;
+    } td_uaccess;
+
+    /* Set while a U-mode syscall handler runs (with interrupts enabled). An
+     * asynchronous TERMINATING from a sibling's proc_exit then takes effect at
+     * syscall exit instead of at an arbitrary preemption point.
+     */
+    bool td_in_syscall;
     bool td_cancel_disabled;
 };
 

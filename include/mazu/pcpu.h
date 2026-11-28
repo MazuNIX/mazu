@@ -42,6 +42,8 @@ enum clockevent_mode {
 struct pcpu {
     struct sched_task *curthread; /* offset 0: current running task */
     u64 *intr_stack_top;          /* offset 8: per-hart interrupt stack top */
+    u64 *user_kstack_top;         /* offset 16: curthread's kernel stack top */
+    u64 trap_scratch;             /* offset 24: _trap_entry register spill */
     u32 hartid;                   /* physical hart ID */
     u32 cpuid;                    /* logical CPU index 0..N-1 */
     u32 trap_nest;                /* nested trap depth on this hart */
@@ -111,13 +113,10 @@ struct pcpu {
     u64 heartbeat_timeout; /* configurable timeout in ticks */
     bool heartbeat_stale;  /* true when detected as stalled */
 
-    /* Per-hart uaccess fault-recovery state. When a page fault occurs during
-     * copy_{to,from}_user, trap_dispatch redirects execution to
-     * uaccess_recover_sepc and reports -EFAULT.
+    /* Per-hart cache of the last user page validated for copy_{to,from}_user.
+     * The fault-recovery state lives in the task (sched_task.td_uaccess), so a
+     * copy may be preempted and migrate.
      */
-    bool uaccess_active;
-    bool uaccess_faulted;
-    u64 uaccess_recover_sepc;
     u64 uaccess_read_page;
     u64 uaccess_read_gen;
     u64 uaccess_write_page;
@@ -163,6 +162,10 @@ static_assert(offsetof(struct pcpu, intr_stack_top) == 8,
               "pcpu.intr_stack_top "
               "must be at offset 8 "
               "for asm");
+static_assert(offsetof(struct pcpu, user_kstack_top) == 16,
+              "pcpu.user_kstack_top must be at offset 16 for asm");
+static_assert(offsetof(struct pcpu, trap_scratch) == 24,
+              "pcpu.trap_scratch must be at offset 24 for asm");
 
 extern struct pcpu pcpu_array[MAX_CPUS];
 extern char intr_stacks[MAX_CPUS][INTR_STACK_SIZE] __aligned(16);
@@ -181,6 +184,21 @@ static inline struct pcpu *get_pcpu(void)
     return pc;
 #else
     return &pcpu_array[0];
+#endif
+}
+
+/* Read this hart's curthread in one load. Task code is preemptible and can
+ * migrate between reading gp and dereferencing it, so get_pcpu()->curthread may
+ * return another hart's task. A single gp-relative load cannot be split.
+ */
+static inline struct sched_task *get_curthread(void)
+{
+#if CONFIG_SMP
+    struct sched_task *td;
+    __asm__ volatile("ld %0, 0(gp)" : "=r"(td) : : "memory");
+    return td;
+#else
+    return pcpu_array[0].curthread;
 #endif
 }
 

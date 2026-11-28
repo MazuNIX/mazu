@@ -204,7 +204,7 @@ void wait_timeout_fn(void *arg)
 /* Internal helpers for the wait_event macro. */
 struct sched_task *__wq_current_task(void)
 {
-    return get_pcpu()->curthread;
+    return get_curthread();
 }
 
 /* Self-tests */
