@@ -182,6 +182,18 @@ struct sched_task {
      */
     u32 td_rq_slot;
     u8 td_rq_prio;
+
+    /* True from the moment a hart makes this task current until that hart has
+     * switched to another task, so its stack and td_tf are no longer in use.
+     * While set, the task may only be queued on, and run by, that hart.
+     */
+    bool td_on_cpu;
+
+    /* Set by whoever makes this task runnable, and held while it is queued,
+     * migrated, or running; cleared when it switches out not runnable. Only the
+     * setter queues it, so a delayed second wake cannot queue it twice.
+     */
+    bool td_on_rq;
     u16 td_starvation; /* consecutive skips counter for anti-starvation */
 
     u16 td_quantum; /* timer ticks per time slice (0 only for per-hart idle) */

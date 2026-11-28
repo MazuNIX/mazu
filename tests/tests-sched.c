@@ -724,13 +724,12 @@ static i32 test_sched_domain_budget(void)
 }
 DEFINE_SELFTEST(sched_domain_budget, test_sched_domain_budget);
 
-/* K2: a priority boost must move a READY task to its new run-queue list. All on
- * one hart, a REALTIME director creates L (NORMAL), which takes M and then
+/* A priority boost must move a READY task to its new run-queue list. All on one
+ * hart, a REALTIME director creates L (NORMAL), which takes M and then
  * busy-waits, and H (HIGH), which busy-spins, so L sits READY in the NORMAL
  * list behind H. The director then blocks on M, boosting L to REALTIME. L must
- * run within a quantum of the boost; before the fix it stayed in the NORMAL
- * list until H gave up the hart after 500 ms. The bitmap must also match the
- * queues afterwards, which a stale bit for L's old level used to break.
+ * run within a quantum of the boost, not when H gives up the hart after 500 ms,
+ * and afterwards the bitmap must carry no stale bit for L's old level.
  */
 static struct pi_mutex k2_m;
 static volatile bool k2_l_locked, k2_go, k2_h_stop, k2_done, k2_setup_ok;
@@ -812,3 +811,46 @@ static i32 test_pi_boost_requeues_ready_owner(void)
 }
 DEFINE_SELFTEST(pi_boost_requeues_ready_owner,
                 test_pi_boost_requeues_ready_owner);
+
+/* A wake can land between a task's prepare_to_wait and its yield, while it
+ * still runs. Two unpinned tasks ping-pong a token through wait_event/wake_up,
+ * so every round opens that window, and idle harts are free to steal. If
+ * another hart ever ran a task still on CPU, the shared stack would be
+ * corrupted; the round counts must come out exact.
+ */
+#define K1_ROUNDS 20000
+
+static struct wait_queue_head k1_wq;
+static volatile u32 k1_turn; /* 0: ping's move, 1: pong's */
+static volatile u32 k1_count[2];
+static volatile bool k1_done[2];
+
+static void k1_player(void *ctx)
+{
+    u32 me = (u32) (uptr) ctx;
+    for (u32 r = 0; r < K1_ROUNDS; r++) {
+        wait_event(k1_wq, __atomic_load_n(&k1_turn, __ATOMIC_ACQUIRE) == me);
+        k1_count[me]++;
+        __atomic_store_n(&k1_turn, 1 - me, __ATOMIC_RELEASE);
+        wake_up(&k1_wq, 0);
+    }
+    __atomic_store_n(&k1_done[me], true, __ATOMIC_RELEASE);
+}
+
+static i32 test_sched_wake_before_yield(void)
+{
+    init_waitqueue_head(&k1_wq);
+    k1_turn = 0;
+    k1_count[0] = k1_count[1] = 0;
+    k1_done[0] = k1_done[1] = false;
+    for (u32 i = 0; i < 2; i++)
+        SELFTEST_ASSERT(!sched_create_impl(k1_player, (void *) (uptr) i,
+                                           SCHED_PRIO_NORMAL, -1)
+                             .is_error,
+                        1);
+    SELFTEST_ASSERT(!selftest_poll_flag(&k1_done[0], 3000, 10), 2);
+    SELFTEST_ASSERT(!selftest_poll_flag(&k1_done[1], 3000, 10), 3);
+    SELFTEST_ASSERT(k1_count[0] == K1_ROUNDS && k1_count[1] == K1_ROUNDS, 4);
+    return 0;
+}
+DEFINE_SELFTEST(sched_wake_before_yield, test_sched_wake_before_yield);
