@@ -20,10 +20,12 @@ c_files=()
 h_files=()
 py_files=()
 sh_files=()
+asm_files=()
 for f in "${staged[@]}"; do
     case "$f" in
         *.c) c_files+=("$f") ;;
         *.h) h_files+=("$f") ;;
+        *.S) asm_files+=("$f") ;;
         *.py) py_files+=("$f") ;;
         *.sh) sh_files+=("$f") ;;
     esac
@@ -53,8 +55,8 @@ report_check() {
 }
 
 # Determine how many checks we'll run
-total_checks=4
-[ ${#c_files[@]} -gt 0 ] && total_checks=5
+total_checks=5
+[ ${#c_files[@]} -gt 0 ] && total_checks=6
 
 echo "pre-commit: ${#staged[@]} staged file(s)"
 step=0
@@ -77,12 +79,41 @@ else
     report_check "$step" "$total_checks" "Merge conflict markers" "pass"
 fi
 
-# --- Check 2: Code formatting ------------------------------------------------
+# --- Check 2: Comment shape (commentflow) ------------------------------------
+
+step=$((step + 1))
+if [ $((${#ch_files[@]} + ${#asm_files[@]})) -gt 0 ]; then
+    COMMENTFLOW="${COMMENTFLOW:-commentflow}"
+    if command -v "$COMMENTFLOW" >/dev/null 2>&1; then
+        cf_failures=()
+        for f in "${ch_files[@]}" "${asm_files[@]}"; do
+            lang=c
+            [[ "$f" == *.S ]] && lang=asm
+            git show ":$f" | "$COMMENTFLOW" --lang "$lang" --to-blocks --check - \
+                >/dev/null 2>&1 || cf_failures+=("$f")
+        done
+        if [ ${#cf_failures[@]} -gt 0 ]; then
+            report_check "$step" "$total_checks" "Comment shape (commentflow)" "fail"
+            for f in "${cf_failures[@]}"; do
+                errors+=("  comment: $f")
+            done
+            errors+=("  fix: make indent")
+        else
+            report_check "$step" "$total_checks" "Comment shape (commentflow)" "pass"
+        fi
+    else
+        report_check "$step" "$total_checks" "Comment shape (commentflow)" "skip"
+        warnings+=("commentflow not installed; see https://github.com/sysprog21/commentflow")
+    fi
+else
+    report_check "$step" "$total_checks" "Comment shape (commentflow)" "pass"
+fi
+
+# --- Check 3: Code formatting (clang-format 22) ------------------------------
 
 step=$((step + 1))
 if [ ${#ch_files[@]} -gt 0 ]; then
-    CLANG_FMT="${CLANG_FMT:-clang-format}"
-    if command -v "$CLANG_FMT" >/dev/null 2>&1; then
+    if CLANG_FMT=$(CLANG_FORMAT="${CLANG_FMT:-}" find_clang_format); then
         fmt_failures=()
         for f in "${ch_files[@]}"; do
             # --assume-filename preserves include-sort context: without it,
@@ -105,12 +136,13 @@ if [ ${#ch_files[@]} -gt 0 ]; then
         fi
     else
         report_check "$step" "$total_checks" "Code formatting (clang-format)" "skip"
+        warnings+=("clang-format 22 not installed; formatting not checked")
     fi
 else
     report_check "$step" "$total_checks" "Code formatting (clang-format)" "pass"
 fi
 
-# --- Check 3: Unsafe C functions ----------------------------------------------
+# --- Check 4: Unsafe C functions ----------------------------------------------
 
 step=$((step + 1))
 if [ ${#ch_files[@]} -gt 0 ]; then
@@ -135,7 +167,7 @@ else
     report_check "$step" "$total_checks" "Unsafe function usage" "pass"
 fi
 
-# --- Check 4: Non-ASCII filenames --------------------------------------------
+# --- Check 5: Non-ASCII filenames --------------------------------------------
 
 step=$((step + 1))
 non_ascii=$(git diff --cached --name-only --diff-filter=A -z | LC_ALL=C tr -d '[ -~]\0' | wc -c)
@@ -146,7 +178,7 @@ else
     report_check "$step" "$total_checks" "Non-ASCII filenames" "pass"
 fi
 
-# --- Check 5: Static analysis (staged .c only) -------------------------------
+# --- Check 6: Static analysis (staged .c only) -------------------------------
 
 if [ ${#c_files[@]} -gt 0 ]; then
     step=$((step + 1))
@@ -166,9 +198,14 @@ for f in '''$(printf '%s\n' "${c_files[@]}")'''.strip().splitlines():
             report_check "$step" "$total_checks" "Static analysis" "pass"
         else
             analysis_out="$(mktemp)"
-            if ! CPPCHECK_BIN=_disabled SPARSE_BIN=_disabled \
+            analysis_rc=0
+            CPPCHECK_BIN=_disabled SPARSE_BIN=_disabled \
                 bash ./scripts/analyze.sh "${compdb_files[@]}" \
-                >"$analysis_out" 2>&1; then
+                >"$analysis_out" 2>&1 || analysis_rc=$?
+            if [ "$analysis_rc" -eq 3 ]; then
+                report_check "$step" "$total_checks" "Static analysis" "skip"
+                warnings+=("  $(head -1 "$analysis_out")")
+            elif [ "$analysis_rc" -ne 0 ]; then
                 report_check "$step" "$total_checks" "Static analysis" "fail"
                 while IFS= read -r line; do
                     errors+=("  $line")

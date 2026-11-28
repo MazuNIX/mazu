@@ -9,7 +9,7 @@ cd "$ROOT_DIR"
 CLANG_BIN="${CLANG_BIN:-clang}"
 if ! command -v "$CLANG_BIN" >/dev/null 2>&1; then
     echo "clang not found at '$CLANG_BIN'." >&2
-    exit 1
+    exit 3
 fi
 
 CLANG_TIDY_BIN="${CLANG_TIDY_BIN:-}"
@@ -26,7 +26,9 @@ if [ -z "$CLANG_TIDY_BIN" ]; then
 fi
 if ! command -v "$CLANG_TIDY_BIN" >/dev/null 2>&1; then
     echo "clang-tidy not found at '$CLANG_TIDY_BIN'." >&2
-    exit 1
+    # Exit 3 means a required tool is missing, so callers such as the
+    # pre-commit hook can skip instead of failing.
+    exit 3
 fi
 
 CPPCHECK_BIN="${CPPCHECK_BIN:-cppcheck}"
