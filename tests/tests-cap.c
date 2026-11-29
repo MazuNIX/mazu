@@ -5,10 +5,13 @@
 #include <kernel/sync/sync_handle.h>
 #include <kernel/timer/posix_timer.h>
 #include <mazu/cap.h>
+#include <mazu/ipi.h>
 #include <mazu/kvalloc.h>
+#include <mazu/pcpu.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
+#include <mazu/time.h>
 
 #include "tests-common.h"
 #include "tests-proc-helpers.h"
@@ -487,3 +490,66 @@ static i32 selftest_proc_exit_closes_pipe(void)
     return 0;
 }
 DEFINE_SELFTEST(proc_exit_closes_pipe, selftest_proc_exit_closes_pipe);
+
+/* Allocate and dispose fd pool entries from two harts at once. Every entry a
+ * hart holds must keep in_use, refcount 1, and the payload it wrote: before
+ * dispose freed an entry with one store, its memset could clear in_use first
+ * and then zero an entry the other hart had claimed in that gap.
+ */
+#define CAP_FD_POOL_RACE_ITERS 300000
+static volatile bool cap_fd_race_stop;
+static volatile bool cap_fd_race_exited;
+static volatile i32 cap_fd_race_bad;
+
+/* One round: claim an entry, stamp it, check it survived, dispose it. */
+static void cap_fd_race_round(u32 marker)
+{
+    i32 idx = cap_fd_pool_alloc(CAP_FD_KIND_CONSOLE);
+    if (idx < 0)
+        return; /* pool full from other users: not this test's concern */
+    struct fd_pool_entry *e = fd_pool_entry((u16) idx);
+    __atomic_store_n(&e->open_flags, marker, __ATOMIC_RELAXED);
+    for (volatile i32 d = 0; d < 16; d++)
+        ;
+    if (!__atomic_load_n(&e->in_use, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&e->refcount, __ATOMIC_ACQUIRE) != 1 ||
+        __atomic_load_n(&e->open_flags, __ATOMIC_RELAXED) != marker)
+        __atomic_add_fetch(&cap_fd_race_bad, 1, __ATOMIC_RELAXED);
+    cap_fd_pool_abort_new((u16) idx);
+}
+
+static void cap_fd_race_worker(void *ctx __unused)
+{
+    for (u32 i = 0; !__atomic_load_n(&cap_fd_race_stop, __ATOMIC_ACQUIRE);
+         i++) {
+        cap_fd_race_round(0x5a000000U | (i & 0xffffU));
+    }
+    __atomic_store_n(&cap_fd_race_exited, true, __ATOMIC_RELEASE);
+}
+
+static i32 selftest_cap_fd_pool_dispose_race(void)
+{
+    if (nr_cpus_online < 2)
+        return 0; /* the race needs a second hart */
+
+    cap_fd_race_stop = false;
+    cap_fd_race_exited = false;
+    cap_fd_race_bad = 0;
+
+    /* Pin the worker away from this hart, at NORMAL: it never yields, and the
+     * selftest main task runs at IDLE.
+     */
+    struct result r = sched_create_task_pinned(
+        cap_fd_race_worker, NULL, SCHED_PRIO_NORMAL, get_cpuid() == 0 ? 1 : 0);
+    SELFTEST_ASSERT(!r.is_error, 1);
+
+    for (u32 i = 0; i < CAP_FD_POOL_RACE_ITERS; i++) {
+        cap_fd_race_round(0xa5000000U | (i & 0xffffU));
+    }
+
+    __atomic_store_n(&cap_fd_race_stop, true, __ATOMIC_RELEASE);
+    SELFTEST_ASSERT(!selftest_poll_flag(&cap_fd_race_exited, 40, 50), 2);
+    SELFTEST_ASSERT(cap_fd_race_bad == 0, 3);
+    return 0;
+}
+DEFINE_SELFTEST(cap_fd_pool_dispose_race, selftest_cap_fd_pool_dispose_race);

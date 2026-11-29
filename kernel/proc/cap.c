@@ -285,7 +285,13 @@ static void cap_fd_dispose(u16 object_index)
         break;
     }
 
-    memset(entry, 0, sizeof(*entry));
+    /* Publish the entry free with one release store, and leave the rest:
+     * cap_fd_pool_alloc zeroes it under fd_pool_lock when it claims it. A
+     * memset here could clear in_use before the rest, and an alloc on another
+     * hart that claimed the entry in that gap would then see its refcount and
+     * kind zeroed.
+     */
+    __atomic_store_n(&entry->in_use, false, __ATOMIC_RELEASE);
 }
 
 /* Drop one reference on the typed pool entry backing a capability slot. Unknown
@@ -406,7 +412,10 @@ static i32 cap_fd_pool_alloc(enum cap_fd_kind kind)
 {
     u64 flags = spin_lock_irqsave(&fd_pool_lock);
     for (i32 i = 0; i < CAP_FD_POOL_MAX; i++) {
-        if (!fd_pool[i].in_use) {
+        /* Acquire pairs with cap_fd_dispose's release store, so the zeroing
+         * below lands after the disposer's last write to the entry.
+         */
+        if (!__atomic_load_n(&fd_pool[i].in_use, __ATOMIC_ACQUIRE)) {
             memset(&fd_pool[i], 0, sizeof(fd_pool[i]));
             fd_pool[i].in_use = true;
             fd_pool[i].kind = (u8) kind;
