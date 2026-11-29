@@ -547,6 +547,8 @@ enum tcp_conn_state {
 #define TCP_CONN_KEEPALIVE_CNT 8
 /* Send zero-window probe after one RTO of zero window */
 #define TCP_CONN_PERSIST_RTO_MS TCP_CONN_RTO_MIN
+#define TCP_CHALLENGE_ACK_INTERVAL_MS 500 /* per connection */
+#define TCP_NEVER_MS U64_MAX
 #define TCP_CONN_RECV_BUF_SIZE 0x4000
 static_assert((TCP_CONN_RECV_BUF_SIZE & (TCP_CONN_RECV_BUF_SIZE - 1)) == 0,
               "TCP_CONN_RECV_BUF_SIZE must be power of 2 for bitwise ring "
@@ -614,6 +616,8 @@ struct tcp_conn {
     struct time_ms internal_timeout;
     u64 last_activity_ms;
     u64 zero_window_since_ms;
+    u64 challenge_ack_ms; /* last RFC 5961 challenge ACK, or TCP_NEVER_MS */
+    bool fin_taken;       /* the last tcp_conn_update_recv_state took a FIN */
     sz ooo_len;
     const struct tcp_cc_ops *cc;
     u64 stats_pkts_sent, stats_pkts_recv, stats_bytes_sent, stats_bytes_recv;
@@ -1133,6 +1137,8 @@ static struct tcp_conn *tcp_conn_alloc_and_init(struct ipv4_addr host_addr,
     conn->last_activity_ms = tcp_net_ops->current_ms().ms;
     conn->keepalive_probes = 0;
     conn->zero_window_since_ms = 0;
+    conn->challenge_ack_ms = TCP_NEVER_MS;
+    conn->fin_taken = false;
     tcp_timer_hint(conn->last_activity_ms + (u64) TCP_CONN_KEEPALIVE_IDLE_MS);
     conn->ooo_len = 0;
 
@@ -1359,6 +1365,7 @@ static sz tcp_conn_update_recv_state(struct tcp_conn *conn,
     assert(conn);
     assert(hdr);
 
+    conn->fin_taken = false;
     u32 seq_num = u32_from_net_u32(hdr->seq_num);
 
     if (conn->use_time_stamps && tsopt.have_ts &&
@@ -1435,6 +1442,7 @@ static sz tcp_conn_update_recv_state(struct tcp_conn *conn,
         }
 
         conn->recv_next++; /* The incoming FIN consumed one sequence number. */
+        conn->fin_taken = true;
         if (conn->recv_window_size_real > 0)
             conn->recv_window_size_real--;
     }
@@ -2277,6 +2285,93 @@ static struct result tcp_handle_receive_syn_sent(struct tcp_conn *conn,
     return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
 }
 
+/* Segment acceptability for synchronized connections (RFC 793 3.9, RFC 5961).
+ */
+
+/* A bare ACK of recv_next, not queued for retransmission. */
+static struct result tcp_send_bare_ack(struct tcp_conn *conn, struct arena tmp)
+{
+    return tcp_send_segment_noqueue(conn, TCP_HDR_FLAG_ACK, conn->send_next,
+                                    net_u16_from_u16(0), 0, send_buf_new(tmp),
+                                    tmp);
+}
+
+/* RFC 5961 3.2: act on an RST only at exactly the next expected sequence
+ * number. One elsewhere in the receive window gets a challenge ACK, which a
+ * genuine peer answers with an exact RST; one outside the window is dropped.
+ * Without this, any RST matching the 4-tuple tore the connection down.
+ */
+static bool tcp_rst_acceptable(struct tcp_conn *conn,
+                               struct tcp_header *hdr,
+                               struct arena tmp)
+{
+    u32 seq = u32_from_net_u32(hdr->seq_num);
+    if (seq == conn->recv_next)
+        return true;
+
+    u32 wnd = conn->recv_window_size_real > (sz) U32_MAX
+                  ? U32_MAX
+                  : (u32) conn->recv_window_size_real;
+    u64 now_ms = tcp_net_ops->current_ms().ms;
+    if (wnd > 0 && seq_gt(seq, conn->recv_next) &&
+        seq_lt(seq, conn->recv_next + wnd) &&
+        (conn->challenge_ack_ms == TCP_NEVER_MS ||
+         now_ms - conn->challenge_ack_ms >= TCP_CHALLENGE_ACK_INTERVAL_MS)) {
+        /* Not queued for retransmission, and at most one per interval (RFC 5961
+         * 7): a stream of spoofed RSTs must not fill the send queue or turn
+         * into an ACK flood.
+         */
+        conn->challenge_ack_ms = now_ms;
+        pr_debug(STR("RST in window but not at recv_next (%s). Sending a "
+                     "challenge ACK.\n"),
+                 tcp_conn_format(conn, &tmp));
+        (void) tcp_send_bare_ack(conn, tmp);
+    }
+    return false;
+}
+
+/* RFC 793 3.9 acceptability of a segment's sequence numbers against the receive
+ * window, for segments whose ACK may change state.
+ */
+static bool tcp_seq_acceptable(const struct tcp_conn *conn,
+                               const struct tcp_header *hdr,
+                               struct byte_view payload)
+{
+    u32 seq = u32_from_net_u32(hdr->seq_num);
+    u32 len = (u32) payload.len + ((hdr->flags & TCP_HDR_FLAG_FIN) ? 1 : 0);
+    u32 wnd = conn->recv_window_size_real > (sz) U32_MAX
+                  ? U32_MAX
+                  : (u32) conn->recv_window_size_real;
+    u32 lo = conn->recv_next, hi = conn->recv_next + wnd;
+    if (wnd == 0)
+        return len == 0 && seq == lo;
+    bool start_in = seq_geq(seq, lo) && seq_lt(seq, hi);
+    if (len == 0)
+        return start_in;
+    u32 last = seq + len - 1;
+    return start_in || (seq_geq(last, lo) && seq_lt(last, hi));
+}
+
+/* After tcp_conn_update_recv_state: it took the segment's FIN in order. An
+ * out-of-order or stale FIN is not consumed and must not change state.
+ */
+static bool tcp_fin_consumed(const struct tcp_conn *conn)
+{
+    return conn->fin_taken;
+}
+
+/* An acceptable segment that acknowledges everything sent, including this
+ * side's FIN. Call before the segment updates the receive state.
+ */
+static bool tcp_acks_our_fin(const struct tcp_conn *conn,
+                             const struct tcp_header *hdr,
+                             struct byte_view payload)
+{
+    return (hdr->flags & TCP_HDR_FLAG_ACK) &&
+           u32_from_net_u32(hdr->ack_num) == conn->send_next &&
+           tcp_seq_acceptable(conn, hdr, payload);
+}
+
 static struct result tcp_handle_receive_syn_rcvd(struct tcp_conn *conn,
                                                  struct tcp_header *hdr,
                                                  struct tsopt tsopt,
@@ -2287,6 +2382,9 @@ static struct result tcp_handle_receive_syn_rcvd(struct tcp_conn *conn,
     assert(conn->state == TCP_CONN_STATE_SYN_RCVD);
 
     if (hdr->flags & TCP_HDR_FLAG_RST) {
+        if (!tcp_rst_acceptable(conn, hdr, tmp))
+            return result_ok();
+
         /* Connections in the SYN_RECV state are in the processes of
          * establishing the connection. They can't be used yet and users of the
          * TCP API can't access them. Delete the connection.
@@ -2347,6 +2445,8 @@ static struct result tcp_handle_receive_established(struct tcp_conn *conn,
     assert(conn->state == TCP_CONN_STATE_ESTABLISHED);
 
     if (hdr->flags & TCP_HDR_FLAG_RST) {
+        if (!tcp_rst_acceptable(conn, hdr, tmp))
+            return result_ok();
         tcp_set_state(conn, TCP_CONN_STATE_RESET);
         TCP_NOTIFY(conn, on_disconnect);
 
@@ -2361,7 +2461,7 @@ static struct result tcp_handle_receive_established(struct tcp_conn *conn,
     tcp_conn_update_send_state(conn, hdr, tsopt);
     sz n_received = tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
 
-    if (hdr->flags & TCP_HDR_FLAG_FIN) {
+    if (tcp_fin_consumed(conn)) {
         tcp_set_state(conn, TCP_CONN_STATE_CLOSE_WAIT);
         TCP_NOTIFY(conn, on_disconnect);
 
@@ -2373,10 +2473,10 @@ static struct result tcp_handle_receive_established(struct tcp_conn *conn,
         return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
     }
 
-    if (n_received > 0 || payload.len > 0) {
-        /* ACK any data-carrying segment. When n_received == 0 the data was
-         * dropped or out-of-order; this DUPACK triggers Fast Retransmit at the
-         * sender (RFC 5681 §3.2).
+    if (n_received > 0 || payload.len > 0 || (hdr->flags & TCP_HDR_FLAG_FIN)) {
+        /* ACK any data-carrying segment, and a FIN that arrived out of order.
+         * When n_received == 0 the data was dropped or out-of-order; this
+         * DUPACK triggers Fast Retransmit at the sender (RFC 5681 §3.2).
          */
         pr_debug(STR("Received %ld bytes of data for connection %s. "
                      "Responding with ACK.\n"),
@@ -2389,13 +2489,26 @@ static struct result tcp_handle_receive_established(struct tcp_conn *conn,
 
 static void tcp_handle_receive_last_ack(struct tcp_conn *conn,
                                         struct tcp_header *hdr,
+                                        struct byte_view payload,
                                         struct arena tmp)
 {
     assert(conn);
     assert(hdr);
     assert(conn->state == TCP_CONN_STATE_LAST_ACK);
 
-    if ((hdr->flags & TCP_HDR_FLAG_ACK) || (hdr->flags & TCP_HDR_FLAG_RST)) {
+    /* Free only on an acceptable RST, or on the ACK of this side's FIN: any
+     * earlier ACK leaves the FIN, and any data before it, unacknowledged.
+     */
+    bool rst = hdr->flags & TCP_HDR_FLAG_RST;
+    if (!rst && !tcp_seq_acceptable(conn, hdr, payload)) {
+        /* Includes a retransmitted FIN, one behind recv_next: ACK it again,
+         * since the peer evidently lost the first.
+         */
+        (void) tcp_send_bare_ack(conn, tmp);
+        return;
+    }
+    if (rst ? tcp_rst_acceptable(conn, hdr, tmp)
+            : tcp_acks_our_fin(conn, hdr, payload)) {
         pr_debug(STR("Received an ACK or RST (flags=%hhu) for a connection in "
                      "the LAST_ACK state (%s). Not responding. The connection "
                      "is deleted now.\n"),
@@ -2416,6 +2529,8 @@ static struct result tcp_handle_receive_fin_wait_1(struct tcp_conn *conn,
     assert(conn->state == TCP_CONN_STATE_FIN_WAIT_1);
 
     if (hdr->flags & TCP_HDR_FLAG_RST) {
+        if (!tcp_rst_acceptable(conn, hdr, tmp))
+            return result_ok();
         pr_debug(STR("Received RST for a connection in the FIN_WAIT_1 state "
                      "(%s). Not responding. The connection is deleted now.\n"),
                  tcp_conn_format(conn, &tmp));
@@ -2423,12 +2538,31 @@ static struct result tcp_handle_receive_fin_wait_1(struct tcp_conn *conn,
         return result_ok();
     }
 
-    if ((hdr->flags & TCP_HDR_FLAG_FIN) && (hdr->flags & TCP_HDR_FLAG_ACK)) {
-        tcp_set_state(conn, TCP_CONN_STATE_TIME_WAIT);
+    /* RFC 793 3.9: an unacceptable segment is answered with an ACK and
+     * otherwise ignored, its ACK included, so it cannot stop the FIN's
+     * retransmission while the state stays.
+     */
+    if (!tcp_seq_acceptable(conn, hdr, payload))
+        return tcp_send_bare_ack(conn, tmp);
 
+    /* RFC 793 3.9: an ACK of data not yet sent is answered and dropped, its
+     * payload included.
+     */
+    if ((hdr->flags & TCP_HDR_FLAG_ACK) &&
+        seq_gt(u32_from_net_u32(hdr->ack_num), conn->send_next))
+        return tcp_send_bare_ack(conn, tmp);
+
+    /* Advance only on what was really received: a FIN taken in order, and an
+     * ACK covering this side's FIN. Before, any FIN or ACK moved the state.
+     */
+    bool acked = tcp_acks_our_fin(conn, hdr, payload);
+    tcp_conn_update_send_state(conn, hdr, tsopt);
+    tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
+    bool fin = tcp_fin_consumed(conn);
+
+    if (fin && acked) {
+        tcp_set_state(conn, TCP_CONN_STATE_TIME_WAIT);
         tcp_conn_set_internal_timeout(conn);
-        tcp_conn_update_send_state(conn, hdr, tsopt);
-        tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
 
         pr_debug(STR("Received FIN + ACK for a connection in the FIN_WAIT_1 "
                      "state (%s). Responding with ACK. The connection is in "
@@ -2436,12 +2570,9 @@ static struct result tcp_handle_receive_fin_wait_1(struct tcp_conn *conn,
                  tcp_conn_format(conn, &tmp));
 
         return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
-    } else if (hdr->flags & TCP_HDR_FLAG_FIN) {
+    } else if (fin) {
         tcp_set_state(conn, TCP_CONN_STATE_CLOSING);
-
         tcp_conn_set_internal_timeout(conn);
-        tcp_conn_update_send_state(conn, hdr, tsopt);
-        tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
 
         pr_debug(STR("Received FIN for a connection in the FIN_WAIT_1 state "
                      "(%s). Responding with ACK. The connection is in the "
@@ -2449,24 +2580,19 @@ static struct result tcp_handle_receive_fin_wait_1(struct tcp_conn *conn,
                  tcp_conn_format(conn, &tmp));
 
         return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
-    } else if (hdr->flags & TCP_HDR_FLAG_ACK) {
+    } else if (acked) {
         tcp_set_state(conn, TCP_CONN_STATE_FIN_WAIT_2);
-
         tcp_conn_set_internal_timeout(conn);
-        tcp_conn_update_send_state(conn, hdr, tsopt);
-        tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
 
         pr_debug(STR("Received ACK for a connection in the FIN_WAIT_1 state "
                      "(%s). Not responding. The connection is in the "
                      "FIN_WAIT_2 state now.\n"),
                  tcp_conn_format(conn, &tmp));
-
-        return result_ok();
     }
 
-    /* Stay in the FIN_WAIT_1 state if neither an ACK, nor a FIN, nor both were
-     * received.
-     */
+    /* Otherwise stay in FIN_WAIT_1, and ACK data or a FIN out of order. */
+    if (payload.len > 0 || (hdr->flags & TCP_HDR_FLAG_FIN))
+        return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
     return result_ok();
 }
 
@@ -2481,6 +2607,8 @@ static struct result tcp_handle_receive_fin_wait_2(struct tcp_conn *conn,
     assert(conn->state == TCP_CONN_STATE_FIN_WAIT_2);
 
     if (hdr->flags & TCP_HDR_FLAG_RST) {
+        if (!tcp_rst_acceptable(conn, hdr, tmp))
+            return result_ok();
         pr_debug(STR("Received RST for a connection in the FIN_WAIT_2 state "
                      "(%s). Not responding. The connection is deleted now.\n"),
                  tcp_conn_format(conn, &tmp));
@@ -2494,8 +2622,12 @@ static struct result tcp_handle_receive_fin_wait_2(struct tcp_conn *conn,
     tcp_conn_update_send_state(conn, hdr, tsopt);
     tcp_conn_update_recv_state(conn, hdr, tsopt, payload, tmp);
 
-    if (!(hdr->flags & TCP_HDR_FLAG_FIN))
+    if (!tcp_fin_consumed(conn)) {
+        /* ACK data or a FIN out of order so the peer resends in order. */
+        if (payload.len > 0 || (hdr->flags & TCP_HDR_FLAG_FIN))
+            return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
         return result_ok();
+    }
 
     tcp_set_state(conn, TCP_CONN_STATE_TIME_WAIT);
     tcp_conn_set_internal_timeout(conn);
@@ -2511,6 +2643,7 @@ static struct result tcp_handle_receive_fin_wait_2(struct tcp_conn *conn,
 static void tcp_handle_receive_closing(struct tcp_conn *conn,
                                        struct tcp_header *hdr,
                                        struct tsopt tsopt,
+                                       struct byte_view payload,
                                        struct arena tmp)
 {
     assert(conn);
@@ -2518,6 +2651,8 @@ static void tcp_handle_receive_closing(struct tcp_conn *conn,
     assert(conn->state == TCP_CONN_STATE_CLOSING);
 
     if (hdr->flags & TCP_HDR_FLAG_RST) {
+        if (!tcp_rst_acceptable(conn, hdr, tmp))
+            return;
         pr_debug(STR("Received RST for a connection in the CLOSING state "
                      "(%s). Not responding. The connection is deleted now.\n"),
                  tcp_conn_format(conn, &tmp));
@@ -2525,7 +2660,11 @@ static void tcp_handle_receive_closing(struct tcp_conn *conn,
         return;
     }
 
-    if (!(hdr->flags & TCP_HDR_FLAG_ACK))
+    if (!tcp_seq_acceptable(conn, hdr, payload)) {
+        (void) tcp_send_bare_ack(conn, tmp); /* e.g. a retransmitted FIN */
+        return;
+    }
+    if (!tcp_acks_our_fin(conn, hdr, payload))
         return;
 
     tcp_set_state(conn, TCP_CONN_STATE_TIME_WAIT);
@@ -2550,6 +2689,8 @@ static struct result tcp_handle_receive_time_wait(struct tcp_conn *conn,
     assert(conn->state == TCP_CONN_STATE_TIME_WAIT);
 
     if (hdr->flags & TCP_HDR_FLAG_RST) {
+        if (!tcp_rst_acceptable(conn, hdr, tmp))
+            return result_ok();
         pr_debug(STR("Received RST for a connection in the TIME_WAIT state "
                      "(%s). Not responding. The connection is deleted now.\n"),
                  tcp_conn_format(conn, &tmp));
@@ -2810,7 +2951,7 @@ static struct result tcp_handle_packet_locked(struct byte_view segment,
         return tcp_send_segment_noqueue(conn, TCP_HDR_FLAG_ACK, conn->send_next,
                                         net_u16_from_u16(0), 0, sb, tmp);
     case TCP_CONN_STATE_LAST_ACK:
-        tcp_handle_receive_last_ack(conn, tcp_hdr, tmp);
+        tcp_handle_receive_last_ack(conn, tcp_hdr, payload, tmp);
         return result_ok();
     case TCP_CONN_STATE_FIN_WAIT_1:
         return tcp_handle_receive_fin_wait_1(conn, tcp_hdr, tsopt, payload,
@@ -2819,7 +2960,7 @@ static struct result tcp_handle_packet_locked(struct byte_view segment,
         return tcp_handle_receive_fin_wait_2(conn, tcp_hdr, tsopt, payload,
                                              tmp);
     case TCP_CONN_STATE_CLOSING:
-        tcp_handle_receive_closing(conn, tcp_hdr, tsopt, tmp);
+        tcp_handle_receive_closing(conn, tcp_hdr, tsopt, payload, tmp);
         return result_ok();
     case TCP_CONN_STATE_TIME_WAIT:
         return tcp_handle_receive_time_wait(conn, tcp_hdr, tsopt, payload, tmp);

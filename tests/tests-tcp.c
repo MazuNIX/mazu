@@ -897,3 +897,193 @@ static i32 test_tcp_retx_eagain_backoff(void)
     return rc;
 }
 DEFINE_SELFTEST(tcp_retx_eagain_backoff, test_tcp_retx_eagain_backoff);
+
+/* N5: blind RST and out-of-order FIN must not tear a connection down (RFC 793
+ * 3.9, RFC 5961). The connection expects seq 5000 with a 1000-byte window and
+ * has sent up to 2001, its FIN included where the state implies one.
+ */
+static void n5_conn_reset(struct tcp_conn *c, enum tcp_conn_state state)
+{
+    u32 gen = c->generation;
+    byte_array_set(byte_array_new((void *) c, sizeof(*c)), 0);
+    c->generation = gen;
+    c->is_used = true;
+    c->magic = TCP_MAGIC;
+    c->lock = (spinlock_t) SPINLOCK_INITIALIZER;
+    list_init(&c->hash_node);
+    list_init(&c->accept_queue);
+    list_init(&c->send_queue);
+    c->state = state;
+    c->internal_timeout = time_ms_new(TIME_MS_MAX);
+    c->host_addr = ipv4_addr_new(10, 0, 2, 15);
+    c->peer_addr = ipv4_addr_new(10, 0, 2, 2);
+    c->host_port = 80;
+    c->peer_port = 40100;
+    c->mss = TCP_CONN_DEFAULT_MSS;
+    c->rto = 200;
+    c->recv_next = 5000;
+    c->recv_window_size_real = 1000;
+    c->challenge_ack_ms = TCP_NEVER_MS;
+    c->send_unack = 2000;
+    c->send_next = 2001;
+}
+
+/* Free what the handlers queued (their ACKs queue a buffer even when the send
+ * fails), before the connection is reset again or released.
+ */
+static void n5_conn_drain(struct tcp_conn *c)
+{
+    struct send_buf_queue *sbq;
+    list_for_each_entry_safe (&c->send_queue, sbq, struct send_buf_queue,
+                              link) {
+        list_del(&sbq->link);
+        tcp_free_sbq_and_sb(sbq);
+    }
+}
+
+static struct tcp_header n5_hdr(u8 flags, u32 seq, u32 ack)
+{
+    struct tcp_header h = {0};
+    h.flags = flags;
+    h.seq_num = net_u32_from_u32(seq);
+    h.ack_num = net_u32_from_u32(ack);
+    return h;
+}
+
+static i32 n5_rst_body(struct tcp_conn *c)
+{
+    static u8 tmp_mem[4096];
+    struct arena tmp = arena_new(byte_array_new(tmp_mem, sizeof(tmp_mem)));
+    struct tsopt ts = {0};
+    struct byte_view none = byte_view_new(NULL, 0);
+
+    /* In the window but not at recv_next: a challenge ACK, sent once per
+     * interval and never queued for retransmission, and no state change.
+     */
+    n5_conn_reset(c, TCP_CONN_STATE_ESTABLISHED);
+    struct tcp_header h = n5_hdr(TCP_HDR_FLAG_RST, 5100, 0);
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_ESTABLISHED, 1);
+    SELFTEST_ASSERT(c->challenge_ack_ms != TCP_NEVER_MS, 7);
+    u64 first_challenge = c->challenge_ack_ms;
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->challenge_ack_ms == first_challenge, 8);
+    SELFTEST_ASSERT(list_empty(&c->send_queue), 9);
+
+    /* Outside the window: ignored. */
+    h = n5_hdr(TCP_HDR_FLAG_RST, 5000 + 100000, 0);
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_ESTABLISHED, 2);
+
+    /* Exactly at recv_next: the connection resets. */
+    h = n5_hdr(TCP_HDR_FLAG_RST, 5000, 0);
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_RESET, 3);
+
+    /* LAST_ACK frees only on the ACK of its FIN, not on an earlier ACK. */
+    n5_conn_drain(c);
+    n5_conn_reset(c, TCP_CONN_STATE_LAST_ACK);
+    __atomic_fetch_add(&global_tcp_stats_n_connections, 1, __ATOMIC_RELAXED);
+    h = n5_hdr(TCP_HDR_FLAG_ACK, 5000, 2000);
+    tcp_handle_receive_last_ack(c, &h, none, tmp);
+    SELFTEST_ASSERT(c->is_used && c->state == TCP_CONN_STATE_LAST_ACK, 4);
+    h = n5_hdr(TCP_HDR_FLAG_RST, 5100, 0);
+    tcp_handle_receive_last_ack(c, &h, none, tmp);
+    SELFTEST_ASSERT(c->is_used, 5);
+    /* The right ACK but a sequence number outside the window: ignored. */
+    h = n5_hdr(TCP_HDR_FLAG_ACK, 5000 + 100000, 2001);
+    tcp_handle_receive_last_ack(c, &h, none, tmp);
+    SELFTEST_ASSERT(c->is_used, 10);
+    n5_conn_drain(c);
+    h = n5_hdr(TCP_HDR_FLAG_ACK, 5000, 2001);
+    tcp_handle_receive_last_ack(c, &h, none, tmp);
+    SELFTEST_ASSERT(!c->is_used, 6);
+    c->is_used = true; /* test_with_conn_slot releases it */
+    return 0;
+}
+
+/* The handlers send ACKs; route them into the N3 mock, which fails the route
+ * lookup, so nothing leaves and the routing table does not matter.
+ */
+static i32 n5_with_mock_ops(i32 (*body)(struct tcp_conn *))
+{
+    static const struct net_ops mock = {
+        .current_ms = time_current_ms,
+        .rdtime = time_rdtime,
+        .timebase_freq = time_get_timebase_freq,
+        .ip_send = n3_ip_send_eagain,
+        .ip_route_addr = n3_route_addr,
+        .ip_route_mtu = n3_route_mtu,
+    };
+    u64 flags = spin_lock_irqsave(&tcp_pool_lock);
+    const struct net_ops *saved = tcp_net_ops;
+    tcp_net_ops = &mock;
+    spin_unlock_irqrestore(&tcp_pool_lock, flags);
+    i32 rc = test_with_conn_slot(body);
+    flags = spin_lock_irqsave(&tcp_pool_lock);
+    tcp_net_ops = saved;
+    spin_unlock_irqrestore(&tcp_pool_lock, flags);
+    return rc;
+}
+
+static i32 test_tcp_rst_out_of_window_ignored(void)
+{
+    return n5_with_mock_ops(n5_rst_body);
+}
+DEFINE_SELFTEST(tcp_rst_out_of_window_ignored,
+                test_tcp_rst_out_of_window_ignored);
+
+static i32 n5_fin_body(struct tcp_conn *c)
+{
+    static u8 tmp_mem[4096];
+    struct arena tmp = arena_new(byte_array_new(tmp_mem, sizeof(tmp_mem)));
+    struct tsopt ts = {0};
+    struct byte_view none = byte_view_new(NULL, 0);
+
+    /* A FIN ahead of recv_next is not consumed: stay ESTABLISHED. */
+    n5_conn_reset(c, TCP_CONN_STATE_ESTABLISHED);
+    struct tcp_header h =
+        n5_hdr(TCP_HDR_FLAG_FIN | TCP_HDR_FLAG_ACK, 5010, 2000);
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_ESTABLISHED, 1);
+    SELFTEST_ASSERT(c->recv_next == 5000, 2);
+
+    /* A stale FIN just behind recv_next is not consumed either. */
+    h = n5_hdr(TCP_HDR_FLAG_FIN | TCP_HDR_FLAG_ACK, 4999, 2000);
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_ESTABLISHED, 8);
+    SELFTEST_ASSERT(c->recv_next == 5000, 9);
+
+    /* In order: consumed, CLOSE_WAIT. */
+    h = n5_hdr(TCP_HDR_FLAG_FIN | TCP_HDR_FLAG_ACK, 5000, 2000);
+    (void) tcp_handle_receive_established(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_CLOSE_WAIT, 3);
+    SELFTEST_ASSERT(c->recv_next == 5001, 4);
+
+    /* FIN_WAIT_1: an ACK short of the FIN, or an out-of-order FIN, must not
+     * advance; the ACK of the FIN moves to FIN_WAIT_2.
+     */
+    n5_conn_drain(c);
+    n5_conn_reset(c, TCP_CONN_STATE_FIN_WAIT_1);
+    h = n5_hdr(TCP_HDR_FLAG_ACK, 5000, 2000);
+    (void) tcp_handle_receive_fin_wait_1(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_FIN_WAIT_1, 5);
+    h = n5_hdr(TCP_HDR_FLAG_FIN, 5010, 0);
+    (void) tcp_handle_receive_fin_wait_1(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_FIN_WAIT_1, 6);
+    h = n5_hdr(TCP_HDR_FLAG_ACK, 5000, 2500); /* acks data never sent */
+    (void) tcp_handle_receive_fin_wait_1(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_FIN_WAIT_1, 10);
+    SELFTEST_ASSERT(c->send_unack == 2000, 11);
+    h = n5_hdr(TCP_HDR_FLAG_ACK, 5000, 2001);
+    (void) tcp_handle_receive_fin_wait_1(c, &h, ts, none, tmp);
+    SELFTEST_ASSERT(c->state == TCP_CONN_STATE_FIN_WAIT_2, 7);
+    n5_conn_drain(c);
+    return 0;
+}
+
+static i32 test_tcp_fin_ooo_not_accepted(void)
+{
+    return n5_with_mock_ops(n5_fin_body);
+}
+DEFINE_SELFTEST(tcp_fin_ooo_not_accepted, test_tcp_fin_ooo_not_accepted);
