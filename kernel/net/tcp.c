@@ -1517,7 +1517,7 @@ static struct result tcp_send_segment_noqueue_raw(struct ipv4_addr host_addr,
      * interface. If it changed (DHCP renewal / reconfiguration), force RST so
      * the peer tears down cleanly instead of keeping a half-open session.
      */
-    struct result_ipv4_addr iface_res = ipv4_route_interface_addr(peer_addr);
+    struct result_ipv4_addr iface_res = tcp_net_ops->ip_route_addr(peer_addr);
     if (iface_res.is_error)
         return result_error(iface_res.code);
     if (!ipv4_addr_is_equal(result_ipv4_addr_checked(iface_res), host_addr)) {
@@ -1684,15 +1684,19 @@ static struct result tcp_poll_retransmit_conn(struct tcp_conn *conn,
                 return result_ok();
             }
             struct send_buf probe_sb = send_buf_new(tmp);
+            /* A failed send counts as a probe, as for retransmits below. */
             struct result ka_res = tcp_send_segment_noqueue(
                 conn, TCP_HDR_FLAG_ACK, conn->send_next - 1,
                 net_u16_from_u16(0), 0, probe_sb, tmp);
-            if (ka_res.is_error)
-                return ka_res;
             conn->keepalive_probes++;
             conn->last_activity_ms = now_ms;
-            pr_debug(STR("Keep-alive probe #%u sent (%s)\n"),
-                     conn->keepalive_probes, tcp_conn_format(conn, &tmp));
+            if (ka_res.is_error)
+                pr_debug(STR("Keep-alive probe #%u not sent (%s): error %d\n"),
+                         conn->keepalive_probes, tcp_conn_format(conn, &tmp),
+                         ka_res.code);
+            else
+                pr_debug(STR("Keep-alive probe #%u sent (%s)\n"),
+                         conn->keepalive_probes, tcp_conn_format(conn, &tmp));
         }
     }
 
@@ -1711,9 +1715,8 @@ static struct result tcp_poll_retransmit_conn(struct tcp_conn *conn,
             struct result persist_res = tcp_send_segment_noqueue(
                 conn, first->flags, first->seq_num, first->checksum, first->len,
                 first->sb, tmp);
-            if (persist_res.is_error)
-                return persist_res;
-            pr_debug(STR("Zero-window persist probe sent (%s)\n"),
+            pr_debug(STR("Zero-window persist probe %s (%s)\n"),
+                     persist_res.is_error ? STR("not sent") : STR("sent"),
                      tcp_conn_format(conn, &tmp));
         }
         /* Reset persist timer to avoid empty-SBQ probe spam. */
@@ -1722,31 +1725,9 @@ static struct result tcp_poll_retransmit_conn(struct tcp_conn *conn,
 
     list_for_each_entry_safe (&conn->send_queue, sbq, struct send_buf_queue,
                               link) {
-        if (sbq->n_transmissions > 8) {
-            if (tcp_conn_needs_user_close(conn)) {
-                tcp_set_state(conn, TCP_CONN_STATE_RESET);
-                TCP_NOTIFY(conn, on_disconnect);
-                pr_debug(STR("Exceeded maximum number of retransmissions "
-                             "(%s). Sending a reset.\n"),
-                         tcp_conn_format(conn, &tmp));
-                tcp_send_segment_noqueue(conn, TCP_HDR_FLAG_RST, sbq->seq_num,
-                                         sbq->checksum, sbq->len, sbq->sb, tmp);
-            } else {
-                /* The connection is in a state where it is not accessible by
-                 * the user. Delete the connection.
-                 */
-                pr_debug(STR("Exceeded maximum number of retransmissions "
-                             "(%s). Deleted connection.\n"),
-                         tcp_conn_format(conn, &tmp));
-                tcp_free_conn(conn);
-            }
-
-            return result_ok();
-        }
-
         /* Remove the buffer from the retransmission queue if the cumulative ACK
          * number received is greater than the last ACK number required by the
-         * buffer. Alternatively, give up after a few retries.
+         * buffer.
          */
         if (seq_geq(conn->send_unack, sbq->required_ack)) {
             printk(KERN_VERBOSE, STR("Freeing sbq 0x%lx seq_num=%ld\n"), &sbq,
@@ -1758,6 +1739,33 @@ static struct result tcp_poll_retransmit_conn(struct tcp_conn *conn,
 
         struct time_ms now = tcp_net_ops->current_ms();
         if (now.ms >= sbq->last_try.ms + sbq->retry_after.ms) {
+            /* Give up only once the last retry's own backoff has run out
+             * unacknowledged. Checking on every pass let any other due timer
+             * (keep-alive, a later segment) reset the connection before that
+             * retry could be answered.
+             */
+            if (sbq->n_transmissions > 8) {
+                if (tcp_conn_needs_user_close(conn)) {
+                    tcp_set_state(conn, TCP_CONN_STATE_RESET);
+                    TCP_NOTIFY(conn, on_disconnect);
+                    pr_debug(STR("Exceeded maximum number of retransmissions "
+                                 "(%s). Sending a reset.\n"),
+                             tcp_conn_format(conn, &tmp));
+                    tcp_send_segment_noqueue(conn, TCP_HDR_FLAG_RST,
+                                             sbq->seq_num, sbq->checksum,
+                                             sbq->len, sbq->sb, tmp);
+                } else {
+                    /* The connection is in a state where it is not accessible
+                     * by the user. Delete the connection.
+                     */
+                    pr_debug(STR("Exceeded maximum number of retransmissions "
+                                 "(%s). Deleted connection.\n"),
+                             tcp_conn_format(conn, &tmp));
+                    tcp_free_conn(conn);
+                }
+
+                return result_ok();
+            }
             printk(KERN_VERBOSE,
                    STR("(%s) Retransmitting datagram seq_num=%ld "
                        "required_ack=%u n_transmissions=%ld now=%lu "
@@ -1767,20 +1775,29 @@ static struct result tcp_poll_retransmit_conn(struct tcp_conn *conn,
                    seq_num_relative(conn, sbq->required_ack),
                    sbq->n_transmissions, now.ms, sbq->last_try.ms,
                    sbq->retry_after.ms);
+
+            /* A send that failed (an ARP miss, a full TX ring, no route) still
+             * counts as an attempt and backs off. Returning early left this
+             * timer expired at the heap root, so the poll task spun without
+             * sleeping and never reached the retransmission cap.
+             */
             struct result res =
                 tcp_send_segment_noqueue(conn, sbq->flags, sbq->seq_num,
                                          sbq->checksum, sbq->len, sbq->sb, tmp);
-            if (res.is_error)
-                return res;
             sbq->n_transmissions++;
             sbq->retry_after = time_ms_new(sbq->retry_after.ms * 2);
             sbq->last_try = now;
             tcp_timer_hint(now.ms + sbq->retry_after.ms);
-            __atomic_fetch_add(&global_tcp_stats_retransmits, 1,
-                               __ATOMIC_RELAXED);
-            conn->stats_retransmits++;
-            conn->stats_pkts_sent++;
-            conn->stats_bytes_sent += sbq->len;
+            if (res.is_error) {
+                pr_debug(STR("(%s) Retransmission not sent: error %d\n"),
+                         tcp_conn_format(conn, &tmp), res.code);
+            } else {
+                __atomic_fetch_add(&global_tcp_stats_retransmits, 1,
+                                   __ATOMIC_RELAXED);
+                conn->stats_retransmits++;
+                conn->stats_pkts_sent++;
+                conn->stats_bytes_sent += sbq->len;
+            }
 
             /* Notify congestion control of RTO once per loss epoch. Guard: cwnd
              * == mss means the window already collapsed for this epoch; no need
@@ -1873,16 +1890,23 @@ static u64 tcp_conn_next_event_ms(struct tcp_conn *conn)
         }
     }
 
-    /* Retransmit timers: earliest unacknowledged segment due for retry. */
+    /* Retransmit timer: the oldest unacknowledged segment, the only one
+     * tcp_poll_retransmit_conn retries (RFC 6298 keeps one timer). Taking the
+     * earliest deadline of any queued segment let a later segment's deadline
+     * pass while the oldest was still backing off; the handler then did
+     * nothing, the root stayed expired, and the poll loop spun under
+     * tcp_pool_lock.
+     */
     list_for_each_entry_safe (&conn->send_queue, sbq, struct send_buf_queue,
                               link) {
-        if (!seq_geq(conn->send_unack, sbq->required_ack)) {
-            u64 retx_fire = sbq->last_try.ms + sbq->retry_after.ms;
-            if (retx_fire < sbq->last_try.ms)
-                retx_fire = TIME_MS_MAX; /* overflow */
-            if (retx_fire < next)
-                next = retx_fire;
-        }
+        if (seq_geq(conn->send_unack, sbq->required_ack))
+            continue; /* acknowledged: freed on the next service */
+        u64 retx_fire = sbq->last_try.ms + sbq->retry_after.ms;
+        if (retx_fire < sbq->last_try.ms)
+            retx_fire = TIME_MS_MAX; /* overflow */
+        if (retx_fire < next)
+            next = retx_fire;
+        break;
     }
 
     return next;

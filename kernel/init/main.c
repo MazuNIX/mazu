@@ -441,7 +441,11 @@ static void task_tcp_poll_retransmit(void *ctx_ptr __unused)
          */
         u64 now_ms = time_current_ms().ms;
         u64 next_ms = tcp_timer_next_ms();
-        u64 wait_ms = (next_ms > now_ms) ? (next_ms - now_ms) : 0;
+
+        /* At least 1 ms: sleep_ms(0) only yields, so a timer that stays expired
+         * would keep this HIGH-priority task spinning.
+         */
+        u64 wait_ms = (next_ms > now_ms) ? (next_ms - now_ms) : 1;
         if (wait_ms > 200)
             wait_ms = 200;
         sleep_ms(time_ms_new(wait_ms));

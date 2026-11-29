@@ -732,3 +732,168 @@ static i32 test_tcp_send_max_segment_fits(void)
     return test_with_conn_slot(tcp_send_max_segment_body);
 }
 DEFINE_SELFTEST(tcp_send_max_segment_fits, test_tcp_send_max_segment_fits);
+
+/* N3: a retransmission whose send fails (here the mocked route lookup, as an
+ * ARP miss or a full TX ring would) must still count as an attempt and back
+ * off, the next due connection must still be serviced in the same poll, and the
+ * connection must reach RESET at the retransmission cap instead of keeping the
+ * poll task spinning.
+ */
+static struct time_ms n3_now;
+
+static struct time_ms n3_current_ms(void)
+{
+    return n3_now;
+}
+
+/* The send fails at the route lookup, through tcp_net_ops, so no packet leaves
+ * and the result does not depend on the routing table.
+ */
+static struct result n3_ip_send_eagain(struct ipv4_addr dest __unused,
+                                       u8 proto __unused,
+                                       struct send_buf sb __unused,
+                                       struct arena tmp __unused)
+{
+    return result_error(EAGAIN);
+}
+
+static struct result_ipv4_addr n3_route_addr(struct ipv4_addr dest __unused)
+{
+    return result_ipv4_addr_error(EHOSTUNREACH);
+}
+
+static struct result_sz n3_route_mtu(struct ipv4_addr dest __unused)
+{
+    return result_sz_ok(1500);
+}
+
+/* An ESTABLISHED connection with one segment queued, due for retransmission 100
+ * ms after now. Caller holds tcp_pool_lock.
+ */
+static struct tcp_conn *n3_conn_new(u16 port)
+{
+    struct tcp_conn *c = test_claim_conn_slot();
+    if (!c)
+        return NULL;
+    struct send_buf_queue *sbq = tcp_alloc_sbq_and_sb();
+    if (!sbq) {
+        c->is_used = false;
+        return NULL;
+    }
+    u32 gen = c->generation;
+    byte_array_set(byte_array_new((void *) c, sizeof(*c)), 0);
+    c->generation = gen;
+    c->is_used = true;
+    c->magic = TCP_MAGIC;
+    c->lock = (spinlock_t) SPINLOCK_INITIALIZER;
+    list_init(&c->hash_node);
+    list_init(&c->accept_queue);
+    list_init(&c->send_queue);
+    c->state = TCP_CONN_STATE_ESTABLISHED;
+    c->internal_timeout = time_ms_new(TIME_MS_MAX); /* none armed */
+    c->host_addr = ipv4_addr_new(10, 0, 2, 15);
+    c->peer_addr = ipv4_addr_new(10, 0, 2, 2);
+    c->host_port = 80;
+    c->peer_port = port;
+    c->mss = TCP_CONN_DEFAULT_MSS;
+    c->rto = 100;
+    c->send_unack = 1000;
+    c->send_next = 1001;
+    c->last_activity_ms = n3_now.ms;
+
+    sbq->seq_num = 1000;
+    sbq->required_ack = 1001;
+    sbq->flags = TCP_HDR_FLAG_ACK;
+    sbq->checksum = net_u16_from_u16(0);
+    sbq->len = 0;
+    sbq->n_transmissions = 1;
+    sbq->last_try = n3_now;
+    sbq->retry_after = time_ms_new(100);
+    list_add_tail(&c->send_queue, &sbq->link);
+    return c;
+}
+
+static void n3_conn_free(struct tcp_conn *c)
+{
+    if (!c)
+        return;
+    struct send_buf_queue *sbq;
+    list_for_each_entry_safe (&c->send_queue, sbq, struct send_buf_queue,
+                              link) {
+        list_del(&sbq->link);
+        tcp_free_sbq_and_sb(sbq);
+    }
+    c->is_used = false;
+}
+
+static sz n3_tries(struct tcp_conn *c)
+{
+    if (list_empty(&c->send_queue))
+        return 0;
+    return __container_of(c->send_queue.next, struct send_buf_queue, link)
+        ->n_transmissions;
+}
+
+static i32 n3_body(struct tcp_conn *a, struct tcp_conn *b, struct arena tmp)
+{
+    /* Both due: one poll must try both, and count each failed try. */
+    n3_now = time_ms_new(n3_now.ms + 100);
+    (void) tcp_poll_retransmit_locked(tmp);
+    SELFTEST_ASSERT(n3_tries(a) == 2 && n3_tries(b) == 2, 4);
+
+    /* Backed off: polling again at the same instant tries nothing. */
+    (void) tcp_poll_retransmit_locked(tmp);
+    SELFTEST_ASSERT(n3_tries(a) == 2 && n3_tries(b) == 2, 5);
+
+    /* Keep failing: both reach the cap and RESET. */
+    for (i32 i = 0; i < 40; i++) {
+        if (a->state == TCP_CONN_STATE_RESET &&
+            b->state == TCP_CONN_STATE_RESET)
+            break;
+        n3_now = time_ms_new(n3_now.ms + 60000);
+        a->last_activity_ms = n3_now.ms; /* keep keep-alive out of it */
+        b->last_activity_ms = n3_now.ms;
+        (void) tcp_poll_retransmit_locked(tmp);
+    }
+    SELFTEST_ASSERT(a->state == TCP_CONN_STATE_RESET, 6);
+    SELFTEST_ASSERT(b->state == TCP_CONN_STATE_RESET, 7);
+    return 0;
+}
+
+static i32 test_tcp_retx_eagain_backoff(void)
+{
+    static u8 tmp_mem[8192];
+    struct arena tmp = arena_new(byte_array_new(tmp_mem, sizeof(tmp_mem)));
+    const struct net_ops mock = {
+        .current_ms = n3_current_ms,
+        .rdtime = time_rdtime,
+        .timebase_freq = time_get_timebase_freq,
+        .ip_send = n3_ip_send_eagain,
+        .ip_route_addr = n3_route_addr,
+        .ip_route_mtu = n3_route_mtu,
+    };
+    const struct net_ops *saved = tcp_net_ops;
+    n3_now = time_ms_new(1000000);
+
+    u64 flags = spin_lock_irqsave(&tcp_pool_lock);
+    tcp_net_ops = &mock;
+
+    /* The poll walks the whole table with a clock jumping by minutes, so it
+     * must not find anyone else's connection to retransmit, reset or free.
+     */
+    i32 rc = 0;
+    for (sz i = 0; i < TCP_CONN_MAX_NUM; i++)
+        if (global_tcp_conn_table[i].is_used)
+            rc = 2;
+    struct tcp_conn *a = rc ? NULL : n3_conn_new(40001);
+    struct tcp_conn *b = rc ? NULL : n3_conn_new(40002);
+    if (!rc)
+        rc = (a && b) ? n3_body(a, b, tmp) : 1;
+    n3_conn_free(a);
+    n3_conn_free(b);
+    tcp_net_ops = saved;
+    tcp_heap_rebuild();
+    spin_unlock_irqrestore(&tcp_pool_lock, flags);
+    return rc;
+}
+DEFINE_SELFTEST(tcp_retx_eagain_backoff, test_tcp_retx_eagain_backoff);
