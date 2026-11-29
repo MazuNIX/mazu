@@ -1087,11 +1087,15 @@ static i64 sys_sched_setaffinity(struct trap_frame *tf, struct sched_task *td)
          * thread-group leader (POSIX sched_setaffinity semantics).
          */
         u64 pflags = proc_table_lock_irqsave();
-        struct proc *p = proc_find_locked(pid);
-        struct sched_task *leader = proc_thread_group_leader(p);
+        /* A task proc_exit detached has no process and no authority. */
+        const struct proc *self = td ? td->proc : NULL;
+        i64 err = -(i64) EPERM;
+        struct proc *p =
+            self ? proc_find_controllable_locked(self, pid, NULL, &err) : NULL;
+        struct sched_task *leader = p ? proc_thread_group_leader(p) : NULL;
         if (!leader) {
             proc_table_unlock_irqrestore(pflags);
-            return -(i64) ESRCH;
+            return p ? -(i64) ESRCH : err;
         }
         target = leader;
         __atomic_store_n(&target->td_affinity, affinity, __ATOMIC_RELEASE);
@@ -2812,35 +2816,63 @@ static i64 sys_sched_getparam(struct trap_frame *tf __unused,
 
 /* Signals (item 16) */
 
-static i64 sys_kill_h(struct trap_frame *tf, struct sched_task *td __unused)
+/* Find the target of a signal syscall and check the caller may signal it.
+ * Returns NULL with *err set to ESRCH or EPERM. On success *generation is the
+ * target's generation, so delivery can skip a process that reused the slot
+ * meanwhile. Every syscall comes from a user task, so a task without a process
+ * is one proc_exit detached mid-syscall, not the kernel: it gets EPERM rather
+ * than the kernel's license to signal anyone. td->proc is read under
+ * proc_table_lock, under which proc_exit detaches.
+ */
+static struct proc *signal_target(struct sched_task *td,
+                                  u16 pid,
+                                  u32 *generation,
+                                  i64 *err)
+{
+    u64 flags = proc_table_lock_irqsave();
+    const struct proc *self = td ? td->proc : NULL;
+    struct proc *target = NULL;
+    if (self)
+        target = proc_find_controllable_locked(self, pid, generation, err);
+    else
+        *err = -(i64) EPERM;
+    proc_table_unlock_irqrestore(flags);
+    return target;
+}
+
+static i64 sys_kill_h(struct trap_frame *tf, struct sched_task *td)
 {
     u16 pid = (u16) tf->a0;
     i32 signo = (i32) tf->a1;
 
-    struct proc *target = proc_find(pid);
+    u32 generation;
+    i64 err;
+    struct proc *target = signal_target(td, pid, &generation, &err);
     if (!target)
-        return -(i64) ESRCH;
+        return err;
 
     if (signo == 0)
-        return 0; /* existence check only */
+        return 0; /* existence and permission check only */
 
-    return (i64) signal_send(target, signo);
+    return (i64) signal_send_generation(target, generation, signo);
 }
 
-static i64 sys_sigqueue_h(struct trap_frame *tf, struct sched_task *td __unused)
+static i64 sys_sigqueue_h(struct trap_frame *tf, struct sched_task *td)
 {
     u16 pid = (u16) tf->a0;
     i32 signo = (i32) tf->a1;
     u64 value = tf->a2;
 
-    struct proc *target = proc_find(pid);
+    u32 generation;
+    i64 err;
+    struct proc *target = signal_target(td, pid, &generation, &err);
     if (!target)
-        return -(i64) ESRCH;
+        return err;
 
     if (signo == 0)
         return 0;
 
-    return (i64) signal_queue_send(target, signo, value);
+    return (i64) signal_queue_send_generation(target, generation, signo, value);
 }
 
 /* Forward declaration; defined alongside the other thread syscalls later in the
@@ -3732,7 +3764,14 @@ static i64 sys_sched_setscheduler_h(struct trap_frame *tf,
         return (i64) SCHED_FIFO;
     }
     u64 pflags = proc_table_lock_irqsave();
-    struct proc *target_proc = proc_find_locked(pid);
+
+    /* Reread td->proc under the lock: proc_exit may have detached td since the
+     * check above, and a NULL source would mean the kernel.
+     */
+    const struct proc *self = td->proc;
+    i64 err = -(i64) EPERM;
+    struct proc *target_proc =
+        self ? proc_find_controllable_locked(self, pid, NULL, &err) : NULL;
     struct sched_task *target =
         target_proc ? proc_thread_group_leader(target_proc) : NULL;
     if (target) {
@@ -3741,7 +3780,7 @@ static i64 sys_sched_setscheduler_h(struct trap_frame *tf,
     }
     proc_table_unlock_irqrestore(pflags);
     if (!target)
-        return -(i64) ESRCH;
+        return target_proc ? -(i64) ESRCH : err;
     return (i64) SCHED_FIFO;
 }
 

@@ -63,6 +63,7 @@ static i32 selftest_cap_transfer_revokes_child_dups(void)
     struct proc *child = proc_alloc();
     assert(parent);
     assert(child);
+    proc_test_link(child, parent);
 
     struct pipe *pipe = pipe_alloc();
     assert(pipe);
@@ -78,8 +79,18 @@ static i32 selftest_cap_transfer_revokes_child_dups(void)
     assert(cap_fd_is_valid(child, 3));
     i64 child_token = cap_get_token(child, 3, CAP_TYPE_FD);
     assert(child_token > 0);
-    assert(cap_transfer(child, parent->pid, (u64) child_token,
+
+    /* The child's copy lacks GRANT, so even its own child cannot get it, and
+     * the parent is no descendant of the child at all.
+     */
+    struct proc *grandchild = proc_alloc();
+    assert(grandchild);
+    proc_test_link(grandchild, child);
+    assert(cap_transfer(child, grandchild->pid, (u64) child_token,
                         CAP_RIGHT_READ) == -(i64) EACCES);
+    assert(cap_transfer(child, parent->pid, (u64) child_token,
+                        CAP_RIGHT_READ) == -(i64) EPERM);
+    proc_free(grandchild);
 
     assert(cap_dup_fd(child, 3, 4, true) == 4);
     assert(cap_fd_is_valid(child, 4));
@@ -127,6 +138,7 @@ static i32 selftest_cap_revoke_preserves_unrelated_aliases(void)
     struct proc *child = proc_alloc();
     assert(parent);
     assert(child);
+    proc_test_link(child, parent);
 
     struct pipe *pipe = pipe_alloc();
     assert(pipe);
@@ -193,6 +205,7 @@ static i32 selftest_cap_revoke_delegate_revokes_spawned_child(void)
     assert(donor);
     assert(parent);
     assert(child);
+    proc_test_link(parent, donor);
 
     struct pipe *pipe = pipe_alloc();
     assert(pipe);
@@ -414,10 +427,8 @@ DEFINE_SELFTEST(cap_mqueue_token_drop, selftest_cap_mqueue_token_drop);
 static struct proc *p2_child_of(struct proc *parent)
 {
     struct proc *c = alloc_running_proc();
-    if (c) {
-        c->parent_pid = parent->pid;
-        c->parent_generation = parent->generation;
-    }
+    if (c)
+        proc_test_link(c, parent);
     return c;
 }
 

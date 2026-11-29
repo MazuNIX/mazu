@@ -80,8 +80,7 @@ static i32 selftest_proc_wait_matches_generation(void)
     struct proc *child = alloc_running_proc();
     SELFTEST_ASSERT(child, 3);
     SELFTEST_ASSERT(proc_slot(stale) < proc_slot(child), 4);
-    child->parent_pid = parent->pid;
-    child->parent_generation = parent->generation;
+    proc_test_link(child, parent);
     child->exit_code = 42;
     u16 child_pid = child->pid;
     proc_set_state(child, PROC_STATE_ZOMBIE);
@@ -198,14 +197,12 @@ static i32 selftest_proc_reparent_orphan(void)
 
     struct proc *c1 = proc_alloc();
     assert(c1);
-    c1->parent_pid = parent->pid;
-    c1->parent_generation = parent->generation;
+    proc_test_link(c1, parent);
     proc_set_state(c1, PROC_STATE_RUNNING);
 
     struct proc *c2 = proc_alloc();
     assert(c2);
-    c2->parent_pid = parent->pid;
-    c2->parent_generation = parent->generation;
+    proc_test_link(c2, parent);
     proc_set_state(c2, PROC_STATE_RUNNING);
 
     assert(test_count_children(parent) == 2);
@@ -246,8 +243,7 @@ static i32 selftest_proc_reparent_zombie(void)
 
     struct proc *child = proc_alloc();
     assert(child);
-    child->parent_pid = parent->pid;
-    child->parent_generation = parent->generation;
+    proc_test_link(child, parent);
     proc_set_state(child, PROC_STATE_RUNNING);
     proc_set_state(child, PROC_STATE_ZOMBIE); /* child died first */
     u16 child_pid = child->pid;
@@ -324,8 +320,7 @@ static i32 selftest_proc_exit_lifecycle(void)
 
     struct proc *child = proc_alloc();
     assert(child);
-    child->parent_pid = parent->pid;
-    child->parent_generation = parent->generation;
+    proc_test_link(child, parent);
     proc_set_state(child, PROC_STATE_RUNNING);
 
     u16 child_pid = child->pid;
@@ -365,8 +360,7 @@ static i32 selftest_proc_slot_reuse(void)
 
     struct proc *child = proc_alloc();
     assert(child);
-    child->parent_pid = parent->pid;
-    child->parent_generation = parent->generation;
+    proc_test_link(child, parent);
     proc_set_state(child, PROC_STATE_RUNNING);
 
     u32 gen = child->generation;
@@ -534,8 +528,7 @@ static i32 selftest_proc_wait_last_child_wakes_all(void)
     SELFTEST_ASSERT(parent, 1);
     struct proc *child = alloc_running_proc();
     SELFTEST_ASSERT(child, 2);
-    child->parent_pid = parent->pid;
-    child->parent_generation = parent->generation;
+    proc_test_link(child, parent);
 
     wait_pair_parent = parent;
     wait_pair_done = 0;
@@ -572,8 +565,7 @@ static i32 selftest_proc_wait_commit_failure_keeps_zombie(void)
     SELFTEST_ASSERT(parent, 1);
     struct proc *child = alloc_running_proc();
     SELFTEST_ASSERT(child, 2);
-    child->parent_pid = parent->pid;
-    child->parent_generation = parent->generation;
+    proc_test_link(child, parent);
     child->exit_code = 5;
     u16 child_pid = child->pid;
     proc_set_state(child, PROC_STATE_ZOMBIE);

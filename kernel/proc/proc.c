@@ -396,18 +396,24 @@ void proc_close_fd(struct proc *p, i32 fd)
     (void) cap_close_fd(p, fd);
 }
 
+/* The table slot of p's live parent, matched by pid and generation, or PROC_MAX
+ * if it has none. Caller holds proc_table_lock.
+ */
+static sz proc_parent_slot_locked(const struct proc *p)
+{
+    for (sz i = 0; i < PROC_MAX; i++) {
+        if (proc_table[i].state != PROC_STATE_FREE &&
+            proc_child_matches_parent(p, &proc_table[i]))
+            return i;
+    }
+    return PROC_MAX;
+}
+
 void proc_free(struct proc *p)
 {
     assert(p);
-    sz parent_slot = PROC_MAX;
     u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_child_matches_parent(p, &proc_table[i])) {
-            parent_slot = i;
-            break;
-        }
-    }
+    sz parent_slot = proc_parent_slot_locked(p);
     proc_free_locked(p);
     proc_table_unlock_irqrestore(flags);
 
@@ -426,6 +432,43 @@ struct proc *proc_find_locked(u16 pid)
             return &proc_table[i];
     }
     return NULL;
+}
+
+/* Whether src is dst or one of its ancestors. A parent chain is at most
+ * PROC_MAX long; the bound also stops a cycle that stale parent links could
+ * form. Caller holds proc_table_lock.
+ */
+static bool proc_is_ancestor_locked(const struct proc *src,
+                                    const struct proc *dst)
+{
+    const struct proc *cur = dst;
+    for (sz depth = 0; cur && depth <= PROC_MAX; depth++) {
+        if (cur == src)
+            return true;
+        sz slot = proc_parent_slot_locked(cur);
+        cur = slot < PROC_MAX ? &proc_table[slot] : NULL;
+    }
+    return false;
+}
+
+struct proc *proc_find_controllable_locked(const struct proc *src,
+                                           u16 pid,
+                                           u32 *generation,
+                                           i64 *err)
+{
+    struct proc *target = proc_find_locked(pid);
+    if (!target) {
+        *err = -(i64) ESRCH;
+        return NULL;
+    }
+    /* A NULL src is the kernel, which may control any process. */
+    if (src && !proc_is_ancestor_locked(src, target)) {
+        *err = -(i64) EPERM;
+        return NULL;
+    }
+    if (generation)
+        *generation = target->generation;
+    return target;
 }
 
 struct proc *proc_find(u16 pid)
@@ -538,16 +581,8 @@ static bool proc_child_wait_ready(struct proc *parent)
 void proc_notify_parent(struct proc *child)
 {
     assert(child);
-    sz wake_slot = PROC_MAX; /* sentinel: no slot found */
     u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_table[i].pid == child->parent_pid &&
-            proc_table[i].generation == child->parent_generation) {
-            wake_slot = i;
-            break;
-        }
-    }
+    sz wake_slot = proc_parent_slot_locked(child);
     proc_table_unlock_irqrestore(flags);
 
     if (wake_slot < PROC_MAX)
@@ -873,7 +908,25 @@ void proc_reparent_children(struct proc *parent)
         wake_up(&child_wqs[init_slot], I32_MAX);
 }
 
+static void proc_exit_impl(struct proc *p,
+                           bool check_generation,
+                           u32 generation,
+                           i32 exit_code);
+
 void proc_exit(struct proc *p, i32 exit_code)
+{
+    proc_exit_impl(p, false, 0, exit_code);
+}
+
+void proc_exit_generation(struct proc *p, u32 generation, i32 exit_code)
+{
+    proc_exit_impl(p, true, generation, exit_code);
+}
+
+static void proc_exit_impl(struct proc *p,
+                           bool check_generation,
+                           u32 generation,
+                           i32 exit_code)
 {
     if (!p)
         return;
@@ -885,9 +938,10 @@ void proc_exit(struct proc *p, i32 exit_code)
      */
     {
         u64 flags = proc_table_lock_irqsave();
-        bool already_exiting = p->magic != PROC_MAGIC ||
-                               p->state == PROC_STATE_ZOMBIE ||
-                               p->state == PROC_STATE_FREE || p->is_exiting;
+        bool already_exiting =
+            p->magic != PROC_MAGIC || p->state == PROC_STATE_ZOMBIE ||
+            p->state == PROC_STATE_FREE || p->is_exiting ||
+            (check_generation && p->generation != generation);
         if (already_exiting) {
             proc_table_unlock_irqrestore(flags);
             return;

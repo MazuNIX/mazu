@@ -1198,13 +1198,11 @@ i64 cap_transfer(struct proc *src, u16 dst_pid, u64 token, u8 new_rights)
      * before the fd locks are taken.
      */
     u64 tflags = proc_table_lock_irqsave();
-    struct proc *dst = proc_find_locked(dst_pid);
-    i64 rc;
-    if (!dst)
-        rc = -(i64) ESRCH;
-    else if (dst == src)
+    i64 rc; /* ESRCH, or EPERM unless dst is src's descendant */
+    struct proc *dst = proc_find_controllable_locked(src, dst_pid, NULL, &rc);
+    if (dst == src)
         rc = -(i64) EINVAL;
-    else
+    else if (dst)
         rc = cap_transfer_locked(src, dst, token, new_rights);
     proc_table_unlock_irqrestore(tflags);
     return rc;

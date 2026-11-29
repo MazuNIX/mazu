@@ -2122,8 +2122,7 @@ static i32 selftest_sys_wait_bad_status_keeps_zombie(void)
     SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
     struct proc *child = alloc_running_proc();
     SELFTEST_ASSERT(child, 2);
-    child->parent_pid = p->pid;
-    child->parent_generation = p->generation;
+    proc_test_link(child, p);
     child->exit_code = 9;
     u16 child_pid = child->pid;
     proc_set_state(child, PROC_STATE_ZOMBIE);
@@ -2327,3 +2326,118 @@ out:
 }
 DEFINE_SELFTEST(futex_rejects_foreign_address,
                 selftest_futex_rejects_foreign_address);
+
+/* Run one cross-process control syscall from td against pid. */
+static i64 control_call(struct sched_task *td, u64 nr, u16 pid, u64 a1, u64 a2)
+{
+    struct trap_frame tf = {0};
+    tf.a7 = nr;
+    tf.a0 = pid;
+    tf.a1 = a1;
+    tf.a2 = a2;
+    return syscall_dispatch(&tf, td);
+}
+
+/* kill and sigqueue reach only the caller itself and its descendants; an
+ * unrelated process, even probed with signal 0, gets EPERM. Any process used to
+ * be able to SIGKILL any pid.
+ */
+static i32 selftest_kill_unrelated_eperm(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    struct proc *c;
+    struct sched_task *tc;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 2);
+    SELFTEST_ASSERT(alloc_proc_and_task(&c, &tc), 3);
+    proc_test_link(c, a); /* c is a's child; b is unrelated */
+
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_KILL, b->pid, SIGKILL, 0) == -(i64) EPERM, 4);
+    SELFTEST_ASSERT(b->state == PROC_STATE_RUNNING, 5);
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, b->pid, 0, 0) == -(i64) EPERM,
+                    6);
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_SIGQUEUE, b->pid, SIGUSR1, 7) == -(i64) EPERM, 7);
+    /* A child cannot signal its parent either. */
+    SELFTEST_ASSERT(control_call(tc, SYS_KILL, a->pid, 0, 0) == -(i64) EPERM,
+                    8);
+
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, c->pid, 0, 0) == 0, 9);
+    SELFTEST_ASSERT(control_call(ta, SYS_SIGQUEUE, c->pid, 0, 0) == 0, 10);
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, a->pid, 0, 0) == 0, 11);
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, 0xfffe, 0, 0) == -(i64) ESRCH,
+                    12);
+
+    free_proc_and_task(c, tc);
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(kill_unrelated_eperm, selftest_kill_unrelated_eperm);
+
+/* sched_setscheduler and sched_setaffinity with a pid reach only the caller and
+ * its descendants. Any process used to be able to drop any process's leader to
+ * IDLE or pin it to a hart.
+ */
+static i32 selftest_setscheduler_unrelated_eperm(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    struct proc *c;
+    struct sched_task *tc;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 2);
+    SELFTEST_ASSERT(alloc_proc_and_task(&c, &tc), 3);
+    proc_test_link(c, a);
+    ta->td_base_prio = SCHED_PRIO_NORMAL;
+    tb->td_base_prio = SCHED_PRIO_NORMAL;
+    tc->td_base_prio = SCHED_PRIO_NORMAL;
+
+    SELFTEST_ASSERT(control_call(ta, SYS_SCHED_SETSCHEDULER, b->pid, SCHED_FIFO,
+                                 SCHED_PRIO_IDLE) == -(i64) EPERM,
+                    4);
+    SELFTEST_ASSERT(tb->td_base_prio == SCHED_PRIO_NORMAL, 5);
+
+    SELFTEST_ASSERT(control_call(ta, SYS_SCHED_SETSCHEDULER, c->pid, SCHED_FIFO,
+                                 SCHED_PRIO_IDLE) == (i64) SCHED_FIFO,
+                    6);
+    SELFTEST_ASSERT(tc->td_base_prio == SCHED_PRIO_IDLE, 7);
+
+    /* sched_setaffinity by pid follows the same rule. */
+    tb->td_affinity = -1;
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_SCHED_SETAFFINITY, b->pid, 0, 0) == -(i64) EPERM,
+        8);
+    SELFTEST_ASSERT(tb->td_affinity == -1, 9);
+    SELFTEST_ASSERT(control_call(ta, SYS_SCHED_SETAFFINITY, c->pid, 0, 0) == 0,
+                    10);
+    SELFTEST_ASSERT(tc->td_affinity == 0, 11);
+
+    /* A thread its exiting process already detached has no process; it must not
+     * pass for the kernel, which may signal anyone.
+     */
+    struct sched_task *detached = alloc_mock_task();
+    SELFTEST_ASSERT(detached, 13);
+    detached->proc = NULL;
+    i64 kill_rc = control_call(detached, SYS_KILL, b->pid, SIGKILL, 0);
+    i64 queue_rc = control_call(detached, SYS_SIGQUEUE, b->pid, SIGUSR1, 7);
+    i64 aff_rc = control_call(detached, SYS_SCHED_SETAFFINITY, b->pid, 0, 0);
+    free_mock_task(detached);
+    SELFTEST_ASSERT(kill_rc == -(i64) EPERM, 14);
+    SELFTEST_ASSERT(queue_rc == -(i64) EPERM, 15);
+    SELFTEST_ASSERT(aff_rc == -(i64) EPERM, 16);
+    SELFTEST_ASSERT(b->state == PROC_STATE_RUNNING, 17);
+
+    free_proc_and_task(c, tc);
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(setscheduler_unrelated_eperm,
+                selftest_setscheduler_unrelated_eperm);

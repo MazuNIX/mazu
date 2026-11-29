@@ -25,6 +25,13 @@ static inline struct proc *alloc_running_proc(void)
     return p;
 }
 
+/* Make child a child of parent, matched by pid and generation. */
+static inline void proc_test_link(struct proc *child, const struct proc *parent)
+{
+    child->parent_pid = parent->pid;
+    child->parent_generation = parent->generation;
+}
+
 struct test_child_count {
     const struct proc *parent;
     sz count;
@@ -60,6 +67,11 @@ static inline struct sched_task *alloc_mock_task(void)
 
     memset(td, 0, sizeof(*td));
     td->td_cap_slot = -1;
+
+    /* Priority changes walk these, as for a real task (sched_task_alloc_init).
+     */
+    list_init(&td->pi_held_mutexes);
+    list_init(&td->pi_held_futexes);
     return td;
 }
 

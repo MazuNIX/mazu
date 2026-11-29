@@ -37,6 +37,14 @@ and per-process `syscall_allow` bitmask whitelist (`EACCES`). Denied
 syscalls are logged to the kernel log ring buffer. Security counters
 are exposed via `/api/stats`.
 
+Syscalls that act on another process (`kill`, `sigqueue`,
+`sched_setscheduler` and `sched_setaffinity` with a pid, and
+`cap_transfer`) are allowed only
+when the target is the caller itself or one of its descendants,
+followed through parent pid and generation so a reused pid does not
+count. Anything else returns `EPERM`, as does a calling thread that
+its exiting process has already detached.
+
 ## Memory safety hardenings
 
 - W^X enforcement: user-space pages cannot be simultaneously writable

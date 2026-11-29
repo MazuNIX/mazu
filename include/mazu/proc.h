@@ -283,6 +283,19 @@ struct proc *proc_find(u16 pid);
 /* Look up a process by PID.  Caller must hold proc_table_lock. */
 struct proc *proc_find_locked(u16 pid);
 
+/* Look pid up for src to control: signal it, change its scheduling, or hand it
+ * a capability. src may control itself and its descendants, followed through
+ * parent pid and generation; a NULL src is the kernel and may control any
+ * process.
+ *
+ * Returns the process, with its generation in *generation if that is not NULL,
+ * or NULL with *err set to ESRCH or EPERM. Caller holds proc_table_lock.
+ */
+struct proc *proc_find_controllable_locked(const struct proc *src,
+                                           u16 pid,
+                                           u32 *generation,
+                                           i64 *err);
+
 /* Snapshot the live descendant tree rooted at root/root_generation. Includes
  * root itself when still live. Caller holds proc_table_lock.
  *
@@ -386,5 +399,10 @@ void proc_reparent_children(struct proc *parent);
  * auto-reap if orphaned. Idempotent: a second concurrent caller is a no-op.
  */
 void proc_exit(struct proc *p, i32 exit_code);
+
+/* proc_exit, but only if p is still the incarnation with this generation: a
+ * caller that looked p up earlier must not end a process that reused the slot.
+ */
+void proc_exit_generation(struct proc *p, u32 generation, i32 exit_code);
 
 #endif /* MAZU_PROC_H */
