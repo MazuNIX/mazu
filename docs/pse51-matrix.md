@@ -207,7 +207,7 @@ so that "missing from PSE51 matrix" does not imply "missing from Mazu".
 | `open` / `close` / `read` / `write` / `lseek` / `dup` / `dup2` | `SYS_OPEN` / `_CLOSE` / `_READ` / `_WRITE` / `_LSEEK` / `_DUP` / `_DUP2` | out-of-profile |
 | `chdir` / `getcwd` | `SYS_CHDIR` / `_GETCWD` | out-of-profile |
 | `pipe` | `SYS_PIPE` | out-of-profile |
-| `posix_spawn` family | `SYS_SPAWN` | out-of-profile |
+| `posix_spawn` family | `SYS_SPAWN` | out-of-profile; the child defaults to NORMAL capped at the caller's base priority, and `SPAWN_ATTR_SETPRIO` above it is EPERM |
 | `waitpid` | `SYS_WAIT` | out-of-profile |
 | `getpid` / `getppid` | `SYS_GETPID` / `_GETPPID` | out-of-profile |
 | `_exit` | `SYS_EXIT` | out-of-profile |

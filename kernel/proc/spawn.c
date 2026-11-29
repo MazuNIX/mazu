@@ -123,10 +123,11 @@ i32 spawn_apply_file_actions(struct proc *child,
     return 0;
 }
 
-i32 spawn_apply_attr(struct proc *child __unused,
+i32 spawn_apply_attr(u8 parent_prio,
                      const struct spawn_attr *attr,
                      u8 *out_prio)
 {
+    *out_prio = MIN(parent_prio, (u8) SCHED_PRIO_NORMAL);
     if (!attr)
         return 0;
 
@@ -137,6 +138,8 @@ i32 spawn_apply_attr(struct proc *child __unused,
     if (attr->flags & SPAWN_ATTR_SETPRIO) {
         if (attr->sched_priority >= CONFIG_SCHED_NPRIO)
             return -(i32) EINVAL;
+        if (attr->sched_priority > parent_prio)
+            return -(i32) EPERM;
         *out_prio = attr->sched_priority;
     }
 

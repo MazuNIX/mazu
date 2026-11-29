@@ -565,15 +565,21 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
             return fa_rc;
     }
 
-    /* Copy spawn attributes from user-space (if any). */
+    /* Copy spawn attributes from user-space (if any) and pick the child's
+     * priority before any file I/O, so a refused priority creates nothing.
+     */
     struct spawn_attr kattr;
-    bool has_attr = false;
     if (uattr_ptr) {
         i64 attr_rc = copy_from_user(&kattr, uattr_ptr, sizeof(kattr));
         if (attr_rc < 0)
             return attr_rc;
-        has_attr = true;
     }
+    u8 child_prio;
+    i32 prio_rc =
+        spawn_apply_attr(__atomic_load_n(&td->td_base_prio, __ATOMIC_RELAXED),
+                         uattr_ptr ? &kattr : NULL, &child_prio);
+    if (prio_rc < 0)
+        return (i64) prio_rc;
 
     /* Validate: must be a regular file within size limit. */
     struct result_vfs_stat st = vfs_stat(path);
@@ -611,16 +617,6 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
     if (nread == 0 || nread != kstat.size) {
         kvalloc_free(buf_ba);
         return -(i64) EIO;
-    }
-
-    /* Determine scheduling priority (default or from attr). */
-    u8 child_prio = SCHED_PRIO_NORMAL;
-    if (has_attr) {
-        i32 attr_rc = spawn_apply_attr(NULL, &kattr, &child_prio);
-        if (attr_rc < 0) {
-            kvalloc_free(buf_ba);
-            return (i64) attr_rc;
-        }
     }
 
     /* Allocate child process. */

@@ -3,6 +3,7 @@
 #include <mazu/selftest.h>
 #include <mazu/spawn.h>
 #include <mazu/vfs.h>
+#include "tests-common.h"
 
 /* Helper: check if VFS has /hello.txt available (may not in some configs). */
 static bool spawn_test_vfs_available(void)
@@ -200,14 +201,30 @@ DEFINE_SELFTEST(spawn_fa_too_many, selftest_spawn_fa_too_many);
 /* Test spawn_apply_attr: set priority. */
 static i32 selftest_spawn_attr_prio(void)
 {
-    u8 prio = SCHED_PRIO_NORMAL;
+    u8 prio = SCHED_PRIO_IDLE;
     struct spawn_attr attr = {
         .flags = SPAWN_ATTR_SETPRIO,
         .sched_priority = SCHED_PRIO_HIGH,
     };
-    i32 rc = spawn_apply_attr(NULL, &attr, &prio);
-    assert(rc == 0);
-    assert(prio == SCHED_PRIO_HIGH);
+    i32 rc = spawn_apply_attr(SCHED_PRIO_HIGH, &attr, &prio);
+    SELFTEST_ASSERT(rc == 0, 1);
+    SELFTEST_ASSERT(prio == SCHED_PRIO_HIGH, 2);
+
+    /* Above the parent's base priority: EPERM, and prio is not raised. */
+    prio = SCHED_PRIO_IDLE;
+    rc = spawn_apply_attr(SCHED_PRIO_NORMAL, &attr, &prio);
+    SELFTEST_ASSERT(rc == -(i32) EPERM, 3);
+    SELFTEST_ASSERT(prio <= SCHED_PRIO_NORMAL, 4);
+
+    /* The default follows a parent below NORMAL. */
+    rc = spawn_apply_attr(SCHED_PRIO_IDLE, NULL, &prio);
+    SELFTEST_ASSERT(rc == 0, 5);
+    SELFTEST_ASSERT(prio == SCHED_PRIO_IDLE, 6);
+
+    /* A parent above NORMAL still defaults its child to NORMAL. */
+    rc = spawn_apply_attr(SCHED_PRIO_REALTIME, NULL, &prio);
+    SELFTEST_ASSERT(rc == 0, 7);
+    SELFTEST_ASSERT(prio == SCHED_PRIO_NORMAL, 8);
     return 0;
 }
 DEFINE_SELFTEST(spawn_attr_prio, selftest_spawn_attr_prio);
@@ -220,7 +237,7 @@ static i32 selftest_spawn_attr_bad_prio(void)
         .flags = SPAWN_ATTR_SETPRIO,
         .sched_priority = SCHED_PRIO_REALTIME + 1,
     };
-    i32 rc = spawn_apply_attr(NULL, &attr, &prio);
+    i32 rc = spawn_apply_attr(SCHED_PRIO_REALTIME, &attr, &prio);
     assert(rc == -(i32) EINVAL);
     return 0;
 }
@@ -233,7 +250,7 @@ static i32 selftest_spawn_attr_unknown_flags(void)
     struct spawn_attr attr = {
         .flags = 0xFF,
     };
-    i32 rc = spawn_apply_attr(NULL, &attr, &prio);
+    i32 rc = spawn_apply_attr(SCHED_PRIO_REALTIME, &attr, &prio);
     assert(rc == -(i32) EINVAL);
     return 0;
 }
@@ -244,7 +261,7 @@ static i32 selftest_spawn_attr_noop(void)
 {
     u8 prio = SCHED_PRIO_NORMAL;
     struct spawn_attr attr = {.flags = 0};
-    i32 rc = spawn_apply_attr(NULL, &attr, &prio);
+    i32 rc = spawn_apply_attr(SCHED_PRIO_REALTIME, &attr, &prio);
     assert(rc == 0);
     assert(prio == SCHED_PRIO_NORMAL);
     return 0;

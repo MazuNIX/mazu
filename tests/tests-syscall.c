@@ -4,6 +4,7 @@
 #include <mazu/cap.h>
 #include <mazu/posix_time.h>
 #include <mazu/selftest.h>
+#include <mazu/spawn.h>
 #include <mazu/syscall.h>
 #include <mazu/uaccess.h>
 #include <mazu/vfs.h>
@@ -265,6 +266,47 @@ static i32 selftest_sys_exit_frees_proc_slot(void)
     return 0;
 }
 DEFINE_SELFTEST(sys_exit_frees_proc_slot, selftest_sys_exit_frees_proc_slot);
+
+/* SPAWN_ATTR_SETPRIO above the caller's base priority fails with EPERM before
+ * any child exists; at the caller's own priority the check passes and the
+ * missing binary is reported instead.
+ */
+static i32 selftest_sys_spawn_prio_above_parent(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    td->td_base_prio = SCHED_PRIO_NORMAL;
+
+    const char path[] = "/no-such-binary";
+    const vaddr_t va = USER_DATA_BASE + (150UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 2);
+    SELFTEST_ASSERT(copy_to_user(va, path, sizeof(path) - 1) == 0, 3);
+    struct spawn_attr attr = {
+        .flags = SPAWN_ATTR_SETPRIO,
+        .sched_priority = SCHED_PRIO_HIGH,
+    };
+    SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 4);
+
+    struct trap_frame tf = {0};
+    tf.a0 = va;
+    tf.a1 = sizeof(path) - 1;
+    tf.a4 = va + 64;
+    SELFTEST_ASSERT(sys_spawn(&tf, td) == -(i64) EPERM, 5);
+    SELFTEST_ASSERT(proc_count_children(p->pid) == 0, 6);
+
+    attr.sched_priority = SCHED_PRIO_NORMAL;
+    SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 7);
+    i64 rc = sys_spawn(&tf, td);
+    SELFTEST_ASSERT(rc != -(i64) EPERM && rc < 0, 8);
+    SELFTEST_ASSERT(proc_count_children(p->pid) == 0, 9);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_spawn_prio_above_parent,
+                selftest_sys_spawn_prio_above_parent);
 
 static i32 selftest_syscall_enosys(void)
 {

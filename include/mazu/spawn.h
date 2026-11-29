@@ -65,10 +65,14 @@ i32 spawn_apply_file_actions(struct proc *child,
                              const struct spawn_file_action *actions,
                              sz count);
 
-/* Apply spawn attributes to a child process.
+/* Pick the child's scheduling priority. parent_prio is the spawning thread's
+ * base priority: the default is SCHED_PRIO_NORMAL clamped to it, and
+ * SPAWN_ATTR_SETPRIO may not exceed it, matching thread create and setparam.
+ * attr may be NULL.
+ *
  * Returns 0 on success, negative errno on failure.
  */
-i32 spawn_apply_attr(struct proc *child,
+i32 spawn_apply_attr(u8 parent_prio,
                      const struct spawn_attr *attr,
                      u8 *out_prio);
 
