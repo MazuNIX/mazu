@@ -23,6 +23,7 @@ struct rw_waiter {
     struct sched_task *task;
     struct list_head node;
     bool granted;
+    bool destroyed; /* unlinked by rw_wait_cleanup: queue again */
 };
 
 struct rw_cleanup_ctx {
@@ -45,16 +46,45 @@ static void rw_wait_cleanup(struct sched_task *task, void *ctx_ptr)
 
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&ctx->rw->lock);
-    if (ctx->waiter->node.next != &ctx->waiter->node)
+    if (ctx->waiter->node.next != &ctx->waiter->node) {
         list_del_init(&ctx->waiter->node);
+        ctx->waiter->destroyed = true;
+    }
     if (ctx->waitq == &ctx->rw->writer_waitq &&
         list_empty(&ctx->rw->writer_waitq)) {
         ctx->rw->writer_pending = false;
-        if (ctx->rw->reader_count == 0)
+        if (ctx->rw->reader_count >= 0)
             wake_readers_locked(ctx->rw);
     }
     spin_unlock_irqrestore(&ctx->rw->lock, flags);
     lockdep_release(LOCK_LEVEL_WAITQ);
+}
+
+/* sched_cancel_blocked ran rw_wait_cleanup, which unlinked the waiter. The wait
+ * goes on (an enabled pending cancellation was already acted on by the abort
+ * check): take the lock if it is free for this kind of waiter, or queue again.
+ * Called under rw->lock.
+ */
+static void rw_requeue_locked(struct rwlock *rw,
+                              struct rw_waiter *w,
+                              struct rw_cleanup_ctx *cleanup)
+{
+    w->destroyed = false;
+    if (cleanup->waitq == &rw->writer_waitq) {
+        if (rw->reader_count == 0) {
+            rw->reader_count = -1;
+            rw->writer_owner = w->task;
+            w->granted = true;
+            return;
+        }
+        rw->writer_pending = true;
+    } else if (rw->reader_count >= 0 && !rw->writer_pending) {
+        rw->reader_count++;
+        w->granted = true;
+        return;
+    }
+    list_add_tail(cleanup->waitq, &w->node);
+    sched_set_block_cleanup(w->task, rw_wait_cleanup, cleanup);
 }
 
 void rwlock_init(struct rwlock *rw)
@@ -140,6 +170,11 @@ i32 rwlock_rdlock_interruptible(struct rwlock *rw)
     sched_set_block_cleanup(w.task, rw_wait_cleanup, &cleanup);
 
     while (!w.granted) {
+        /* Block before the abort check: pthread_cancel sets the pending bit,
+         * then nudges only a task it finds blocked, so checking first could
+         * miss a cancel that lands between the check and the block.
+         */
+        sched_waiter_reblock(w.task, TD_STATE_BLOCKED);
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
             list_del_init(&w.node);
@@ -149,6 +184,10 @@ i32 rwlock_rdlock_interruptible(struct rwlock *rw)
             spin_unlock_irqrestore(&rw->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             return abort;
+        }
+        if (w.destroyed) {
+            rw_requeue_locked(rw, &w, &cleanup);
+            continue;
         }
         spin_unlock_irqrestore(&rw->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
@@ -218,12 +257,17 @@ i32 rwlock_wrlock_interruptible(struct rwlock *rw)
     sched_set_block_cleanup(w.task, rw_wait_cleanup, &cleanup);
 
     while (!w.granted) {
+        /* Block before the abort check: pthread_cancel sets the pending bit,
+         * then nudges only a task it finds blocked, so checking first could
+         * miss a cancel that lands between the check and the block.
+         */
+        sched_waiter_reblock(w.task, TD_STATE_BLOCKED);
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
             list_del_init(&w.node);
             if (list_empty(&rw->writer_waitq)) {
                 rw->writer_pending = false;
-                if (rw->reader_count == 0)
+                if (rw->reader_count >= 0)
                     wake_readers_locked(rw);
             }
             sched_clear_block_cleanup(w.task);
@@ -232,6 +276,10 @@ i32 rwlock_wrlock_interruptible(struct rwlock *rw)
             spin_unlock_irqrestore(&rw->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             return abort;
+        }
+        if (w.destroyed) {
+            rw_requeue_locked(rw, &w, &cleanup);
+            continue;
         }
         spin_unlock_irqrestore(&rw->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
@@ -325,7 +373,7 @@ static void rw_timeout_fn(void *arg)
         if (ctx->waitq == &ctx->rw->writer_waitq &&
             list_empty(&ctx->rw->writer_waitq)) {
             ctx->rw->writer_pending = false;
-            if (ctx->rw->reader_count == 0)
+            if (ctx->rw->reader_count >= 0)
                 wake_readers_locked(ctx->rw);
         }
         ctx->timed_out = true;
@@ -370,15 +418,35 @@ i32 rwlock_timedrdlock(struct rwlock *rw, struct time_ms timeout)
         .waitq = &rw->reader_waitq,
         .timeout_callout = &tmo,
     };
-    callout_set_ticks(&tmo, time_ms_to_ticks(timeout.ms), rw_timeout_fn, &tctx);
+    u64 ticks = time_ms_to_ticks(timeout.ms);
+    u64 start = time_rdtime();
+    u64 deadline = ticks > U64_MAX - start ? U64_MAX : start + ticks;
+    callout_set_ticks(&tmo, ticks, rw_timeout_fn, &tctx);
     sched_set_task_state(w.task, TD_STATE_BLOCKED);
     sched_set_block_cleanup(w.task, rw_wait_cleanup, &cleanup);
 
     i32 abort = 0;
     while (!w.granted && !tctx.timed_out) {
+        sched_waiter_reblock(
+            w.task, TD_STATE_BLOCKED); /* before the abort check, as above */
         abort = wait_abort_error_current();
         if (abort < 0)
             break;
+        if (w.destroyed) {
+            /* The cleanup also cancelled the timeout. Past the deadline the
+             * wait has timed out; otherwise queue again and arm what is left.
+             */
+            u64 now = time_rdtime();
+            if (now >= deadline) {
+                w.destroyed = false;
+                tctx.timed_out = true;
+                continue;
+            }
+            rw_requeue_locked(rw, &w, &cleanup);
+            if (!w.granted)
+                callout_set_ticks(&tmo, deadline - now, rw_timeout_fn, &tctx);
+            continue;
+        }
         spin_unlock_irqrestore(&rw->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
         sched_yield_trap();
@@ -442,15 +510,35 @@ i32 rwlock_timedwrlock(struct rwlock *rw, struct time_ms timeout)
         .waitq = &rw->writer_waitq,
         .timeout_callout = &tmo,
     };
-    callout_set_ticks(&tmo, time_ms_to_ticks(timeout.ms), rw_timeout_fn, &tctx);
+    u64 ticks = time_ms_to_ticks(timeout.ms);
+    u64 start = time_rdtime();
+    u64 deadline = ticks > U64_MAX - start ? U64_MAX : start + ticks;
+    callout_set_ticks(&tmo, ticks, rw_timeout_fn, &tctx);
     sched_set_task_state(w.task, TD_STATE_BLOCKED);
     sched_set_block_cleanup(w.task, rw_wait_cleanup, &cleanup);
 
     i32 abort = 0;
     while (!w.granted && !tctx.timed_out) {
+        sched_waiter_reblock(
+            w.task, TD_STATE_BLOCKED); /* before the abort check, as above */
         abort = wait_abort_error_current();
         if (abort < 0)
             break;
+        if (w.destroyed) {
+            /* The cleanup also cancelled the timeout. Past the deadline the
+             * wait has timed out; otherwise queue again and arm what is left.
+             */
+            u64 now = time_rdtime();
+            if (now >= deadline) {
+                w.destroyed = false;
+                tctx.timed_out = true;
+                continue;
+            }
+            rw_requeue_locked(rw, &w, &cleanup);
+            if (!w.granted)
+                callout_set_ticks(&tmo, deadline - now, rw_timeout_fn, &tctx);
+            continue;
+        }
         spin_unlock_irqrestore(&rw->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
         sched_yield_trap();
@@ -466,7 +554,7 @@ i32 rwlock_timedwrlock(struct rwlock *rw, struct time_ms timeout)
     bool got = w.granted;
     if (!got && list_empty(&rw->writer_waitq)) {
         rw->writer_pending = false;
-        if (rw->reader_count == 0)
+        if (rw->reader_count >= 0)
             wake_readers_locked(rw);
     }
     spin_unlock_irqrestore(&rw->lock, flags);

@@ -116,3 +116,100 @@ static i32 test_rwlock_destroy_busy(void)
     return 0;
 }
 DEFINE_SELFTEST(rwlock_destroy_busy, test_rwlock_destroy_busy);
+
+/* K5: an rwlock waiter woken without the lock must block again, and one whose
+ * wait sched_cancel_blocked tore down must return. A kernel task stands in for
+ * a thread with cancellation disabled.
+ */
+static struct rwlock k5_rw;
+
+/* Parked: blocked, its cleanup installed, and switched off its hart. The three
+ * fields change separately, so the check must hold twice, 2 ms apart.
+ */
+static bool k5_parked_once(struct sched_task *td, enum td_state blocked)
+{
+    return __atomic_load_n(&td->state, __ATOMIC_ACQUIRE) == blocked &&
+           __atomic_load_n(&td->td_block_cleanup, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&td->td_on_cpu, __ATOMIC_ACQUIRE);
+}
+
+static bool k5_parked(struct sched_task *td, enum td_state blocked)
+{
+    if (!k5_parked_once(td, blocked))
+        return false;
+    sleep_ms(time_ms_new(2));
+    return k5_parked_once(td, blocked);
+}
+
+/* After a spurious wake the waiter must run, block again, and stay blocked. */
+static i32 k5_expect_reblock(struct sched_task *td,
+                             enum td_state blocked,
+                             volatile bool *done)
+{
+    i32 i = 0;
+    while (!k5_parked(td, blocked)) {
+        if (++i > 200 || __atomic_load_n(done, __ATOMIC_ACQUIRE))
+            return 1;
+        sleep_ms(time_ms_new(1));
+    }
+    sleep_ms(time_ms_new(20));
+    return (__atomic_load_n(done, __ATOMIC_ACQUIRE) || !k5_parked(td, blocked))
+               ? 2
+               : 0;
+}
+
+static struct sched_task *volatile k5_rw_task;
+static volatile i32 k5_rw_rc;
+static volatile bool k5_rw_done;
+
+static void k5_rw_reader(void *ctx __unused)
+{
+    __atomic_store_n(&k5_rw_task, get_curthread(), __ATOMIC_RELEASE);
+    k5_rw_rc = rwlock_timedrdlock(&k5_rw, time_ms_new(2000));
+    if (k5_rw_rc == 0)
+        rwlock_unlock(&k5_rw);
+    __atomic_store_n(&k5_rw_done, true, __ATOMIC_RELEASE);
+}
+
+static i32 k5_rw_start(void)
+{
+    __atomic_store_n(&k5_rw_task, NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&k5_rw_done, false, __ATOMIC_RELAXED);
+    if (sched_create_task(k5_rw_reader, NULL).is_error)
+        return 1;
+    for (i32 i = 0; i < 200; i++) {
+        struct sched_task *td = __atomic_load_n(&k5_rw_task, __ATOMIC_ACQUIRE);
+        if (td && k5_parked(td, TD_STATE_BLOCKED))
+            return 0;
+        sleep_ms(time_ms_new(5));
+    }
+    return 2;
+}
+
+static i32 test_rwlock_wait_reblocks(void)
+{
+    rwlock_init(&k5_rw);
+    rwlock_wrlock(&k5_rw);
+
+    /* Cancel with cancellation disabled: the reader stays queued and blocked,
+     * then takes the lock once the writer lets go.
+     */
+    SELFTEST_ASSERT(k5_rw_start() == 0, 1);
+    sched_cancel_blocked(k5_rw_task);
+    SELFTEST_ASSERT(
+        k5_expect_reblock(k5_rw_task, TD_STATE_BLOCKED, &k5_rw_done) == 0, 2);
+    rwlock_unlock(&k5_rw);
+    SELFTEST_ASSERT(!selftest_poll_flag(&k5_rw_done, 40, 5), 3);
+    SELFTEST_ASSERT(k5_rw_rc == 0, 9);
+
+    rwlock_wrlock(&k5_rw);
+    SELFTEST_ASSERT(k5_rw_start() == 0, 4);
+    sched_wake_ready(k5_rw_task);
+    SELFTEST_ASSERT(
+        k5_expect_reblock(k5_rw_task, TD_STATE_BLOCKED, &k5_rw_done) == 0, 5);
+    rwlock_unlock(&k5_rw);
+    SELFTEST_ASSERT(!selftest_poll_flag(&k5_rw_done, 40, 5), 7);
+    SELFTEST_ASSERT(k5_rw_rc == 0, 8);
+    return 0;
+}
+DEFINE_SELFTEST(rwlock_wait_reblocks, test_rwlock_wait_reblocks);

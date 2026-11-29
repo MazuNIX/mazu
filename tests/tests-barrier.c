@@ -160,3 +160,85 @@ static i32 test_barrier_cyclic(void)
     return 0;
 }
 DEFINE_SELFTEST(barrier_cyclic, test_barrier_cyclic);
+
+/* K16: a barrier waiter woken without a trip must block again, and one whose
+ * arrival sched_cancel_blocked undid must arrive again rather than spin and
+ * leave active_waiters short. A kernel task stands in for a thread with
+ * cancellation disabled.
+ */
+static struct barrier k16_barrier;
+static struct sched_task *k16_task;
+static i32 k16_rc;
+static bool k16_done;
+
+static void k16_waiter(void *ctx __unused)
+{
+    __atomic_store_n(&k16_task, get_curthread(), __ATOMIC_RELEASE);
+    k16_rc = barrier_wait(&k16_barrier);
+    __atomic_store_n(&k16_done, true, __ATOMIC_RELEASE);
+}
+
+/* Blocked, its cleanup installed, and switched off its hart, twice 2 ms apart
+ * since the three fields change separately.
+ */
+static bool k16_parked_once(struct sched_task *td)
+{
+    return __atomic_load_n(&td->state, __ATOMIC_ACQUIRE) == TD_STATE_BLOCKED &&
+           __atomic_load_n(&td->td_block_cleanup, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&td->td_on_cpu, __ATOMIC_ACQUIRE);
+}
+
+static i32 k16_wait_parked(void)
+{
+    for (i32 i = 0; i < 400; i++) {
+        struct sched_task *td = __atomic_load_n(&k16_task, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&k16_done, __ATOMIC_ACQUIRE))
+            return 1;
+        if (td && k16_parked_once(td)) {
+            sleep_ms(time_ms_new(2));
+            if (k16_parked_once(td))
+                return 0;
+        }
+        sleep_ms(time_ms_new(1));
+    }
+    return 2;
+}
+
+static i32 k16_round(bool cancel)
+{
+    barrier_init(&k16_barrier, 2);
+    __atomic_store_n(&k16_task, NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&k16_done, false, __ATOMIC_RELAXED);
+    if (sched_create_task(k16_waiter, NULL).is_error)
+        return 1;
+    if (k16_wait_parked() != 0)
+        return 2;
+
+    struct sched_task *td = __atomic_load_n(&k16_task, __ATOMIC_ACQUIRE);
+    if (cancel)
+        sched_cancel_blocked(td);
+    else
+        sched_wake_ready(td);
+    sleep_ms(time_ms_new(5));
+    if (k16_wait_parked() != 0)
+        return 3;
+
+    i32 mine = barrier_wait(&k16_barrier);
+    if (selftest_poll_flag(&k16_done, 100, 5))
+        return 4;
+    /* Exactly one of the two is the serial thread. */
+    if ((mine == PTHREAD_BARRIER_SERIAL_THREAD) ==
+        (k16_rc == PTHREAD_BARRIER_SERIAL_THREAD))
+        return 5;
+    if (barrier_destroy(&k16_barrier) != 0)
+        return 6;
+    return 0;
+}
+
+static i32 test_barrier_wait_reblocks(void)
+{
+    SELFTEST_ASSERT(k16_round(true) == 0, 1);
+    SELFTEST_ASSERT(k16_round(false) == 0, 2);
+    return 0;
+}
+DEFINE_SELFTEST(barrier_wait_reblocks, test_barrier_wait_reblocks);

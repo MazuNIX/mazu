@@ -24,6 +24,7 @@ struct sem_waiter {
     struct sched_task *task;
     struct list_head node;
     bool granted;
+    bool destroyed; /* unlinked by sem_wait_cleanup: queue again */
 };
 
 struct sem_cleanup_ctx {
@@ -48,14 +49,18 @@ static void sem_wait_cleanup(struct sched_task *task, void *ctx_ptr)
          * decremented count, so just unlink without restoring.
          */
         list_del_init(&ctx->waiter->node);
+        ctx->waiter->destroyed = true;
     } else if (ctx->waiter->granted) {
         /* Already dequeued by sem_post direct handoff: the token was consumed
          * (count stayed at 0) but we'll never resume sem_wait to use it. Hand
          * it to the next queued waiter if any, otherwise restore count. Find
          * the first non-terminating waiter to hand the token to. Skip any
          * waiters that are already dying — waking them would revive a task that
-         * should stay dead.
+         * should stay dead. The waiter gives the token up, so it must not also
+         * return as its owner.
          */
+        ctx->waiter->granted = false;
+        ctx->waiter->destroyed = true;
         struct sem_waiter *next = NULL;
         while (!list_empty(&ctx->sem->waiters)) {
             struct sem_waiter *candidate =
@@ -75,6 +80,25 @@ static void sem_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     }
     spin_unlock_irqrestore(&ctx->sem->lock, flags);
     lockdep_release(LOCK_LEVEL_WAITQ);
+}
+
+/* sched_cancel_blocked ran sem_wait_cleanup, which unlinked the waiter. The
+ * wait itself goes on (a pending cancellation that is enabled was already acted
+ * on by the abort check), so take a token posted since then or queue again.
+ * Called under sem->lock.
+ */
+static void sem_requeue_locked(struct semaphore *sem,
+                               struct sem_waiter *w,
+                               struct sem_cleanup_ctx *cleanup)
+{
+    w->destroyed = false;
+    if (sem->count > 0) {
+        sem->count--;
+        w->granted = true;
+        return;
+    }
+    list_add_tail(&sem->waiters, &w->node);
+    sched_set_block_cleanup(w->task, sem_wait_cleanup, cleanup);
 }
 
 void sem_init(struct semaphore *sem, i32 initial_count)
@@ -115,6 +139,11 @@ void sem_wait(struct semaphore *sem)
     sched_set_task_state(w.task, TD_STATE_SEM_WAIT);
     sched_set_block_cleanup(w.task, sem_wait_cleanup, &cleanup);
     while (!w.granted) {
+        if (w.destroyed) {
+            sem_requeue_locked(sem, &w, &cleanup);
+            continue;
+        }
+        sched_waiter_reblock(w.task, TD_STATE_SEM_WAIT);
         spin_unlock_irqrestore(&sem->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
 
@@ -163,6 +192,11 @@ i32 sem_wait_interruptible(struct semaphore *sem)
     sched_set_task_state(w.task, TD_STATE_SEM_WAIT);
     sched_set_block_cleanup(w.task, sem_wait_cleanup, &cleanup);
     while (!w.granted) {
+        /* Block before the abort check: pthread_cancel sets the pending bit,
+         * then nudges only a task it finds blocked, so checking first could
+         * miss a cancel that lands between the check and the block.
+         */
+        sched_waiter_reblock(w.task, TD_STATE_SEM_WAIT);
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
             list_del_init(&w.node);
@@ -172,6 +206,10 @@ i32 sem_wait_interruptible(struct semaphore *sem)
             spin_unlock_irqrestore(&sem->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             return abort;
+        }
+        if (w.destroyed) {
+            sem_requeue_locked(sem, &w, &cleanup);
+            continue;
         }
         spin_unlock_irqrestore(&sem->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
@@ -294,6 +332,8 @@ i32 sem_timedwait(struct semaphore *sem, struct time_ms timeout)
         .timeout_callout = &tmo,
     };
     u64 ticks = time_ms_to_ticks(timeout.ms);
+    u64 start = time_rdtime();
+    u64 deadline = ticks > U64_MAX - start ? U64_MAX : start + ticks;
     callout_set_ticks(&tmo, ticks, sem_timeout_fn, &tctx);
 
     sched_set_task_state(w.task, TD_STATE_SEM_WAIT);
@@ -301,9 +341,26 @@ i32 sem_timedwait(struct semaphore *sem, struct time_ms timeout)
 
     i32 abort = 0;
     while (!w.granted && !tctx.timed_out) {
+        sched_waiter_reblock(
+            w.task, TD_STATE_SEM_WAIT); /* before the abort check, as above */
         abort = wait_abort_error_current();
         if (abort < 0)
             break;
+        if (w.destroyed) {
+            /* The cleanup also cancelled the timeout. Past the deadline the
+             * wait has timed out; otherwise queue again and arm what is left.
+             */
+            u64 now = time_rdtime();
+            if (now >= deadline) {
+                w.destroyed = false;
+                tctx.timed_out = true;
+                continue;
+            }
+            sem_requeue_locked(sem, &w, &cleanup);
+            if (!w.granted)
+                callout_set_ticks(&tmo, deadline - now, sem_timeout_fn, &tctx);
+            continue;
+        }
         spin_unlock_irqrestore(&sem->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
 

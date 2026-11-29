@@ -551,6 +551,27 @@ void sched_wake_sleeping(struct sched_task *td);
  */
 void sched_cancel_blocked(struct sched_task *task);
 
+/* For a sync primitive's wait loop, under the primitive's lock and before the
+ * abort check that precedes each yield: move the current task back to blocked
+ * if a wake that did not grant (sched_cancel_blocked, a domain refill) left it
+ * RUNNING. Yielding RUNNING returns at once, so without this the loop spins.
+ *
+ * Compare and swap, because a wake or termination on another hart does not take
+ * the primitive's lock: READY means a wake is in flight and TERMINATING must
+ * stick, so neither is overwritten. Then a full fence whether or not the swap
+ * happened (the first call finds the state already blocked), so the abort check
+ * cannot read td_cancel_pending ahead of the state. Pairs with the fence in
+ * sched_cancel_blocked.
+ */
+static inline void sched_waiter_reblock(struct sched_task *td,
+                                        enum td_state blocked)
+{
+    enum td_state running = TD_STATE_RUNNING;
+    __atomic_compare_exchange_n(&td->state, &running, blocked, false,
+                                __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
 /* Register or clear a deferred cleanup hook for stack-backed blocking state.
  * The hook runs before the task stack is freed.
  */

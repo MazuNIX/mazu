@@ -1622,6 +1622,13 @@ void sched_cancel_blocked(struct sched_task *task)
     if (!task)
         return;
 
+    /* Pairs with the fence a semaphore or rwlock waiter issues after it moves
+     * itself back to a blocked state and before it reads td_cancel_pending:
+     * either this reads the blocked state, or the waiter sees the pending
+     * cancel.
+     */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+
     if (task->state == TD_STATE_SLEEPING) {
         sched_wake_sleeping(task);
         return;
