@@ -540,6 +540,12 @@ static struct result_sz sfs_vfs_read(void *ctx,
     return result_sz_ok(total);
 }
 
+/* The largest file: a whole number of sectors that fits the on-disk u32 size,
+ * so rounding a size up to sectors cannot wrap.
+ */
+#define SFS_MAX_FILE_SIZE \
+    ((sz) (U32_MAX / BCACHE_SECTOR_SIZE) * BCACHE_SECTOR_SIZE)
+
 static struct result_sz sfs_vfs_write(void *ctx,
                                       struct vfs_file *f,
                                       struct byte_view data,
@@ -563,15 +569,38 @@ static struct result_sz sfs_vfs_write(void *ctx,
         return result_sz_error(EISDIR);
     }
 
+    /* Reject a bad range before any allocation or metadata change. The on-disk
+     * size is a u32, so a write must end within SFS_MAX_FILE_SIZE; before,
+     * (u32) new_size truncated the allocation while the loop below indexed
+     * sectors from the full offset, past the file's run and past the device. A
+     * write that cannot fit the data area fails here too, so the old run is
+     * never freed for it.
+     */
+    struct result_sz bad = {.is_error = false};
+    if (data.len == 0)
+        bad = result_sz_ok(0); /* nothing to write, so nothing to extend */
+    else if (off < 0)
+        bad = result_sz_error(EINVAL);
+    else if (data.len > SZ_MAX - off || off + data.len > SFS_MAX_FILE_SIZE)
+        bad = result_sz_error(EFBIG);
+    if (bad.is_error || data.len == 0) {
+        bcache_release(db);
+        spin_unlock_irqrestore(&fs->lock, flags);
+        return bad;
+    }
+
     sz end_pos = off + data.len;
     sz new_size = (end_pos > (sz) d->size) ? end_pos : (sz) d->size;
     u32 old_nsectors =
         (d->size > 0) ? (d->size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE
                       : 0;
-    u32 new_nsectors =
-        (new_size > 0)
-            ? ((u32) new_size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE
-            : 0;
+    u64 need = ((u64) new_size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE;
+    if (need > (u64) (fs->super.total_sectors - fs->super.data_start)) {
+        bcache_release(db);
+        spin_unlock_irqrestore(&fs->lock, flags);
+        return result_sz_error(ENOSPC);
+    }
+    u32 new_nsectors = (u32) need;
 
     u32 start = d->start_sector;
 
@@ -587,6 +616,7 @@ static struct result_sz sfs_vfs_write(void *ctx,
             if (old_nsectors > 0) {
                 for (u32 i = start; i < start + old_nsectors; i++)
                     bitmap_set(fs->cache, &fs->super, i, true);
+                fs->super.free_sectors -= old_nsectors; /* bitmap_free's */
             }
             bcache_release(db);
             spin_unlock_irqrestore(&fs->lock, flags);
