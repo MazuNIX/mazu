@@ -1368,6 +1368,7 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
         return result_error(ENOMEM);
 
     task->proc = p;
+    task->td_user = true;
 
     /* The leader is the first thread of the process; mark joinable so
      * pthread_join on the leader's TID has well-defined semantics. Process exit
@@ -1495,6 +1496,7 @@ i32 sched_create_user_thread(struct proc *p,
     }
 
     task->proc = p;
+    task->td_user = true;
     task->td_tf.sepc = (u64) u_entry;
     task->td_tf.sp = (u64) stack_top_va;
     task->td_tf.a0 = (u64) u_arg;

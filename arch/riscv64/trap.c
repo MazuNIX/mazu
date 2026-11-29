@@ -576,7 +576,10 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
     uaccess_disable();
 
     u64 scause = tf->scause;
-    u16 pid = (td && td->proc) ? td->proc->pid : 0;
+    /* One read: a sibling's proc_exit can clear td->proc on another hart. */
+    struct proc *entry_proc =
+        td ? __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE) : NULL;
+    u16 pid = entry_proc ? entry_proc->pid : 0;
     u16 tid = td ? td->id : 0;
 
     /* Fast syscall path: defer saving the frame until we know a reschedule is
@@ -669,9 +672,11 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
          * on the trampoline PC will not have s11 preserved and falls through to
          * the normal user-fault path with a diagnostic dump.
          */
+        struct proc *tramp_proc =
+            td ? __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE) : NULL;
         if (scause == SCAUSE_INST_PAGE_FAULT && td &&
-            !(tf->sstatus & SSTATUS_SPP) && td->proc &&
-            active_tf->sepc == (u64) thread_exit_trampoline_pc(td->proc) &&
+            !(tf->sstatus & SSTATUS_SPP) && tramp_proc &&
+            active_tf->sepc == (u64) thread_exit_trampoline_pc(tramp_proc) &&
             active_tf->s11 == THREAD_EXIT_TRAMPOLINE_MAGIC) {
             active_tf->a7 = SYS_THREAD_EXIT;
             active_tf->a0 = 0;
@@ -682,11 +687,17 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
         /* If the fault came from user mode, kill the process instead of
          * panicking the whole kernel.
          */
-        if (td && !(tf->sstatus & SSTATUS_SPP) && td->proc) {
+        struct proc *fault_proc = td ? td->proc : NULL;
+        if (td && !(tf->sstatus & SSTATUS_SPP) && fault_proc) {
             klog_fault_event("user_page_fault", pc->cpuid, pid, tid, scause,
                              tf->sepc, tf->stval, tf->sstatus);
             trap_dump_diagnostic(active_tf, pc->cpuid, pid, tid);
-            proc_exit(td->proc, -1);
+            proc_exit(fault_proc, -1);
+            sched_set_task_state(td, TD_STATE_TERMINATING);
+        } else if (td && !(tf->sstatus & SSTATUS_SPP) && td->td_user) {
+            /* A thread its exiting process detached faulted on pages that exit
+             * already unmapped: the process is gone, so end the thread.
+             */
             sched_set_task_state(td, TD_STATE_TERMINATING);
         } else if (td && !td->must_not_exit && td->callback) {
             /* Kernel task fault from a non-critical task: kill the task rather

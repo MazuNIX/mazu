@@ -65,7 +65,9 @@ its exiting process has already detached.
   before toggling `sstatus.SUM` and issuing the actual copy:
   1. Range and overflow: pointer plus length must not wrap and must
      lie inside `[USER_CODE_BASE, USER_STACK_TOP)`.
-  2. VMA permission: when the process has registered VMAs
+  2. VMA permission: a user thread its exiting process has detached
+     fails here outright, since its address slot may already belong to
+     a new process. When the process has registered VMAs
      (`n_vmas > 0`), `proc_vma_check_access` is called with
      `VMA_PERM_READ` for `copy_from_user` and `VMA_PERM_WRITE` for
      `copy_to_user`, so the requested direction is enforced against

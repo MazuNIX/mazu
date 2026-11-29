@@ -29,7 +29,13 @@ static bool user_addr_range_ok(ptr addr, sz len, u16 vma_perms)
     if (uaddr < (uptr) USER_CODE_BASE || end > (uptr) USER_STACK_TOP)
         return false;
 
+    /* A user thread its exiting process has detached has no address space to
+     * check against any more: its slot may already belong to a new process.
+     * Kernel tasks, which never had a process, keep the window check.
+     */
     struct sched_task *td = sched_current_task();
+    if (td && td->td_user && !td->proc)
+        return false;
     return !td || proc_vma_check_user(td->proc, addr, len, vma_perms);
 }
 

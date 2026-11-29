@@ -206,6 +206,11 @@ struct sched_task {
     bool must_not_exit; /* if true, returning from callback triggers panic */
 
     struct proc *proc; /* owning user process, or NULL for kernel tasks */
+    /* Created as a thread of a user process. Stays set after the process
+     * detaches it at exit, which leaves proc NULL: such a task is not a kernel
+     * task and gets no user access at all.
+     */
+    bool td_user;
     struct sched_domain *domain; /* CPU budget domain, or NULL (unlimited) */
 
     struct list_head sleep_list;
