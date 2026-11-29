@@ -251,8 +251,8 @@ static i32 selftest_spawn_attr_noop(void)
 }
 DEFINE_SELFTEST(spawn_attr_noop, selftest_spawn_attr_noop);
 
-/* File actions run in caller order. dup2(3,4) followed by close(3)
- * must leave fd 4 open while closing only the source slot.
+/* File actions run in caller order. dup2(3,4) followed by close(3) must leave
+ * fd 4 open while closing only the source slot.
  */
 static i32 selftest_spawn_fa_dup2_then_close_order(void)
 {

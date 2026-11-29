@@ -8,8 +8,7 @@
 
 /* NOTE: 'struct_result(name, type)' can only be used in contexts, where
  * 'assert' is available. This is essentially everywhere, except in the
- * functions
- * used to implement 'assert'.
+ * functions used to implement 'assert'.
  */
 
 #define struct_result(name, type)                                      \

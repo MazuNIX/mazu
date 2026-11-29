@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: MIT */
-/* Process table management.
+/*
+ * Process table management.
  *
- * Process lifecycle: FREE -> EMBRYO (alloc) -> RUNNING (activated) ->
- * ZOMBIE (exit) -> FREE (reaped by parent or auto-reaped).
- * SLEEPING and STOPPED are intermediate states for I/O and signals.
+ * Process lifecycle: FREE -> EMBRYO (alloc) -> RUNNING (activated) -> ZOMBIE
+ * (exit) -> FREE (reaped by parent or auto-reaped). SLEEPING and STOPPED are
+ * intermediate states for I/O and signals.
  */
 
 #include <mazu/assert.h>
 #include <mazu/cap.h>
+#include <mazu/critical.h>
 #include <mazu/eventlog.h>
 #include <mazu/kvalloc.h>
 #include <mazu/paging.h>
@@ -27,8 +29,8 @@ static struct proc proc_table[PROC_MAX];
 spinlock_t proc_table_lock = SPINLOCK_INITIALIZER;
 static u16 next_pid = 1;
 
-/* Per-process child wait queues: parent blocks here until a child
- * enters ZOMBIE.  Indexed by proc_table slot, not by PID.
+/* Per-process child wait queues: parent blocks here until a child enters
+ * ZOMBIE. Indexed by proc_table slot, not by PID.
  */
 static struct wait_queue_head child_wqs[PROC_MAX];
 
@@ -62,44 +64,57 @@ static i32 proc_detach_thread_cap_slot_locked(struct sched_task *td)
     return slot;
 }
 
+/* Interrupts go off before lockdep_acquire and back on after lockdep_release:
+ * lockdep state is per hart, and a preemptible syscall could otherwise migrate
+ * between the two and leave the level marked held on the wrong hart.
+ */
 u64 proc_table_lock_irqsave(void)
 {
+    u64 flags = intr_disable();
     lockdep_acquire(LOCK_LEVEL_PROC);
-    return spin_lock_irqsave(&proc_table_lock);
+    spin_lock(&proc_table_lock);
+    return flags;
 }
 
 void proc_table_unlock_irqrestore(u64 flags)
 {
-    spin_unlock_irqrestore(&proc_table_lock, flags);
+    spin_unlock(&proc_table_lock);
     lockdep_release(LOCK_LEVEL_PROC);
+    intr_restore(flags);
 }
 
 u64 proc_fd_lock_irqsave(struct proc *p)
 {
     assert(p);
+    u64 flags = intr_disable();
     lockdep_acquire(LOCK_LEVEL_FD);
-    return spin_lock_irqsave(&p->fd_lock);
+    spin_lock(&p->fd_lock);
+    return flags;
 }
 
 void proc_fd_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock_irqrestore(&p->fd_lock, flags);
+    spin_unlock(&p->fd_lock);
     lockdep_release(LOCK_LEVEL_FD);
+    intr_restore(flags);
 }
 
 u64 proc_sig_lock_irqsave(struct proc *p)
 {
     assert(p);
+    u64 flags = intr_disable();
     lockdep_acquire(LOCK_LEVEL_SIG);
-    return spin_lock_irqsave(&p->sig_lock);
+    spin_lock(&p->sig_lock);
+    return flags;
 }
 
 void proc_sig_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock_irqrestore(&p->sig_lock, flags);
+    spin_unlock(&p->sig_lock);
     lockdep_release(LOCK_LEVEL_SIG);
+    intr_restore(flags);
 }
 
 static u16 proc_alloc_pid_locked(void)
@@ -197,15 +212,17 @@ struct proc *proc_alloc(void)
             init_waitqueue_head(&p->thread_event_wq);
             p->cwd[0] = '/';
             p->cwd_len = 1;
-            /* Assign per-process VA window based on table slot index.
-             * Each slot gets PROC_SLOT_SIZE bytes of virtual address
-             * space so concurrent processes never overlap.
+
+            /* Assign per-process VA window based on table slot index. Each slot
+             * gets PROC_SLOT_SIZE bytes of virtual address space so concurrent
+             * processes never overlap.
              */
             p->va_code_base = (vaddr_t) (USER_CODE_BASE + i * PROC_SLOT_SIZE);
             p->va_stack_top =
                 (vaddr_t) (USER_CODE_BASE + (i + 1) * PROC_SLOT_SIZE);
-            /* Re-initialize the child wait queue for this slot.
-             * Ensures a clean list head regardless of prior state.
+
+            /* Re-initialize the child wait queue for this slot. Ensures a clean
+             * list head regardless of prior state.
              */
             init_waitqueue_head(&child_wqs[i]);
             cap_space_init(p);
@@ -227,8 +244,9 @@ bool proc_attach_task(struct proc *p, struct sched_task *td)
         if (proc_attach_task_slot(p, td, i))
             return true;
     }
-    /* n_tasks said there is space but no attachable slot found:
-     * invariant broken.
+
+    /* n_tasks said there is space but no attachable slot found: invariant
+     * broken.
      */
     DEBUG_ASSERT(false);
     return false;
@@ -592,7 +610,11 @@ struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)
     }
     paddr_t pa = result_paddr_t_checked(pa_res);
 
-    paging_map_page(vaddr, pa, perms);
+    struct result mr = paging_map_page(vaddr, pa, perms);
+    if (mr.is_error) {
+        kvalloc_free(page_ba);
+        return mr;
+    }
 
     p->user_pages[p->n_user_pages].paddr = pa;
     p->user_pages[p->n_user_pages].vaddr = vaddr;
@@ -608,9 +630,13 @@ bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
         if (p->user_pages[i].vaddr != vaddr)
             continue;
 
-        paging_unmap_page(vaddr);
+        /* A user page sits in an existing L0 table, so the unmap cannot need a
+         * shatter. If it ever fails, leak the page rather than free it while it
+         * is still mapped.
+         */
+        bool unmapped = !paging_unmap_page(vaddr).is_error;
         struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
-        if (!va.is_error) {
+        if (unmapped && !va.is_error) {
             vaddr_t kva = result_vaddr_t_checked(va);
             kvalloc_free(byte_array_new((byte *) kva, PAGE_SIZE));
         }
@@ -627,8 +653,21 @@ bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
 void proc_free_user_pages(struct proc *p)
 {
     assert(p);
+
+    /* Unmap everything, then one shootdown for the whole teardown, then free:
+     * no page returns to kvalloc while another hart can still reach it. A page
+     * whose unmap failed stays mapped, so it is leaked rather than freed (see
+     * proc_unmap_user_page); clearing its paddr marks it.
+     */
     for (sz i = 0; i < p->n_user_pages; i++) {
-        paging_unmap_page(p->user_pages[i].vaddr);
+        if (paging_unmap_page_nosync(p->user_pages[i].vaddr).is_error)
+            p->user_pages[i].paddr = 0;
+    }
+    if (p->n_user_pages != 0) /* an empty or failed process mapped nothing */
+        paging_flush_remote(0);
+    for (sz i = 0; i < p->n_user_pages; i++) {
+        if (p->user_pages[i].paddr == 0)
+            continue;
         /* Convert paddr back to vaddr for kvalloc_free (identity-mapped). */
         struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
         if (!va.is_error) {
@@ -752,8 +791,8 @@ void proc_reparent_children(struct proc *parent)
 
     u64 flags = proc_table_lock_irqsave();
 
-    /* Find PID 1 (init).  If init is missing or zombie, orphaned zombie
-     * children will be auto-reaped below.
+    /* Find PID 1 (init). If init is missing or zombie, orphaned zombie children
+     * will be auto-reaped below.
      */
     struct proc *init = NULL;
     for (sz i = 0; i < PROC_MAX; i++) {
@@ -790,8 +829,8 @@ void proc_reparent_children(struct proc *parent)
     }
     proc_table_unlock_irqrestore(flags);
 
-    /* Deferred wake: notify init's child wait queue if zombies were
-     * reparented.  Done outside proc_table_lock for lock ordering.
+    /* Deferred wake: notify init's child wait queue if zombies were reparented.
+     * Done outside proc_table_lock for lock ordering.
      */
     if (need_wake_init && init_slot < PROC_MAX)
         wake_up(&child_wqs[init_slot], 1);
@@ -802,11 +841,10 @@ void proc_exit(struct proc *p, i32 exit_code)
     if (!p)
         return;
 
-    /* Idempotent under SMP: a concurrent SIGKILL via signal_send and
-     * a normal sys_exit can both call proc_exit. The losing caller
-     * sees the proc already in ZOMBIE / FREE and returns. The check
-     * runs under proc_table_lock so the state read is not torn
-     * against proc_free_locked's transition.
+    /* Idempotent under SMP: a concurrent SIGKILL via signal_send and a normal
+     * sys_exit can both call proc_exit. The losing caller sees the proc already
+     * in ZOMBIE / FREE and returns. The check runs under proc_table_lock so the
+     * state read is not torn against proc_free_locked's transition.
      */
     {
         u64 flags = proc_table_lock_irqsave();
@@ -817,9 +855,10 @@ void proc_exit(struct proc *p, i32 exit_code)
             proc_table_unlock_irqrestore(flags);
             return;
         }
+
         /* Claim ownership of the teardown under the same lock so a second
-         * caller (SIGKILL racing with sys_exit, or two threads calling
-         * exit concurrently) cannot pass this guard and double-execute
+         * caller (SIGKILL racing with sys_exit, or two threads calling exit
+         * concurrently) cannot pass this guard and double-execute
          * futex_exit_robust_list / posix_timer_teardown_proc /
          * sync_handle_teardown_proc.
          */
@@ -829,14 +868,14 @@ void proc_exit(struct proc *p, i32 exit_code)
 
     p->exit_code = exit_code;
 
-    /* Walk the robust futex list to unlock orphaned futexes before
-     * tearing down the process.  Must happen while the task link and
-     * user pages are still valid (before detach and free).
+    /* Walk the robust futex list to unlock orphaned futexes before tearing down
+     * the process. Must happen while the task link and user pages are still
+     * valid (before detach and free).
      */
     futex_exit_robust_list(p);
 
-    /* Tear down armed POSIX timers before detaching the task link.
-     * Prevents the timer expiry callback from signaling a dead process.
+    /* Tear down armed POSIX timers before detaching the task link. Prevents the
+     * timer expiry callback from signaling a dead process.
      */
     posix_timer_teardown_proc(p);
 
@@ -846,18 +885,17 @@ void proc_exit(struct proc *p, i32 exit_code)
     /* Reparent children before going zombie. */
     proc_reparent_children(p);
 
-    /* Determine parent status, detach task link, and transition to ZOMBIE
-     * under a single lock hold to avoid TOCTOU and data races.
+    /* Determine parent status, detach task link, and transition to ZOMBIE under
+     * a single lock hold to avoid TOCTOU and data races.
      */
     sz parent_slot = PROC_MAX;
     u64 flags = proc_table_lock_irqsave();
 
-    /* Snapshot every attached task BEFORE detaching so the
-     * TD_STATE_TERMINATING transition can run outside the proc
-     * table lock. Detach order: clear tasks[] under lock, then walk
-     * the snapshot to terminate each. The terminating call must run
-     * without proc_table_lock because the scheduler's cleanup path
-     * may also reach for that lock indirectly.
+    /* Snapshot every attached task BEFORE detaching so the TD_STATE_TERMINATING
+     * transition can run outside the proc table lock. Detach order: clear
+     * tasks[] under lock, then walk the snapshot to terminate each. The
+     * terminating call must run without proc_table_lock because the scheduler's
+     * cleanup path may also reach for that lock indirectly.
      */
     struct sched_task *terminating[PROC_THREAD_MAX];
     u8 n_terminating = 0;
@@ -885,18 +923,16 @@ void proc_exit(struct proc *p, i32 exit_code)
         proc_free_locked(p); /* orphan: auto-reap immediately */
     proc_table_unlock_irqrestore(flags);
 
-    /* Terminate every thread that was attached. The leader's caller
-     * usually transitions itself separately (sys_exit / signal_deliver
-     * SIG_DFL kill path); secondary threads need their state flipped
-     * here so the scheduler stops dispatching them.
+    /* Terminate every thread that was attached. The leader's caller usually
+     * transitions itself separately (sys_exit / signal_deliver SIG_DFL kill
+     * path); secondary threads need their state flipped here so the scheduler
+     * stops dispatching them.
      *
      * EXITED-but-unreaped joinable threads need explicit reaping:
-     * sched_destroy_dead_task previously skipped kvalloc_free
-     * pending a future SYS_THREAD_JOIN, but with the proc gone no
-     * join will arrive. The same atomic EXITED -> REAPED claim
-     * used by the join syscall guarantees no race against a
-     * concurrent sys_thread_join, eliminating any double-free
-     * window.
+     * sched_destroy_dead_task previously skipped kvalloc_free pending a future
+     * SYS_THREAD_JOIN, but with the proc gone no join will arrive. The same
+     * atomic EXITED -> REAPED claim used by the join syscall guarantees no race
+     * against a concurrent sys_thread_join, eliminating any double-free window.
      */
     struct sched_task *self = sched_current_task();
     for (u8 i = 0; i < n_terminating; i++) {
@@ -916,10 +952,10 @@ void proc_exit(struct proc *p, i32 exit_code)
     }
 
     /* p->thread_event_wq is on the proc slot, which has been freed and may
-     * already have been recycled by another CPU when auto_reaped is true.
-     * Skip the wake in that case: all of this proc's threads are in the
-     * terminating[] snapshot we just walked, so there's no remaining
-     * in-process joiner that could be waiting on this wq.
+     * already have been recycled by another CPU when auto_reaped is true. Skip
+     * the wake in that case: all of this proc's threads are in the
+     * terminating[] snapshot we just walked, so there's no remaining in-process
+     * joiner that could be waiting on this wq.
      */
     if (!auto_reaped)
         wake_up(&p->thread_event_wq, I32_MAX);

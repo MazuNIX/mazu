@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal mDNS responder (RFC 6762 + RFC 6763).
+/*
+ * Minimal mDNS responder (RFC 6762 + RFC 6763).
  *
- * Answers A-record (QTYPE=1) queries for "mazu.local" with the interface's
- * IPv4 address.  All responses are sent to the mDNS multicast group
+ * Answers A-record (QTYPE=1) queries for "mazu.local" with the interface's IPv4
+ * address. All responses are sent to the mDNS multicast group
  * (224.0.0.251:5353) with the "cache flush" bit set (RFC 6762 §11.3).
  *
  * DNS wire format used here (all big-endian):
@@ -43,7 +44,7 @@ static const struct mac_addr mdns_multicast_mac = {
 };
 
 /* Hostname label constants
-
+ *
  * "mazu.local" in DNS wire format: length-prefixed labels, terminated by 0.
  */
 static const u8 mdns_labels[] = {
@@ -62,8 +63,8 @@ static sz dns_skip_qname(const u8 *buf, sz len, sz off)
         if (label_len == 0)
             return off - orig_off + 1; /* include the terminal zero */
         if (label_len & 0xC0u) {
-            /* Compression pointer (0xC0) or extended label type (0x40-0xBF,
-             * RFC 6891) - neither expected in mDNS queries; reject.
+            /* Compression pointer (0xC0) or extended label type (0x40-0xBF, RFC
+             * 6891) - neither expected in mDNS queries; reject.
              */
             return 0;
         }
@@ -81,6 +82,7 @@ static bool dns_qname_matches(const u8 *buf, sz len, sz off)
         return false;
     for (sz i = 0; i < MDNS_LABELS_LEN; i++) {
         u8 wire = buf[off + i];
+
         /* Case-insensitive comparison for label characters (RFC 1034 §3.1).
          * mdns_labels[] is already lowercase so only the wire byte needs
          * folding.
@@ -94,11 +96,11 @@ static bool dns_qname_matches(const u8 *buf, sz len, sz off)
 }
 
 /* Response builder
-
+ *
  * Build a minimal mDNS A-record response compliant with RFC 6762.
  *
- * RFC 6762 §18.1:  ID MUST be 0 in multicast responses.
- * RFC 6762 §18.12: QDCOUNT MUST be 0; questions MUST NOT appear in responses.
+ * RFC 6762 §18.1: ID MUST be 0 in multicast responses. RFC 6762 §18.12: QDCOUNT
+ * MUST be 0; questions MUST NOT appear in responses.
  *
  * Response layout (39 bytes fixed):
  *   12  header  (ID=0, QR|AA, QD=0, AN=1, NS=0, AR=0)
@@ -278,7 +280,7 @@ struct result mdns_handle_query(struct netdev *recv_dev,
 }
 
 /* UDP listener adapter
-
+ *
  * Adapter matching udp_handler_fn signature; forwards to mdns_handle_query.
  */
 static struct result mdns_udp_handler(struct netdev *recv_dev,

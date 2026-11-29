@@ -12,6 +12,7 @@
 #include <mazu/net/ip_addr.h>
 #include <mazu/net/tcp.h>
 #include <mazu/proc.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/time.h>
 #include <mazu/vfs.h>
@@ -80,7 +81,7 @@ static struct shell_session *shell_alloc_slot(u32 sid)
     slot->active = true;
     slot->sid = sid;
     slot->write_total = 0;
-    pseudo_rand_u64(&slot->token);
+    slot->token = random_u64();
     return slot;
 }
 
@@ -125,8 +126,8 @@ static void shell_write(struct shell_session *sess, struct str s)
     }
 }
 
-/* Write a formatted string to the session output.  Uses a fixed 256-byte
- * stack buffer so it does not consume arena memory.
+/* Write a formatted string to the session output. Uses a fixed 256-byte stack
+ * buffer so it does not consume arena memory.
  */
 #define SHELL_FMT_BUF_SIZE 256
 static void shell_writef(struct shell_session *sess, struct str fmt_str, ...)
@@ -535,8 +536,8 @@ static void cmd_spawn(struct shell_session *sess, struct str path)
         return;
     }
 
-    /* Set RUNNING before enqueue: sched_create_user_task enqueues
-     * immediately, another CPU could schedule the child before returning.
+    /* Set RUNNING before enqueue: sched_create_user_task enqueues immediately,
+     * another CPU could schedule the child before returning.
      */
     proc_set_state(p, PROC_STATE_RUNNING);
 
@@ -616,15 +617,15 @@ static void cmd_kill(struct shell_session *sess, struct str pid_str)
     }
 
     p->exit_code = -1;
-    /* Mark every live thread as terminating, then detach.  Hold proc_table_lock
+    /* Mark every live thread as terminating, then detach. Hold proc_table_lock
      * so signal_send on another hart cannot read a torn tasks[] view while we
-     * walk and clear it.  With one thread per process today this is a single
+     * walk and clear it. With one thread per process today this is a single
      * iteration; the loop is structural for the multi-thread future.
      *
      * NOTE: this path bypasses proc_exit() and therefore leaks robust-futex
      * unwind, armed POSIX timers, and sync handles. The existing pre-refactor
-     * cmd_kill had the same shortcut; switching to signal_send(p, SIGKILL) is
-     * a known follow-up but out of scope for the proc-model refactor.
+     * cmd_kill had the same shortcut; switching to signal_send(p, SIGKILL) is a
+     * known follow-up but out of scope for the proc-model refactor.
      */
     {
         u64 pflags = proc_table_lock_irqsave();

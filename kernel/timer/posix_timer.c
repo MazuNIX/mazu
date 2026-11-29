@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX interval timer implementation.
+/*
+ * POSIX interval timer implementation.
  *
- * Pool-allocated timers backed by callout engine. On expiry, delivers
- * SIGALRM to the owning process. Tracks overrun count for missed expirations.
+ * Pool-allocated timers backed by callout engine. On expiry, delivers SIGALRM
+ * to the owning process. Tracks overrun count for missed expirations.
  */
 
 #include "posix_timer.h"
@@ -114,8 +115,8 @@ static void timer_expiry_fn(void *arg)
     if (!t->armed || !t->in_use || !t->owner)
         return;
 
-    /* Deliver SIGALRM.  Validate the owner is still a live process
-     * (proc_exit sets state to ZOMBIE before detaching its tasks).
+    /* Deliver SIGALRM. Validate the owner is still a live process (proc_exit
+     * sets state to ZOMBIE before detaching its tasks).
      */
     struct proc *owner = t->owner;
     if (!posix_timer_owner_alive(t)) {

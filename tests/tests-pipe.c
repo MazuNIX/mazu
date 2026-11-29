@@ -2,6 +2,8 @@
 #include <kernel/proc/pipe.h>
 #include <mazu/selftest.h>
 
+#include "tests-common.h"
+
 /* Helper: byte-by-byte comparison (no libc memcmp). */
 static bool pipe_mem_eq(const void *a, const void *b, sz n)
 {
@@ -274,8 +276,8 @@ static i32 selftest_pipe_wraparound(void)
 }
 DEFINE_SELFTEST(pipe_wraparound, selftest_pipe_wraparound);
 
-/* Test dup refcount: closing original write FD doesn't signal EOF
- * if a dup'd copy still exists (i.e., writers refcount is accurate).
+/* Test dup refcount: closing original write FD doesn't signal EOF if a dup'd
+ * copy still exists (i.e., writers refcount is accurate).
  */
 static i32 selftest_pipe_dup_refcount(void)
 {
@@ -294,8 +296,8 @@ static i32 selftest_pipe_dup_refcount(void)
     pipe_close_write(p);
     assert(p->writers == 1);
 
-    /* Pipe should NOT be dead: reader should still be able to receive
-     * data from the remaining writer.
+    /* Pipe should NOT be dead: reader should still be able to receive data from
+     * the remaining writer.
      */
     const char msg[] = "dup-ok";
     i64 w = pipe_write(p, msg, 6);
@@ -316,3 +318,39 @@ static i32 selftest_pipe_dup_refcount(void)
     return 0;
 }
 DEFINE_SELFTEST(pipe_dup_refcount, selftest_pipe_dup_refcount);
+
+/* A pipe costs one page for its 4 KiB ring plus a small header, not the
+ * two-page buddy block a header-plus-ring struct rounds up to. The first pipe
+ * warms any header cache. Measure a batch after it, so a single header-page
+ * refill inside the batch cannot be mistaken for a two-page pipe.
+ */
+#define PIPE_FOOTPRINT_BATCH 8
+static i32 selftest_pipe_footprint(void)
+{
+    struct pipe *warm = pipe_alloc();
+    SELFTEST_ASSERT(warm, 1);
+    struct pipe *batch[PIPE_FOOTPRINT_BATCH];
+    sz before = kvalloc_stats_get().free_pages;
+    sz got = 0;
+    for (; got < PIPE_FOOTPRINT_BATCH; got++) {
+        batch[got] = pipe_alloc();
+        if (!batch[got])
+            break;
+    }
+    sz after = kvalloc_stats_get().free_pages;
+
+    for (sz i = 0; i < got; i++) {
+        pipe_close_read(batch[i]);
+        pipe_close_write(batch[i]);
+    }
+    pipe_close_read(warm);
+    pipe_close_write(warm);
+
+    SELFTEST_ASSERT(got == PIPE_FOOTPRINT_BATCH, 2);
+    /* One ring page per pipe, plus at most one header-cache refill page. */
+    SELFTEST_ASSERT(before - after <=
+                        PIPE_FOOTPRINT_BATCH * (PIPE_BUF_SIZE / PAGE_SIZE) + 1,
+                    3);
+    return 0;
+}
+DEFINE_SELFTEST(pipe_footprint, selftest_pipe_footprint);

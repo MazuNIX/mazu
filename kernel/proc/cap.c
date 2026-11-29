@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* Capability-based security for kernel objects.
+/*
+ * Capability-based security for kernel objects.
  *
- * Object-bearing syscalls (FD, timer, sync primitives, message queue) gate
- * on per-process unforgeable handles instead of relying solely on the
- * coarse syscall allow-list. The least-privilege story matters for any
- * sandboxed workload: a confined task can hold a cap to one pipe end
- * without thereby gaining access to every other FD the supervisor owns.
- * The cap layer composes with the existing dispatch-layer allow-list
- * (the cheap two-load bit test still runs first; cap_lookup_* is the
- * second-stage object gate).
+ * Object-bearing syscalls (FD, timer, sync primitives, message queue) gate on
+ * per-process unforgeable handles instead of relying solely on the coarse
+ * syscall allow-list. The least-privilege story matters for any sandboxed
+ * workload: a confined task can hold a cap to one pipe end without thereby
+ * gaining access to every other FD the supervisor owns. The cap layer composes
+ * with the existing dispatch-layer allow-list (the cheap two-load bit test
+ * still runs first; cap_lookup_* is the second-stage object gate).
  *
  * Threat model and properties enforced here:
  *   - Unforgeability. A 64-bit cap_handle token packs the slot index,
@@ -46,12 +46,11 @@
  *     pid order via the cap_lock_pair helpers, so concurrent A->B and
  *     B->A flows cannot deadlock.
  *
- * The external POSIX ABI keeps small-integer FDs: a posix_fd is literally
- * the slot_index of a CAP_TYPE_FD entry in the caller's cap_space. The
- * full 64-bit cap_handle is required only for cap-management syscalls
- * (cap_get_token / cap_drop_token / cap_transfer / cap_revoke_delegate),
- * which is the only path that needs cross-thread / cross-space stale-
- * handle detection.
+ * The external POSIX ABI keeps small-integer FDs: a posix_fd is literally the
+ * slot_index of a CAP_TYPE_FD entry in the caller's cap_space. The full 64-bit
+ * cap_handle is required only for cap-management syscalls (cap_get_token /
+ * cap_drop_token / cap_transfer / cap_revoke_delegate), which is the only path
+ * that needs cross-thread / cross-space stale-handle detection.
  */
 
 #include <mazu/assert.h>
@@ -110,16 +109,16 @@ static inline void cap_unlock_two(struct cap_lock_pair *lp)
         proc_fd_unlock_irqrestore(lp->first, lp->first_flags);
 }
 
-/* Slot word layout (one u64 per cap_space[i], single naturally-aligned
- * load on RV64 -- no retry loop, no seqlock needed):
+/* Slot word layout (one u64 per cap_space[i], single naturally-aligned load on
+ * RV64 -- no retry loop, no seqlock needed):
  *   bit  0       : valid    (1 = live slot, 0 = revoked / never minted)
  *   bits 1..12   : object_index (12 bits, indexes the per-type pool)
  *   bits 13..16  : type     (CAP_TYPE_*; 14 used of 16 reserved)
  *   bits 17..20  : rights   (READ | WRITE | EXEC | GRANT)
  *   bits 21..31  : type_meta (per-type union; today only CLOEXEC for FD)
  *   bits 32..63  : generation (incremented on every cap_drop, lazy revoke)
- * cap_drop / cap_revoke clear bits 0..31 but preserve the generation, so
- * a stale token's snapshot-vs-live mismatch is detectable on revisit.
+ * cap_drop / cap_revoke clear bits 0..31 but preserve the generation, so a
+ * stale token's snapshot-vs-live mismatch is detectable on revisit.
  */
 #define CAP_SLOT_VALID_SHIFT 0
 #define CAP_SLOT_OBJECT_SHIFT 1
@@ -139,10 +138,10 @@ static inline void cap_unlock_two(struct cap_lock_pair *lp)
  *   bits 36..39  : rights snapshot     (must match live slot.rights)
  *   bits 40..47  : slot_index          (8 bits; entries < CAP_SPACE_SLOTS)
  *   bits 48..63  : reserved (zero on mint, ignored on validate)
- * The snapshot is what makes handles unforgeable: a token holder cannot
- * extend its own rights, change the type, or survive a revocation just
- * by mutating the bits, because the validate path checks every snapshot
- * against the live slot under fd_lock.
+ * The snapshot is what makes handles unforgeable: a token holder cannot extend
+ * its own rights, change the type, or survive a revocation just by mutating the
+ * bits, because the validate path checks every snapshot against the live slot
+ * under fd_lock.
  */
 #define CAP_HANDLE_GEN_MASK 0xFFFFFFFFULL
 #define CAP_HANDLE_TYPE_SHIFT 32
@@ -232,11 +231,11 @@ static inline void cap_slot_set_delegate_epoch(struct proc *p,
                      __ATOMIC_RELEASE);
 }
 
-/* Revoke the slot. The valid bit and payload bits clear, but the
- * generation is bumped so any token still naming this slot will fail
- * validation (generation mismatch). This is the entire revocation
- * mechanism: no scan of dangling tokens, no list of grantees, no
- * cooperation from the holders. Holders observe EBADF on next use.
+/* Revoke the slot. The valid bit and payload bits clear, but the generation is
+ * bumped so any token still naming this slot will fail validation (generation
+ * mismatch). This is the entire revocation mechanism: no scan of dangling
+ * tokens, no list of grantees, no cooperation from the holders. Holders observe
+ * EBADF on next use.
  */
 static inline void cap_slot_invalidate(struct proc *p, u8 slot_index)
 {
@@ -289,9 +288,9 @@ static void cap_fd_dispose(u16 object_index)
     memset(entry, 0, sizeof(*entry));
 }
 
-/* Drop one reference on the typed pool entry backing a capability slot.
- * Unknown types are silently ignored: a CAP_TYPE_DELEGATE slot, for example,
- * has no pool refcount of its own (the delegate_record carries the lifetime).
+/* Drop one reference on the typed pool entry backing a capability slot. Unknown
+ * types are silently ignored: a CAP_TYPE_DELEGATE slot, for example, has no
+ * pool refcount of its own (the delegate_record carries the lifetime).
  */
 static void cap_release_object_once(u8 type, u16 object_index)
 {
@@ -328,9 +327,9 @@ static void cap_release_object(u8 type, u16 object_index, u32 count)
         return;
 
     /* CAP_TYPE_FD is special: its refcount lives on the pool entry itself
-     * (atomic) and dispose runs only when the count actually reaches zero,
-     * so iterate the atomic decrement to keep per-step zero-detection
-     * (the count > 1 case is exclusive to cap_revoke_delegate's mass scan).
+     * (atomic) and dispose runs only when the count actually reaches zero, so
+     * iterate the atomic decrement to keep per-step zero-detection (the count >
+     * 1 case is exclusive to cap_revoke_delegate's mass scan).
      */
     if (type == CAP_TYPE_FD) {
         struct fd_pool_entry *entry = fd_pool_entry(object_index);
@@ -353,9 +352,9 @@ static void cap_release_object(u8 type, u16 object_index, u32 count)
 
 void cap_put_ref(struct cap_ref *ref)
 {
-    /* Test against type, not ptr: cap_lookup_object returns refs with
-     * ptr=NULL for types whose typed pointer is fetched separately (sync
-     * primitives, mqueue). The empty/dropped state is type == CAP_TYPE_NONE.
+    /* Test against type, not ptr: cap_lookup_object returns refs with ptr=NULL
+     * for types whose typed pointer is fetched separately (sync primitives,
+     * mqueue). The empty/dropped state is type == CAP_TYPE_NONE.
      */
     if (!ref || ref->type == CAP_TYPE_NONE)
         return;
@@ -473,10 +472,10 @@ static i32 cap_mint_fd_locked(struct proc *p,
 
 /* Authenticate a cap_handle token against the live cap_space slot.
  *
- * This is the unforgeability gate: a token presented by user space
- * carries a generation/type/rights snapshot taken at mint time. The
- * validate step refuses the token unless every snapshot field still
- * matches the slot. Concretely it rejects:
+ * This is the unforgeability gate: a token presented by user space carries a
+ * generation/type/rights snapshot taken at mint time. The validate step refuses
+ * the token unless every snapshot field still matches the slot. Concretely it
+ * rejects:
  *   - slot_index out of range  -> EBADF on the caller (token byzantine)
  *   - !slot.valid              -> EBADF (slot revoked or never minted)
  *   - generation mismatch      -> EBADF (slot was drop/re-minted; the
@@ -486,9 +485,9 @@ static i32 cap_mint_fd_locked(struct proc *p,
  *   - rights mismatch          -> EBADF (the caller is presenting an
  *                                 amplified token; rights cannot be
  *                                 upgraded after mint)
- * The caller must hold the proc's fd_lock; the atomic load alone is
- * sufficient to read a consistent slot word but the lock pairs the
- * validate with whatever object-level work follows.
+ * The caller must hold the proc's fd_lock; the atomic load alone is sufficient
+ * to read a consistent slot word but the lock pairs the validate with whatever
+ * object-level work follows.
  */
 static bool cap_validate_token_locked(struct proc *p,
                                       u64 token,
@@ -672,14 +671,14 @@ i64 cap_close_fd(struct proc *p, i32 fd)
     return rc;
 }
 
-/* Validate a cap slot of type expected_type with required_rights and bump
- * the matching pool entry's refcount under the proc's fd_lock. The pool
- * entry pointer (or NULL on failure), object_index, and is-live flag are
- * returned via the out parameters so each typed lookup helper can wrap a
- * cap_ref around the result with its own struct pointer type.
+/* Validate a cap slot of type expected_type with required_rights and bump the
+ * matching pool entry's refcount under the proc's fd_lock. The pool entry
+ * pointer (or NULL on failure), object_index, and is-live flag are returned via
+ * the out parameters so each typed lookup helper can wrap a cap_ref around the
+ * result with its own struct pointer type.
  *
- * Returns true on success. On failure (bad slot, wrong type, missing
- * rights, torn-down pool entry) returns false with the fd_lock released.
+ * Returns true on success. On failure (bad slot, wrong type, missing rights,
+ * torn-down pool entry) returns false with the fd_lock released.
  */
 static bool cap_pinned_lookup(struct proc *p,
                               i32 handle,
@@ -704,10 +703,10 @@ static bool cap_pinned_lookup(struct proc *p,
         return false;
     }
 
-    /* Each pool keeps its in_use / refcount fields at compatible offsets;
-     * the typed pointer is returned as void * and reinterpreted by the
-     * caller. CAP_TYPE_FD and CAP_TYPE_TIMER are the two paths that share
-     * this body today.
+    /* Each pool keeps its in_use / refcount fields at compatible offsets; the
+     * typed pointer is returned as void * and reinterpreted by the caller.
+     * CAP_TYPE_FD and CAP_TYPE_TIMER are the two paths that share this body
+     * today.
      */
     bool ok = false;
     if (expected_type == CAP_TYPE_FD) {
@@ -799,9 +798,11 @@ u32 cap_fd_open_flags(struct proc *p, i32 fd)
     return open_flags;
 }
 
-/* Type-specific active-use ref bumper. Called under the caller's fd_lock
- * after the cap_space slot has been validated. Returns true on success; false
- * if the underlying pool entry is already torn down.
+/* Type-specific active-use ref bumper. Called under the caller's fd_lock after
+ * the cap_space slot has been validated.
+ *
+ * Returns true on success; false if the underlying pool entry is already torn
+ * down.
  *
  * Today's transferable / lookup-pinnable types are sync primitives and mqueue.
  * FD and timer have their own dedicated lookup helpers (cap_lookup_{fd,timer})
@@ -1180,9 +1181,9 @@ static i64 cap_revoke_delegate_impl(struct proc *src,
     if (!src)
         return -(i64) EPERM;
 
-    /* Phase 1: under src lock, validate the DELEGATE handle, snapshot
-     * the underlying delegate_record, and bump the record refcount so
-     * it survives the lock dance below.
+    /* Phase 1: under src lock, validate the DELEGATE handle, snapshot the
+     * underlying delegate_record, and bump the record refcount so it survives
+     * the lock dance below.
      */
     u64 sflags = proc_fd_lock_irqsave(src);
     struct cap_slot_view delegate_slot;
@@ -1214,10 +1215,10 @@ static i64 cap_revoke_delegate_impl(struct proc *src,
         return 0;
     }
 
-    /* Phase 2: release src lock and re-acquire BOTH locks in ascending
-     * pid order so cap_revoke_delegate is deadlock-free against a
-     * concurrent cap_transfer / cap_revoke_delegate / cap_inherit_fd in
-     * the opposite direction.
+    /* Phase 2: release src lock and re-acquire BOTH locks in ascending pid
+     * order so cap_revoke_delegate is deadlock-free against a concurrent
+     * cap_transfer / cap_revoke_delegate / cap_inherit_fd in the opposite
+     * direction.
      */
     proc_fd_unlock_irqrestore(src, sflags);
 
@@ -1311,8 +1312,8 @@ void cap_space_teardown(struct proc *p)
 {
     assert(p);
 
-    /* Revoke delegates first so children lose access before we tear down
-     * our own handles.
+    /* Revoke delegates first so children lose access before we tear down our
+     * own handles.
      */
     for (i32 i = 0; i < CAP_SPACE_SLOTS; i++) {
         struct cap_slot_view slot = cap_slot_read(p, i);

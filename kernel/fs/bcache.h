@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Block buffer cache.
+/*
+ * Block buffer cache.
  *
- * Caches recently accessed sectors in RAM with LRU eviction.
- * Ordered flush (data before metadata) provides crash consistency
- * for on-disk filesystems.
+ * Caches recently accessed sectors in RAM with LRU eviction. Ordered flush
+ * (data before metadata) provides crash consistency for on-disk filesystems.
  */
 
 #ifndef MAZU_BCACHE_H

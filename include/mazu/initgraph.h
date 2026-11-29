@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* DAG-based init system.
+/*
+ * DAG-based init system.
  *
- * Replaces the level-based init hook framework with a dependency graph.
- * Tasks declare which stages they require (must be satisfied before running)
- * and which stages they entail (satisfied after running).  A topological sort
+ * Replaces the level-based init hook framework with a dependency graph. Tasks
+ * declare which stages they require (must be satisfied before running) and
+ * which stages they entail (satisfied after running). A topological sort
  * (Kahn's algorithm) determines execution order.
  *
  * All data lives in BSS or linker sections - no heap allocation needed.
@@ -21,9 +22,9 @@
 /* Sentinel: "no stage dependency in this slot". */
 #define INITGRAPH_STAGE_NONE 0xFF
 
-/* Stage identifiers.  Each stage is a synchronization barrier - it carries
- * no code, only ordering semantics.  A stage is "satisfied" when every task
- * that entails it has finished executing.
+/* Stage identifiers. Each stage is a synchronization barrier - it carries no
+ * code, only ordering semantics. A stage is "satisfied" when every task that
+ * entails it has finished executing.
  */
 enum initgraph_stage {
     INITGRAPH_STAGE_SCHED = 0,  /* scheduler is ready */
@@ -40,8 +41,8 @@ static_assert(INITGRAPH_STAGE_COUNT <= INITGRAPH_MAX_STAGES,
 
 typedef void (*initgraph_fn_t)(u32 lifecycle_flag);
 
-/* An initgraph task descriptor.  Placed in the .initgraph linker section
- * by the INIT_TASK macro.
+/* An initgraph task descriptor. Placed in the .initgraph linker section by the
+ * INIT_TASK macro.
  */
 struct initgraph_task {
     const char *name;  /* human-readable, for debug/cycle reports */
@@ -80,8 +81,8 @@ struct initgraph_task {
 #define INIT_ENTAILS2(a, b) (u8)(a), (u8) (b)
 #define INIT_ENTAILS_NONE INITGRAPH_STAGE_NONE, INITGRAPH_STAGE_NONE
 
-/* Run all initgraph tasks whose flags match lifecycle_flag.
- * Tasks are executed in topological order; a cycle triggers ALWAYS_ASSERT.
+/* Run all initgraph tasks whose flags match lifecycle_flag. Tasks are executed
+ * in topological order; a cycle triggers ALWAYS_ASSERT.
  */
 void initgraph_run(u32 lifecycle_flag);
 

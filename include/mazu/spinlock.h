@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* Ticket-less test-and-set spinlock with RISC-V AMO ordering.
+/*
+ * Ticket-less test-and-set spinlock with RISC-V AMO ordering.
  *
- * On SMP: amoswap.w.aq for acquire, amoswap.w.rl for release.
- * On UP:  all operations compile to nothing (zero overhead).
+ * On SMP: amoswap.w.aq for acquire, amoswap.w.rl for release. On UP: all
+ * operations compile to nothing (zero overhead).
  *
- * irqsave variants combine interrupt disable with the spinlock for
- * contexts that may be entered from both thread and interrupt code.
+ * irqsave variants combine interrupt disable with the spinlock for contexts
+ * that may be entered from both thread and interrupt code.
  */
 
 #ifndef MAZU_SPINLOCK_H
@@ -24,25 +25,8 @@ typedef struct {
 
 #define SPINLOCK_INITIALIZER {.lock = 0}
 
-static inline void spin_lock(spinlock_t *sl)
-{
-    u32 tmp;
-    __asm__ volatile(
-        "1:\n"
-        "    amoswap.w.aq %0, %2, (%1)\n"
-        "    bnez %0, 1b\n"
-        : "=&r"(tmp)
-        : "r"(&sl->lock), "r"((u32) 1)
-        : "memory");
-}
-
-static inline void spin_unlock(spinlock_t *sl)
-{
-    __asm__ volatile("amoswap.w.rl zero, zero, (%0)\n"
-                     :
-                     : "r"(&sl->lock)
-                     : "memory");
-}
+/* Declared here rather than through paging.h to keep this header light. */
+void paging_tlb_poll(void);
 
 static inline bool spin_trylock(spinlock_t *sl)
 {
@@ -52,6 +36,25 @@ static inline bool spin_trylock(spinlock_t *sl)
                      : "r"(&sl->lock), "r"((u32) 1)
                      : "memory");
     return old == 0;
+}
+
+/* Contended waiters spin on a plain load and service TLB shootdowns: the holder
+ * may be waiting, interrupts off, for this hart's acknowledgment.
+ */
+static inline void spin_lock(spinlock_t *sl)
+{
+    while (!spin_trylock(sl)) {
+        while (__atomic_load_n(&sl->lock, __ATOMIC_RELAXED))
+            paging_tlb_poll();
+    }
+}
+
+static inline void spin_unlock(spinlock_t *sl)
+{
+    __asm__ volatile("amoswap.w.rl zero, zero, (%0)\n"
+                     :
+                     : "r"(&sl->lock)
+                     : "memory");
 }
 
 /* Lock with interrupts disabled.  Returns the saved interrupt state. */

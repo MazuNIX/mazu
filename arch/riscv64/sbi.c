@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* SBI ecall implementation.
+/*
+ * SBI ecall implementation.
  *
  * Provides the low-level ecall wrapper and typed wrappers for each SBI
- * extension used by Mazu.  sbi_init() probes available extensions and
- * logs their availability.
+ * extension used by Mazu. sbi_init() probes available extensions and logs their
+ * availability.
  */
 
 #include <mazu/base.h>
@@ -12,8 +13,8 @@
 #include <mazu/print.h>
 #include <sbi.h>
 
-/* UP critical-section nesting state (compiled out when CONFIG_SMP=y,
- * since the SMP version lives in struct pcpu).
+/* UP critical-section nesting state (compiled out when CONFIG_SMP=y, since the
+ * SMP version lives in struct pcpu).
  */
 #if !CONFIG_SMP
 u32 _up_critnest;

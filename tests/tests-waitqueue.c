@@ -2,8 +2,8 @@
 #include <kernel/sched/waitqueue.h>
 #include "tests-common.h"
 
-/* Test 1: basic wait + wake.  Spawn a task that sets a flag and wakes
- * the wait queue.  Main task waits on the flag.
+/* Test 1: basic wait + wake. Spawn a task that sets a flag and wakes the wait
+ * queue. Main task waits on the flag.
  */
 static volatile bool wq_test_flag;
 static struct wait_queue_head wq_test_head;
@@ -28,8 +28,8 @@ static i32 test_wait_queue_basic(void)
 }
 DEFINE_SELFTEST(wait_queue_basic, test_wait_queue_basic);
 
-/* Test 2: wake_up(wq, 0) wakes all waiters.  Two waiter tasks block;
- * the main test task (selftest runner) sets the flag and wakes all.
+/* Test 2: wake_up(wq, 0) wakes all waiters. Two waiter tasks block; the main
+ * test task (selftest runner) sets the flag and wakes all.
  */
 static volatile i32 wq_wake_all_count;
 static volatile i32 wq_wake_all_ready;
@@ -71,8 +71,8 @@ static i32 test_wait_queue_wake_all(void)
 }
 DEFINE_SELFTEST(wait_queue_wake_all, test_wait_queue_wake_all);
 
-/* Test 3: no lost wakeup.  Wake fires before the task yields.
- * The task should proceed without blocking.
+/* Test 3: no lost wakeup. Wake fires before the task yields. The task should
+ * proceed without blocking.
  */
 static volatile bool wq_no_lost_flag;
 static struct wait_queue_head wq_no_lost_head;
@@ -158,8 +158,9 @@ static void wq_reason_waiter(void *ctx __unused)
 
     while (!wq_reason_flag) {
         prepare_to_wait(&wq_reason_head, &wqe);
-        /* Signal readiness AFTER linking into the queue so the main
-         * task's wake_up_cancel always finds us queued.
+
+        /* Signal readiness AFTER linking into the queue so the main task's
+         * wake_up_cancel always finds us queued.
          */
         wq_reason_ready = true;
         if (wq_reason_flag || wait_unblock_is_terminal(wqe.reason))

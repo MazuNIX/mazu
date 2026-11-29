@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX reader-writer lock.
+/*
+ * POSIX reader-writer lock.
  *
  * Writer-preference: once a writer is waiting, new readers queue behind it.
  * This prevents writer starvation under read-heavy workloads.
@@ -36,7 +37,7 @@ i32 rwlock_rdlock_interruptible(struct rwlock *rw);
 /* Try shared read lock.  Returns 0 on success, -EBUSY if would block. */
 i32 rwlock_tryrdlock(struct rwlock *rw);
 
-/* Acquire exclusive write lock.  Blocks until all readers and writers release.
+/* Acquire exclusive write lock. Blocks until all readers and writers release.
  */
 void rwlock_wrlock(struct rwlock *rw);
 i32 rwlock_wrlock_interruptible(struct rwlock *rw);

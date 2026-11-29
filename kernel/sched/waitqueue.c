@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Wait queues: universal blocking primitive.
+/*
+ * Wait queues: universal blocking primitive.
  *
  * Lock ordering: wq->lock (irqsave) -> pcpu_runq_lock (via
  * sched_enqueue_ready). All wq->lock acquisitions use spin_lock_irqsave to
@@ -51,8 +52,8 @@ void init_waitqueue_head(struct wait_queue_head *wq)
     list_init(&wq->head);
 }
 
-/* Add task to the wait queue and set it to BLOCKED.
- * Called once before the wait loop begins.
+/* Add task to the wait queue and set it to BLOCKED. Called once before the wait
+ * loop begins.
  */
 void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
 {
@@ -67,8 +68,8 @@ void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     spin_lock(&wq->lock);
 
-    /* Only add if not already on this queue (idempotent).
-     * Keep waiters in descending priority order so wake-up is O(n).
+    /* Only add if not already on this queue (idempotent). Keep waiters in
+     * descending priority order so wake-up is O(n).
      */
     if (e->node.next == &e->node) {
         struct list_head *pos = &wq->head;
@@ -99,11 +100,11 @@ void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
 
 /* Remove task from the wait queue after the condition is met.
  *
- * If the task broke out of wait_event before yielding, prepare_to_wait
- * already set BLOCKED - restore to RUNNING (the task is executing).
- * If wake_up already ran, state is READY or RUNNING; no change needed.
- * Both the check and the write happen under wq->lock to serialize with
- * concurrent wake_up on another hart.
+ * If the task broke out of wait_event before yielding, prepare_to_wait already
+ * set BLOCKED - restore to RUNNING (the task is executing). If wake_up already
+ * ran, state is READY or RUNNING; no change needed. Both the check and the
+ * write happen under wq->lock to serialize with concurrent wake_up on another
+ * hart.
  */
 void finish_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
 {
@@ -126,9 +127,8 @@ void finish_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     intr_restore(flags);
 }
 
-/* Wake up waiters in queue order.
- * prepare_to_wait inserts by descending priority, so this is O(n).
- * nr=0 means wake all, nr=1 means wake one.
+/* Wake up waiters in queue order. prepare_to_wait inserts by descending
+ * priority, so this is O(n). nr=0 means wake all, nr=1 means wake one.
  * Returns the number of tasks transitioned to READY.
  */
 static int wake_up_reason(struct wait_queue_head *wq,
@@ -156,11 +156,10 @@ static int wake_up_reason(struct wait_queue_head *wq,
 
         e->reason = reason;
 
-        /* Reset watchdog timestamp so time spent blocked does not
-         * cause a false-positive hung detection after wake.
-         */
-        /* wq->lock is held; sched_wake_ready takes pcpu_runq_lock internally
-         * (lock ordering: wq->lock -> pcpu_runq_lock).
+        /* Reset watchdog timestamp so time spent blocked does not cause a
+         * false-positive hung detection after wake. wq->lock is held;
+         * sched_wake_ready takes pcpu_runq_lock internally (lock ordering:
+         * wq->lock -> pcpu_runq_lock).
          */
         sched_wake_ready(e->task);
 
@@ -205,7 +204,7 @@ void wait_timeout_fn(void *arg)
 /* Internal helpers for the wait_event macro. */
 struct sched_task *__wq_current_task(void)
 {
-    return get_pcpu()->curthread;
+    return get_curthread();
 }
 
 /* Self-tests */

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Flattened Device Tree (FDT) parser.
+/*
+ * Flattened Device Tree (FDT) parser.
  *
- * Sequential token walker that extracts board info from the DTB.
- * No dynamic allocation - works before any allocator is initialized.
- * Big-endian format (FDT is always big-endian regardless of CPU).
+ * Sequential token walker that extracts board info from the DTB. No dynamic
+ * allocation - works before any allocator is initialized. Big-endian format
+ * (FDT is always big-endian regardless of CPU).
  */
 
 #include <fdt.h>
@@ -12,11 +13,6 @@
 /* FDT magic and token constants. */
 #define FDT_MAGIC 0xd00dfeedU
 #define FDT_MIN_VERSION 17
-#define FDT_BEGIN_NODE 0x00000001U
-#define FDT_END_NODE 0x00000002U
-#define FDT_PROP 0x00000003U
-#define FDT_NOP 0x00000004U
-#define FDT_END 0x00000009U
 
 /* Global board info. */
 struct fdt_board_info board_info;
@@ -25,13 +21,6 @@ struct fdt_board_info board_info;
 u64 _fdt_addr __attribute__((section(".data"))) = 0;
 
 /* Big-endian read helpers */
-
-static inline u32 fdt32(const void *p)
-{
-    const u8 *b = p;
-    return ((u32) b[0] << 24) | ((u32) b[1] << 16) | ((u32) b[2] << 8) |
-           (u32) b[3];
-}
 
 static inline u64 fdt64(const void *p)
 {
@@ -164,6 +153,7 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     /* Zero output */
     for (sz i = 0; i < sizeof(*info); i++)
         ((u8 *) info)[i] = 0;
+    info->fdt_size = hdr.totalsize;
 
     const u8 *fdt_base = (const u8 *) fdt_addr;
     const u8 *dt_struct = fdt_base + hdr.off_dt_struct;
@@ -171,8 +161,8 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     const char *dt_strings = (const char *) fdt_base + hdr.off_dt_strings;
     u32 dt_strings_size = hdr.size_dt_strings;
 
-    /* Per-depth #address-cells / #size-cells tracking.
-     * Default per spec: address-cells=2, size-cells=1.
+    /* Per-depth #address-cells / #size-cells tracking. Default per spec:
+     * address-cells=2, size-cells=1.
      */
     u32 addr_cells[MAX_DEPTH];
     u32 size_cells[MAX_DEPTH];
@@ -196,8 +186,12 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     bool in_memory = false;
     bool in_cpus = false;
     bool in_cpu = false;
-    int in_cpu_depth = 0; /* depth at which in_cpu was set */
-    bool has_reg = false; /* deferred reg data valid for this node */
+    int in_cpu_depth = 0;     /* depth at which in_cpu was set */
+    bool cpu_has_reg = false; /* reg seen on the current cpu@ node */
+    bool cpu_enabled = true;  /* status absent, "okay", or "ok" */
+    u64 cpu_hartid = 0;
+    u32 harts_dropped = 0; /* enabled harts beyond FDT_MAX_HARTS */
+    bool has_reg = false;  /* deferred reg data valid for this node */
     u64 node_reg_base = 0;
     u64 node_reg_size = 0;
     u32 node_interrupt = 0;
@@ -213,8 +207,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
         switch (token) {
         case FDT_BEGIN_NODE: {
             node_name = (const char *) p;
-            /* Skip the null-terminated name + padding to 4-byte boundary.
-             * Bound the scan so a missing NUL cannot read past the blob.
+
+            /* Skip the null-terminated name + padding to 4-byte boundary. Bound
+             * the scan so a missing NUL cannot read past the blob.
              */
             sz name_len = 0;
             while (p + name_len < dt_struct_end && p[name_len])
@@ -248,6 +243,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
             if (in_cpus && depth == 3 && str_starts_with(node_name, "cpu@")) {
                 in_cpu = true;
                 in_cpu_depth = depth;
+                cpu_has_reg = false;
+                cpu_enabled = true;
+                cpu_hartid = 0;
             }
 
             /* Detect /memory or /memory@<addr> node by name. */
@@ -285,8 +283,17 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
             if (in_plic && node_ndev != 0)
                 info->plic_nr_sources = node_ndev;
 
+            /* Record the hart ID from the cpu node's reg. Harts that are
+             * disabled (OpenSBI marks harts outside the S-mode domain this way)
+             * or whose ID does not fit in u32 are skipped.
+             */
             if (in_cpu && depth == in_cpu_depth) {
-                info->nr_harts++;
+                if (cpu_has_reg && cpu_enabled && cpu_hartid <= 0xffffffffULL) {
+                    if (info->nr_harts < FDT_MAX_HARTS)
+                        info->hartids[info->nr_harts++] = (u32) cpu_hartid;
+                    else
+                        harts_dropped++;
+                }
                 in_cpu = false;
             }
 
@@ -334,9 +341,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
 
             /* Match compatible strings to identify device types. */
             if (str_eq(prop_name, "compatible")) {
-                /* Walk the stringlist (multiple null-terminated strings).
-                 * Use bounded str_eq_n so a missing NUL in a malformed
-                 * property cannot read past prop_len.
+                /* Walk the stringlist (multiple null-terminated strings). Use
+                 * bounded str_eq_n so a missing NUL in a malformed property
+                 * cannot read past prop_len.
                  */
                 const char *s = (const char *) prop_data;
                 const char *end = s + prop_len;
@@ -373,6 +380,14 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
                     break;
                 read_reg(prop_data, ac, sc, &node_reg_base, &node_reg_size);
                 has_reg = true;
+
+                /* has_reg is reset by the cpu node's interrupt-controller
+                 * child, so keep the hart ID in its own slot.
+                 */
+                if (in_cpu && depth == in_cpu_depth) {
+                    cpu_hartid = node_reg_base;
+                    cpu_has_reg = true;
+                }
                 break;
             }
 
@@ -385,6 +400,15 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
             /* Defer interrupts, committed at FDT_END_NODE. */
             if (str_eq(prop_name, "interrupts") && prop_len >= 4) {
                 node_interrupt = fdt32(prop_data);
+                break;
+            }
+
+            /* status on a cpu@ node. */
+            if (str_eq(prop_name, "status") && in_cpu &&
+                depth == in_cpu_depth) {
+                const char *st = (const char *) prop_data;
+                cpu_enabled = str_eq_n(st, prop_len, "okay") ||
+                              str_eq_n(st, prop_len, "ok");
                 break;
             }
 
@@ -416,6 +440,9 @@ int fdt_parse(const void *fdt_addr, struct fdt_board_info *info)
     }
 
 done:
+    if (harts_dropped)
+        printk(KERN_WARNING, STR("fdt: %lu harts beyond %lu ignored\n"),
+               (u64) harts_dropped, (u64) FDT_MAX_HARTS);
     printk(KERN_INFO,
            STR("fdt: PLIC=0x%lx UART=0x%lx CLINT=0x%lx "
                "virtio=%lu timebase=%lu harts=%lu\n"),
@@ -424,3 +451,62 @@ done:
 
     return 0;
 }
+
+/* Walk the structure block for an "rng-seed" property whose whole value lies
+ * inside the first 'len' bytes and is at least min_len bytes long, and return
+ * that value in place, or an empty array. Only the name is matched, not the
+ * /chosen path; the property is defined nowhere else.
+ */
+struct byte_array fdt_find_rng_seed(u8 *fdt, u32 len, u32 min_len)
+{
+    const struct byte_array none = byte_array_new(NULL, 0);
+    static const char seed_name[] = "rng-seed"; /* match the NUL too */
+    if (!fdt || len < 40)                       /* the v17 header is 40 bytes */
+        return none;
+    u32 off_struct = fdt32(fdt + 8);
+    u32 off_strings = fdt32(fdt + 12);
+    u32 size_struct = fdt32(fdt + 36);
+    if (off_struct >= len || off_strings >= len)
+        return none;
+
+    /* Walk only the structure block, so bytes past it (a blob missing its
+     * FDT_END) are never taken for a property. The caller may pass a prefix of
+     * a large blob, so a block that runs past len is walked up to len.
+     */
+    u32 end = size_struct > len - off_struct ? len : off_struct + size_struct;
+    u32 pos = off_struct;
+    while (pos + 4 <= end) {
+        u32 tok = fdt32(fdt + pos);
+        pos += 4;
+        if (tok == FDT_BEGIN_NODE) {
+            while (pos < end && fdt[pos] != 0)
+                pos++;
+            pos = (pos + 4) & ~3U; /* skip the NUL and pad */
+        } else if (tok == FDT_PROP) {
+            if (pos + 8 > end)
+                return none;
+            u32 plen = fdt32(fdt + pos);
+            u32 nameoff = fdt32(fdt + pos + 4);
+            pos += 8;
+            if (plen > end - pos)
+                return none;
+            if (nameoff < len - off_strings &&
+                len - off_strings - nameoff >= sizeof(seed_name)) {
+                const u8 *name = fdt + off_strings + nameoff;
+                bool eq = true;
+                for (u32 i = 0; i < sizeof(seed_name); i++)
+                    eq = eq && name[i] == (u8) seed_name[i];
+                if (eq && plen >= min_len)
+                    return byte_array_new(fdt + pos, (sz) plen);
+            }
+            pos += (plen + 3) & ~3U;
+        } else if (tok != FDT_END_NODE && tok != FDT_NOP) {
+            return none; /* FDT_END or garbage */
+        }
+    }
+    return none;
+}
+
+#if CONFIG_SEMIHOSTING
+#include __INC_TEST(fdt)
+#endif /* CONFIG_SEMIHOSTING */

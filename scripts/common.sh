@@ -16,3 +16,17 @@ set_colors() {
         fi
     fi
 }
+
+# Print the clang-format binary to use, or nothing if version 22 is missing.
+# clang-format layout differs between major versions and CI pins 22, so any
+# other version would report false drift.
+find_clang_format() {
+    local c
+    for c in "${CLANG_FORMAT:-}" clang-format-22 clang-format; do
+        if [ -n "$c" ] && "$c" --version 2>/dev/null | grep -qE 'version 22\.'; then
+            echo "$c"
+            return 0
+        fi
+    done
+    return 1
+}

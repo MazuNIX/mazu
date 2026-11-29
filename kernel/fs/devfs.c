@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /dev synthetic filesystem.
+/*
+ * Plan 9-style /dev synthetic filesystem.
  *
- * Each device is a static entry with name, read handler, and write handler.
- * The open path is matched against the device table; the device index is
- * stored in vfs_file.private_data (cast to uptr).  No heap allocation.
+ * Each device is a static entry with name, read handler, and write handler. The
+ * open path is matched against the device table; the device index is stored in
+ * vfs_file.private_data (cast to uptr). No heap allocation.
  */
 
 #include "devfs.h"
@@ -12,6 +13,7 @@
 #include <mazu/error.h>
 #include <mazu/fmt.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 #include <mazu/string.h>
 #include <mazu/time.h>
 #include <mazu/vfs.h>
@@ -46,6 +48,17 @@ static struct result_sz dev_zero_read(struct byte_buf *buf, sz off __unused)
     return result_sz_ok(n);
 }
 
+/* /dev/random: reads fill the buffer from the kernel CSPRNG. There is no
+ * blocking pool, so /dev/random and /dev/urandom behave the same.
+ */
+static struct result_sz dev_random_read(struct byte_buf *buf, sz off __unused)
+{
+    sz n = buf->cap - buf->len;
+    random_bytes(byte_array_new(buf->dat + buf->len, n));
+    buf->len += n;
+    return result_sz_ok(n);
+}
+
 /* /dev/console: writes go to UART via print_str. */
 static struct result_sz dev_console_read(struct byte_buf *buf __unused,
                                          sz off __unused)
@@ -64,9 +77,8 @@ static struct result_sz dev_console_write(struct byte_view data,
     return result_sz_ok(data.len);
 }
 
-/* /dev/time: reads return ASCII nanosecond timestamp.
- * Uses time_current_ms() * 1000000 as an approximation since
- * time_current_ns() is not available.
+/* /dev/time: reads return ASCII nanosecond timestamp. Uses time_current_ms() *
+ * 1000000 as an approximation since time_current_ns() is not available.
  */
 static struct result_sz dev_time_read(struct byte_buf *buf, sz off)
 {
@@ -103,6 +115,8 @@ static struct result_sz dev_osversion_read(struct byte_buf *buf, sz off)
 static struct dev_entry dev_table[] = {
     {STR_STATIC("null"), dev_null_read, dev_null_write},
     {STR_STATIC("zero"), dev_zero_read, NULL},
+    {STR_STATIC("random"), dev_random_read, NULL},
+    {STR_STATIC("urandom"), dev_random_read, NULL},
     {STR_STATIC("console"), dev_console_read, dev_console_write},
     {STR_STATIC("time"), dev_time_read, NULL},
     {STR_STATIC("sysname"), dev_sysname_read, NULL},

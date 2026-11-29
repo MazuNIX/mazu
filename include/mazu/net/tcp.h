@@ -1,18 +1,19 @@
 /* SPDX-License-Identifier: MIT */
-/* Transmission Control Protocol (TCP) implementation.
+/*
+ * Transmission Control Protocol (TCP) implementation.
  *
  * Thread safety: two-level locking. tcp_pool_lock serializes connection-table
  * ownership, timer heap updates, and TCP state-machine transitions that span
  * multiple connections or shared queues. Per-connection conn->lock protects
  * local metadata snapshots such as notify hooks, receive-ready state, accept
  * readiness, and single-connection status reads. Both use irqsave because the
- * network RX trap/IRQ path also enters TCP from high priority. Callers must
- * not hold either lock.
+ * network RX trap/IRQ path also enters TCP from high priority. Callers must not
+ * hold either lock.
  *
- * Ownership: TCP connections are pool-allocated (fixed-size connection pool).
- * A connection pointer is valid from SYN processing to tcp_free_conn().
- * Callers receive data through tcp_recv() which copies from the per-connection
- * receive buffer; zero-copy reads are not supported.
+ * Ownership: TCP connections are pool-allocated (fixed-size connection pool). A
+ * connection pointer is valid from SYN processing to tcp_free_conn(). Callers
+ * receive data through tcp_recv() which copies from the per-connection receive
+ * buffer; zero-copy reads are not supported.
  */
 
 #ifndef MAZU_NET_TCP_H
@@ -37,8 +38,10 @@ struct result tcp_init(void);
 struct result tcp_poll_retransmit(struct arena tmp);
 
 /* Return the millisecond timestamp of the earliest pending TCP timer event
- * (retransmit, keep-alive, internal timeout, or persist).  Returns TIME_MS_MAX
- * when no timers are armed.  O(1) - reads the root of the internal min-heap.
+ * (retransmit, keep-alive, internal timeout, or persist).
+ *
+ * Returns TIME_MS_MAX when no timers are armed. O(1) - reads the root of the
+ * internal min-heap.
  */
 u64 tcp_timer_next_ms(void);
 
@@ -58,20 +61,19 @@ struct result tcp_handle_packet(struct tcp_ip_pseudo_header pseudo_hdr,
                                 struct arena tmp);
 
 /* User interface
-
+ *
  * These functions are meant for using TCP. You are handed internal data here so
  * just don't touch it. Callers are expected to respect this.
  */
 
 struct tcp_conn; /* opaque */
 
-/* Per-connection event notification hooks.
- * Kernel-internal only; consumed by the in-kernel HTTP server, the /net
- * synthetic filesystem, and any other task that needs out-of-band event
- * delivery.  NULL callbacks are skipped.
- * Callbacks are invoked while tcp_pool_lock is held. The hook pointer itself
- * is snapshotted under conn->lock so tcp_conn_set_notify() does not contend on
- * the global TCP lock. Keep callbacks short and do not call back into any
+/* Per-connection event notification hooks. Kernel-internal only; consumed by
+ * the in-kernel HTTP server, the /net synthetic filesystem, and any other task
+ * that needs out-of-band event delivery. NULL callbacks are skipped. Callbacks
+ * are invoked while tcp_pool_lock is held. The hook pointer itself is
+ * snapshotted under conn->lock so tcp_conn_set_notify() does not contend on the
+ * global TCP lock. Keep callbacks short and do not call back into any
  * tcp_conn_* API (send, recv, close, or accessors) because the coarse lock is
  * already held and would self-deadlock.
  */
@@ -82,9 +84,9 @@ struct tcp_notify {
     void (*on_data_available)(struct tcp_conn *c);
 };
 
-/* Attach event notification hooks to a connection.  Pass NULL to disable.
- * The caller must ensure 'notify' remains valid for the connection's lifetime
- * (typically a static or global struct).  The pointer is stored, not copied.
+/* Attach event notification hooks to a connection. Pass NULL to disable. The
+ * caller must ensure 'notify' remains valid for the connection's lifetime
+ * (typically a static or global struct). The pointer is stored, not copied.
  */
 void tcp_conn_set_notify(struct tcp_conn *conn,
                          const struct tcp_notify *notify);
@@ -179,10 +181,13 @@ typedef void (*tcp_conn_iter_cb_t)(struct tcp_conn_info info, void *ctx);
  */
 void tcp_for_each_conn(tcp_conn_iter_cb_t cb, void *ctx);
 
-/* Initiate an outbound (active open) TCP connection to the given remote
- * address and port.  Returns a connection handle in the SYN_SENT state.  The
- * caller must poll tcp_conn_is_connected() to detect when the three-way
- * handshake completes.  Returns NULL on failure (no route, pool exhaustion).
+/* Initiate an outbound (active open) TCP connection to the given remote address
+ * and port.
+ *
+ * Returns a connection handle in the SYN_SENT state. The caller must poll
+ * tcp_conn_is_connected() to detect when the three-way handshake completes.
+ *
+ * Returns NULL on failure (no route, pool exhaustion).
  */
 struct tcp_conn *tcp_conn_connect(struct ipv4_addr remote_addr,
                                   u16 remote_port,
@@ -191,9 +196,9 @@ struct tcp_conn *tcp_conn_connect(struct ipv4_addr remote_addr,
 /* Return true once the connection has reached the ESTABLISHED state. */
 bool tcp_conn_is_connected(struct tcp_conn *conn);
 
-/* Return true if the connection was refused or timed out (RESET state).
- * Use together with tcp_conn_is_connected() to distinguish "still connecting"
- * from "connection failed" when polling after tcp_conn_connect().
+/* Return true if the connection was refused or timed out (RESET state). Use
+ * together with tcp_conn_is_connected() to distinguish "still connecting" from
+ * "connection failed" when polling after tcp_conn_connect().
  */
 bool tcp_conn_is_reset(struct tcp_conn *conn);
 
@@ -206,7 +211,7 @@ bool tcp_conn_has_data(struct tcp_conn *conn);
 bool tcp_conn_has_pending(struct tcp_conn *listen_conn);
 
 #if CONFIG_PMTUD
-/* Notify TCP of a PMTU change (ICMP Frag Needed).  Reduces MSS for all
+/* Notify TCP of a PMTU change (ICMP Frag Needed). Reduces MSS for all
  * connections to dest whose current MSS exceeds the new path MTU.
  */
 void tcp_pmtu_update(struct ipv4_addr dest, u16 new_mtu);

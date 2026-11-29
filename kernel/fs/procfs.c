@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Plan 9-style /proc synthetic filesystem.
+/*
+ * Plan 9-style /proc synthetic filesystem.
  *
- * Exposes kernel status as virtual read-only files.  Content is generated
- * on each read into the caller's byte_buf - no heap allocation.
+ * Exposes kernel status as virtual read-only files. Content is generated on
+ * each read into the caller's byte_buf - no heap allocation.
  *
  * Files:
  *   /proc/meminfo   page allocator statistics
@@ -30,8 +31,7 @@ struct proc_entry {
     proc_read_fn_t read;
 };
 
-/* /proc/meminfo: page allocator free/total counts.
- * Format:
+/* /proc/meminfo: page allocator free/total counts. Format:
  *   total_pages <N>
  *   free_pages <N>
  */
@@ -47,8 +47,7 @@ static struct result_sz proc_meminfo_read(struct byte_buf *buf, sz off)
     return vfs_synth_read(buf, str_from_buf(sb), off);
 }
 
-/* /proc/uptime: time since boot.
- * Format:
+/* /proc/uptime: time since boot. Format:
  *   uptime_ms <N>
  */
 static struct result_sz proc_uptime_read(struct byte_buf *buf, sz off)
@@ -62,8 +61,7 @@ static struct result_sz proc_uptime_read(struct byte_buf *buf, sz off)
     return vfs_synth_read(buf, str_from_buf(sb), off);
 }
 
-/* /proc/cpuinfo: per-hart status summary.
- * Format:
+/* /proc/cpuinfo: per-hart status summary. Format:
  *   cpu <cpuid> hartid <hartid> online <0|1> timer <N> exti <N> ssi <N>
  */
 static struct result_sz proc_cpuinfo_read(struct byte_buf *buf, sz off)

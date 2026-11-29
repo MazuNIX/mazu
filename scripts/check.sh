@@ -388,6 +388,25 @@ test_negative_http() {
     check_raw_status "URI too long" "414" \
         "GET ${long_path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
 
+    # 4b. A path under the 2048-byte limit still reaches the ramfs lookup, whose
+    # scratch arena it once exhausted, halting the kernel. Expect 404 or 414,
+    # then a normal page from the same server.
+    local mid_path code retries=5
+    mid_path=$(python3 -c "print('/' + 'A' * 1900)")
+    while [ "$retries" -gt 0 ]; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 \
+            "$BASE_URL${mid_path}" 2>/dev/null) || true
+        [ "$code" != "000" ] && break
+        retries=$((retries - 1))
+        sleep 1
+        slirp_probe
+    done
+    case "$code" in
+        404 | 414) pass ;;
+        *) fail "1900-byte path" "expected 404 or 414, got $code" ;;
+    esac
+    check_status "server alive after long path" "$BASE_URL/index.html" "200"
+
     # 5. Oversized request header (> WEB_MAX_REQUEST_HEADER = 8192) -> 431
     local big_hdr
     big_hdr=$(python3 -c "print('X-Pad: ' + 'B' * 8200)")
@@ -1310,6 +1329,36 @@ test_spawn_hello() {
     section_end
 }
 
+test_spawn_concurrent_net() {
+    section_begin "4 live processes during network I/O"
+    if ! ensure_session; then
+        fail "concurrent spawn" "no session token"
+        section_end
+        return
+    fi
+    # Four sleepers occupy process slots 0-3 for 15 s, long enough to overlap
+    # even if a spawn is retried, and the GETs below run while all four live.
+    # The fourth slot's stack used to land on the virtio MMIO window (TODO X11),
+    # which broke the NIC.
+    local i body ok=0 started
+    started=$(date +%s)
+    for i in 1 2 3 4; do
+        body=$(term_cmd "spawn /bin/sleeper")
+        if echo "$body" | grep -qF "spawned"; then ok=$((ok + 1)); fi
+    done
+    if [ "$ok" -eq 4 ]; then pass; else fail "spawn sleepers" "only $ok of 4 spawned"; fi
+    local good=0 code
+    for i in 1 2 3 4 5 6; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE_URL/index.html" 2>/dev/null) || true
+        [ "$code" = "200" ] && good=$((good + 1))
+    done
+    if [ "$good" -eq 6 ]; then pass; else fail "HTTP while procs live" "$good of 6 GETs returned 200"; fi
+    # Let the sleepers exit so later sections find free process slots.
+    local left=$((started + 16 - $(date +%s)))
+    [ "$left" -gt 0 ] && sleep "$left"
+    section_end
+}
+
 test_ps_command() {
     section_begin "ps command"
     if ! ensure_session; then
@@ -1468,6 +1517,7 @@ test_shell_commands
 # Phase G: user-space process tests.
 slirp_probe
 test_spawn_hello
+test_spawn_concurrent_net
 test_ps_command
 test_kill_command
 test_echo_command

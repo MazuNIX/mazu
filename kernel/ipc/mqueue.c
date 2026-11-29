@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX message queue implementation.
+/*
+ * POSIX message queue implementation.
  *
- * Pool-allocated fixed queues (max MQ_MAX_QUEUES). Messages stored in a
- * static pool per queue (max MQ_MAX_MSGS). Priority-ordered insertion:
- * higher priority messages dequeued first. Blocking send/receive via
- * waitqueue-style yield loops.
+ * Pool-allocated fixed queues (max MQ_MAX_QUEUES). Messages stored in a static
+ * pool per queue (max MQ_MAX_MSGS). Priority-ordered insertion: higher priority
+ * messages dequeued first. Blocking send/receive via waitqueue-style yield
+ * loops.
  */
 
 #include "mqueue.h"
@@ -106,8 +107,8 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size)
 }
 
 /* Tear down the queue's wait state and mark it free. Caller must hold
- * mq_global_lock for the in_use transition; this helper acquires the
- * per-queue lock to drain waiters.
+ * mq_global_lock for the in_use transition; this helper acquires the per-queue
+ * lock to drain waiters.
  */
 static void mqueue_destroy_locked(i32 handle)
 {
@@ -490,12 +491,12 @@ i32 mqueue_timedsend(i32 handle,
         }
     }
 
-    /* The waiter may have been released by mqueue_destroy_locked, which
-     * zeroes msg_count before draining send_waitq; the outer while then
-     * exits without entering the in-loop EBADF check.  Re-validate the
-     * queue is still the same generation and still in use before touching
-     * msg_pool, otherwise the sender would silently enqueue into a freed
-     * slot pool that may have been reopened by another owner.
+    /* The waiter may have been released by mqueue_destroy_locked, which zeroes
+     * msg_count before draining send_waitq; the outer while then exits without
+     * entering the in-loop EBADF check. Re-validate the queue is still the same
+     * generation and still in use before touching msg_pool, otherwise the
+     * sender would silently enqueue into a freed slot pool that may have been
+     * reopened by another owner.
      */
     if (!mq->in_use || mq->generation != generation) {
         ret = -(i32) EBADF;
@@ -564,10 +565,11 @@ i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
     struct mqueue *mq = mqueue_get(handle);
     if (!mq)
         return -(i32) EBADF;
-    /* Per-message size check happens inside mqueue_do_receive.  The strict
-     * POSIX "buf_size >= mq_msgsize" rule lives at the syscall boundary
-     * (mq_receive_common) so kernel-internal callers can dequeue into
-     * smaller scratch buffers when they know the message size.
+
+    /* Per-message size check happens inside mqueue_do_receive. The strict POSIX
+     * "buf_size >= mq_msgsize" rule lives at the syscall boundary
+     * (mq_receive_common) so kernel-internal callers can dequeue into smaller
+     * scratch buffers when they know the message size.
      */
     if (buf_size < 0)
         return -(i32) EMSGSIZE;
@@ -744,10 +746,10 @@ i32 mqueue_timedreceive(i32 handle,
             if (w.task->state == TD_STATE_BLOCKED)
                 sched_set_task_state(w.task, TD_STATE_RUNNING);
 
-            /* A real sender wake (wake_one set w.woken) takes precedence over
-             * a clock-settime restart that races it.  Without this gate, the
-             * waiter would return MAZU_WAIT_ABORT_CLOCK_SETTIME and the
-             * syscall retry could lose the message to a later receiver.
+            /* A real sender wake (wake_one set w.woken) takes precedence over a
+             * clock-settime restart that races it. Without this gate, the
+             * waiter would return MAZU_WAIT_ABORT_CLOCK_SETTIME and the syscall
+             * retry could lose the message to a later receiver.
              */
             if (abort < 0 && !w.woken) {
                 ret = abort;
@@ -761,11 +763,11 @@ i32 mqueue_timedreceive(i32 handle,
         }
     }
 
-    /* mqueue_destroy_locked clears msg storage then wakes receivers; on
-     * wake the outer while exits because list_empty is true.  Without the
-     * post-loop check we would dequeue from a freed queue.  Also covers
-     * the case where a concurrent racer drained the queue between our
-     * wake and our reacquire of mq->lock.
+    /* mqueue_destroy_locked clears msg storage then wakes receivers; on wake
+     * the outer while exits because list_empty is true. Without the post-loop
+     * check we would dequeue from a freed queue. Also covers the case where a
+     * concurrent racer drained the queue between our wake and our reacquire of
+     * mq->lock.
      */
     if (!mq->in_use || mq->generation != generation) {
         ret = -(i32) EBADF;

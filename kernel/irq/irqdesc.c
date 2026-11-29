@@ -1,25 +1,27 @@
 /* SPDX-License-Identifier: MIT */
-/* IRQ descriptor table and registration.
+/*
+ * IRQ descriptor table and registration.
  *
- * Static BSS table of NR_IRQS descriptors.  handler==NULL means the slot
- * is free.  request_irq() is called only during init before secondary
- * harts are started, so no lock is needed.  irq_dispatch() runs in trap
- * context (interrupts disabled) and currently only the BSP handles
- * device IRQs (secondaries enable no PLIC sources), so concurrent
- * access cannot occur.  A spinlock is needed if secondaries begin
- * handling device interrupts.
+ * Static BSS table of NR_IRQS descriptors. handler==NULL means the slot is
+ * free. request_irq() is called only during init before secondary harts are
+ * started, so no lock is needed. irq_dispatch() runs in trap context
+ * (interrupts disabled) and currently only the BSP handles device IRQs
+ * (secondaries enable no PLIC sources), so concurrent access cannot occur. A
+ * spinlock is needed if secondaries begin handling device interrupts.
  *
- * NACK back-off: irq_dispatch tracks consecutive IRQ_NONE returns per
- * source.  After IRQ_UNHANDLED_THRESHOLD consecutive misses, the source
- * is disabled via the irqchip vtable to prevent interrupt storms from
- * wedged or misconfigured devices.
+ * NACK back-off: irq_dispatch tracks consecutive IRQ_NONE returns per source.
+ * After IRQ_UNHANDLED_THRESHOLD consecutive misses, the source is disabled via
+ * the irqchip vtable to prevent interrupt storms from wedged or misconfigured
+ * devices.
  */
 
 #include <mazu/asm.h>
 #include <mazu/barrier.h>
 #include <mazu/irqchip.h>
 #include <mazu/irqdesc.h>
+#include <mazu/paging.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 
 static struct irq_desc irq_desc[NR_IRQS];
 
@@ -41,12 +43,12 @@ struct result request_irq(int irq,
     irq_desc[irq].unhandled_count = 0;
     irq_desc[irq].disabled_nack = false;
 
-    /* Ensure descriptor stores are visible to all CPUs before the MMIO
-     * enable below can let an interrupt through.  The mmio_write32() in
-     * irqchip->enable() already includes its own device fence; this
-     * barrier orders the normal stores above against other harts that
-     * may call irq_dispatch() concurrently.  On UP builds this reduces
-     * to a compiler barrier since no other hart can race.
+    /* Ensure descriptor stores are visible to all CPUs before the MMIO enable
+     * below can let an interrupt through. The mmio_write32() in
+     * irqchip->enable() already includes its own device fence; this barrier
+     * orders the normal stores above against other harts that may call
+     * irq_dispatch() concurrently. On UP builds this reduces to a compiler
+     * barrier since no other hart can race.
      */
     smp_mb();
 
@@ -70,7 +72,7 @@ void free_irq(int irq)
     irq_desc[irq].disabled_nack = false;
 }
 
-void irq_dispatch(u32 irq)
+static void irq_dispatch_one(u32 irq)
 {
     if (irq >= NR_IRQS)
         return;
@@ -80,6 +82,7 @@ void irq_dispatch(u32 irq)
         return;
 
     desc->count++;
+    random_add_event(irq);
     int ret = desc->handler((int) irq, desc->arg);
 
     if (ret == IRQ_HANDLED) {
@@ -94,6 +97,17 @@ void irq_dispatch(u32 irq)
                     desc->unhandled_count);
         }
     }
+}
+
+void irq_dispatch(u32 irq)
+{
+    /* An idle hart skips TLB shootdowns. Go busy, which catches up, so the
+     * handler sees current translations and no shootdown skips this hart while
+     * it runs.
+     */
+    bool lazy = paging_tlb_set_lazy(false);
+    irq_dispatch_one(irq);
+    (void) paging_tlb_set_lazy(lazy);
 }
 
 const struct irq_desc *irq_get_desc(int irq)

@@ -9,10 +9,9 @@
 #include <mazu/option.h>
 #include <mazu/stringdef.h>
 
-/* Bare-metal libc subset from lib/string.c.
- * GCC may emit implicit calls to these for struct copies and aggregate
- * initialization, so they must be declared even without a hosted
- * <string.h>.
+/* Bare-metal libc subset from lib/string.c. GCC may emit implicit calls to
+ * these for struct copies and aggregate initialization, so they must be
+ * declared even without a hosted <string.h>.
  */
 void *memcpy(void *dest, const void *src, sz n);
 void *memmove(void *dest, const void *src, sz n);

@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal JSON parser and emitter for Mazu.
+/*
+ * Minimal JSON parser and emitter for Mazu.
  *
- * Parser: recursive descent, arena-allocated.  No heap.  Floats stored as
- * fixed-point (scaled by 1e6) to avoid kernel FP.  Depth bounded.
+ * Parser: recursive descent, arena-allocated. No heap. Floats stored as
+ * fixed-point (scaled by 1e6) to avoid kernel FP. Depth bounded.
  *
  * Emitter: low-level append-to-byte_buf primitives.
  */
@@ -178,11 +179,11 @@ static struct json_result jp_parse_number(struct json_parser *p)
         }
     }
 
-    /* Exponent part: consumed for well-formedness but not applied to
-     * the value.  Scientific notation (e.g. 1.2e3) is parsed as 1.2.
-     * Current callers only need bounded fixed-precision decimals;
-     * if an exponent-aware consumer appears later, this is the place
-     * to fold the exponent into int_part/frac_scaled.
+    /* Exponent part: consumed for well-formedness but not applied to the value.
+     * Scientific notation (e.g. 1.2e3) is parsed as 1.2. Current callers only
+     * need bounded fixed-precision decimals; if an exponent-aware consumer
+     * appears later, this is the place to fold the exponent into
+     * int_part/frac_scaled.
      */
     if (!jp_eof(p) && (jp_peek(p) == 'e' || jp_peek(p) == 'E')) {
         is_float = true;
@@ -199,8 +200,9 @@ static struct json_result jp_parse_number(struct json_parser *p)
     struct json_value val;
     if (is_float) {
         val.type = JSON_FLOAT;
-        /* Guard against overflow: int_part * 1e6 + frac_scaled must fit
-         * in i64.  frac_scaled is at most 999999.
+
+        /* Guard against overflow: int_part * 1e6 + frac_scaled must fit in i64.
+         * frac_scaled is at most 999999.
          */
         if (int_part > ((u64) I64_MAX - 999999) / 1000000)
             return jp_error(p, JSON_ERR_OVERFLOW);
@@ -229,10 +231,10 @@ static bool jp_match(struct json_parser *p, const char *s, sz len)
 
 #define JSON_CONTAINER_MAX 64
 
-/* Bound the per-container element count so that 'count * sizeof(element)'
- * is provably representable in 'sz' and cannot wrap. Callers further down
- * pass 'count' to arena_alloc_array() and memcpy(); without this compile
- * time bound the multiplication would need a runtime overflow guard.
+/* Bound the per-container element count so that 'count * sizeof(element)' is
+ * provably representable in 'sz' and cannot wrap. Callers further down pass
+ * 'count' to arena_alloc_array() and memcpy(); without this compile time bound
+ * the multiplication would need a runtime overflow guard.
  */
 static_assert(JSON_CONTAINER_MAX <= SZ_MAX / sizeof(struct json_value),
               "JSON_CONTAINER_MAX too large for json_value allocation");

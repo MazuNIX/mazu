@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* DNS wire format helpers shared by dns.c and mdns.c.
+/*
+ * DNS wire format helpers shared by dns.c and mdns.c.
  *
  * These operate on raw u8 buffers in big-endian (network) byte order,
  * independent of the typed net_u16/net_u32 wrappers in netorder.h.

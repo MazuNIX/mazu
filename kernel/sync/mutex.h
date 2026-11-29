@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* Priority-inheriting mutex.
+/*
+ * Priority-inheriting mutex.
  *
  * When a high-priority task blocks on a mutex held by a low-priority task, the
  * owner's priority is temporarily boosted to the highest waiter's priority to
  * prevent priority inversion. On unlock, the owner's effective priority is
  * recomputed from all remaining held PI mutexes (falls back to td_base_prio
- * when no other PI mutexes are held).  Ownership is transferred via direct
+ * when no other PI mutexes are held). Ownership is transferred via direct
  * handover, with no barging window.
  *
  * PI propagation walks bounded wait chains so donation and deboost can travel
@@ -32,8 +33,8 @@ struct pi_mutex {
 
 void pi_mutex_init(struct pi_mutex *mtx);
 
-/* Acquire the mutex, blocking if held by another task.
- * May boost the owner's priority (priority inheritance).
+/* Acquire the mutex, blocking if held by another task. May boost the owner's
+ * priority (priority inheritance).
  */
 void pi_mutex_lock(struct pi_mutex *mtx);
 
@@ -48,7 +49,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout);
  */
 i32 pi_mutex_trylock(struct pi_mutex *mtx);
 
-/* Release the mutex.  Recomputes the caller's priority from any remaining held
+/* Release the mutex. Recomputes the caller's priority from any remaining held
  * PI mutexes and wakes the highest-priority waiter via direct handover
  * (ownership transfer under the lock).
  */
@@ -76,8 +77,10 @@ struct sched_task *pi_mutex_refresh_wait_chain(struct pi_mutex *mtx);
 void pi_mutex_release_all(struct sched_task *task);
 
 /* Acquire/release the per-task PI lock that serializes all access to
- * pi_held_mutexes, pi_held_futexes, and the derived priority fields.
- * Always taken as the innermost lock (LOCK_LEVEL_NONE).
+ * pi_held_mutexes, pi_held_futexes, and the derived priority fields. It has no
+ * lockdep level (LOCK_LEVEL_NONE) and sits after WAITQ and before SCHED:
+ * sched_set_effective_prio takes a run-queue lock under it, so no code may take
+ * it while holding a run-queue lock.
  */
 static inline u64 task_pi_lock(struct sched_task *t)
 {

@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
-/* Selftest: KTRACE structured event log format verification.
+/*
+ * Selftest: KTRACE structured event log format verification.
  *
- * Emits known KTRACE events and verifies they appear in the klog ring
- * with the expected prefix and key=value format.  This test validates
- * the emission path; semantic validation (state machine invariants) is
- * done by scripts/check_eventv1.py on the host side.
+ * Emits known KTRACE events and verifies they appear in the klog ring with the
+ * expected prefix and key=value format. This test validates the emission path;
+ * semantic validation (state machine invariants) is done by
+ * scripts/check_eventv1.py on the host side.
  */
 
 #include <mazu/eventlog.h>
@@ -13,8 +14,8 @@
 
 #ifdef CONFIG_EVENTLOG
 
-/* Use the existing str_find_substring from string.h instead of
- * rolling a custom substring search.
+/* Use the existing str_find_substring from string.h instead of rolling a custom
+ * substring search.
  */
 static bool eventlog_contains(char *buf, sz len, struct str needle)
 {
@@ -23,30 +24,30 @@ static bool eventlog_contains(char *buf, sz len, struct str needle)
 
 static i32 test_eventlog_format(void)
 {
-    /* Drain any existing klog data for a clean start.  Bound the loop
-     * to avoid livelock if other harts keep emitting KTRACE records.
+    /* Drain any existing klog data for a clean start. Bound the loop to avoid
+     * livelock if other harts keep emitting KTRACE records.
      */
     char drain_buf[2048];
     for (int drain_pass = 0; drain_pass < 16 && klog_has_data(); drain_pass++)
         klog_drain(drain_buf, sizeof(drain_buf));
 
-    /* Emit a known KTRACE event.  fmt + klog_write is synchronous, so the
-     * event is in the klog ring immediately after this call.
+    /* Emit a known KTRACE event. fmt + klog_write is synchronous, so the event
+     * is in the klog ring immediately after this call.
      */
     KTRACE("event=test_event tid=%hu cpu=%hu val=%lu", (u32) 42, (u32) 0,
            (u64) 12345);
 
-    /* Peek at klog.  Use a large buffer to capture any scheduler events
-     * that other harts emitted between the drain and peek.
+    /* Peek at klog. Use a large buffer to capture any scheduler events that
+     * other harts emitted between the drain and peek.
      */
     char buf[2048];
     sz got = klog_peek(buf, sizeof(buf));
     if (got == 0)
         return -1; /* no output captured */
 
-    /* Verify the KTRACE prefix (with rdtime timestamp) and key=value pairs.
-     * The full prefix is "KTRACE t=<rdtime> event=...", so check for
-     * "KTRACE t=" and the event/key fields independently.
+    /* Verify the KTRACE prefix (with rdtime timestamp) and key=value pairs. The
+     * full prefix is "KTRACE t=<rdtime> event=...", so check for "KTRACE t="
+     * and the event/key fields independently.
      */
     if (!eventlog_contains(buf, got, STR("KTRACE t=")))
         return -2;

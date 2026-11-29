@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Host tests for TCP hash function (Jenkins one-at-a-time on 4-tuple).
+/*
+ * Host tests for TCP hash function (Jenkins one-at-a-time on 4-tuple).
  *
- * Source: kernel/net/tcp.c lines 70-110 (tcp_hash_4tuple).
- * Pure function with no kernel dependencies beyond base types and ipv4_addr.
+ * Source: kernel/net/tcp.c lines 70-110 (tcp_hash_4tuple). Pure function with
+ * no kernel dependencies beyond base types and ipv4_addr.
  */
 
 #include <mazu/base.h>
@@ -67,15 +68,15 @@ static inline u32 tcp_hash_4tuple(struct ipv4_addr host_addr,
     return h;
 }
 
-/* Compile-time check: TCP_HASH_BUCKETS must be a power of two so that
- * (hash & TCP_HASH_MASK) always produces a valid bucket index.
+/* Compile-time check: TCP_HASH_BUCKETS must be a power of two so that (hash &
+ * TCP_HASH_MASK) always produces a valid bucket index.
  */
 static_assert((TCP_HASH_BUCKETS & (TCP_HASH_BUCKETS - 1)) == 0,
               "TCP_HASH_BUCKETS must be power of two");
 
-/* Test: deterministic hash output for a known input vector.
- * With tcp_hash_seed = 0x12345678, the Jenkins one-at-a-time hash
- * for (192.168.100.2:80, 10.0.2.15:12345) produces a fixed value.
+/* Test: deterministic hash output for a known input vector. With tcp_hash_seed
+ * = 0x12345678, the Jenkins one-at-a-time hash for (192.168.100.2:80,
+ * 10.0.2.15:12345) produces a fixed value.
  */
 int test_hash_range(void)
 {
@@ -99,8 +100,8 @@ int test_hash_range(void)
     return 0;
 }
 
-/* Test: deterministic hash -- different inputs produce different hashes
- * for the fixed seed 0x12345678.  Exact expected values computed offline.
+/* Test: deterministic hash -- different inputs produce different hashes for the
+ * fixed seed 0x12345678. Exact expected values computed offline.
  */
 int test_hash_different_tuples(void)
 {

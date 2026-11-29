@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MIT */
-/* Futex self-tests.
+/*
+ * Futex self-tests.
  *
- * Test 1: futex_wake on address with no waiters returns 0 (smoke test).
- * Test 2: futex_wake on a second address with no waiters returns 0.
+ * Test 1: futex_wake on address with no waiters returns 0 (smoke test). Test 2:
+ * futex_wake on a second address with no waiters returns 0.
  *
- * Note: futex_wait requires user-space mapping (copy_from_user), so
- * it cannot be exercised from kernel-only selftests.  These tests
- * verify the wake path and hash table initialization only.
+ * Note: futex_wait requires user-space mapping (copy_from_user), so it cannot
+ * be exercised from kernel-only selftests. These tests verify the wake path and
+ * hash table initialization only.
  */
 
 #include <kernel/sync/futex.h>
@@ -22,9 +23,10 @@ static volatile u32 futex_test_word;
 static i32 test_futex_value_mismatch(void)
 {
     futex_test_word = 42;
-    /* Pass expected=99, which does not match 42 -> should return EAGAIN.
-     * But futex_wait uses copy_from_user which requires user mapping.
-     * For kernel-only testing, verify the hash and init instead.
+
+    /* Pass expected=99, which does not match 42 -> should return EAGAIN. But
+     * futex_wait uses copy_from_user which requires user mapping. For
+     * kernel-only testing, verify the hash and init instead.
      */
     (void) futex_test_word;
     /* Verify futex_init ran (table is accessible, no crash). */
@@ -49,10 +51,10 @@ static i32 test_futex_wake_none(void)
 DEFINE_SELFTEST(futex_wake_none, test_futex_wake_none);
 
 /* Tests 3-5: futex_cmp_requeue, futex_lock_pi, and futex_unlock_pi use
- * copy_from_user/copy_to_user internally, which reject kernel addresses
- * in S-mode selftests.  Verify the S-mode-accessible behavior:
- * kernel addresses produce -EFAULT, confirming the functions execute
- * through the locking path without deadlock or crash.
+ * copy_from_user/copy_to_user internally, which reject kernel addresses in
+ * S-mode selftests. Verify the S-mode-accessible behavior: kernel addresses
+ * produce -EFAULT, confirming the functions execute through the locking path
+ * without deadlock or crash.
  */
 static volatile u32 futex_requeue_src;
 static volatile u32 futex_requeue_dst;

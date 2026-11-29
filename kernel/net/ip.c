@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include <mazu/byte.h>
 #include <mazu/net/arp.h>
+#include <mazu/net/ethernet.h>
 #include <mazu/net/icmp.h>
 #include <mazu/net/ip.h>
 #include <mazu/net/netdev.h>
@@ -32,7 +33,7 @@ struct ipv4_header {
 static_assert(sizeof(struct ipv4_header) == 20, "unexpected ipv4_header size");
 
 /* Internet checksum
-
+ *
  * Internet checksum input is in network byte order. RFC 1071 arithmetic makes
  * the folded result valid regardless of host endianness.
  */
@@ -45,8 +46,8 @@ net_u16 internet_checksum_iterate(net_u16 checksum, struct byte_view data)
     const u8 *ptr = byte_view_ptr(data);
     sz len = data.len;
 
-    /* Byte-at-a-time accumulation avoids unaligned u16 loads which trap
-     * on RISC-V harts without misaligned-access support.
+    /* Byte-at-a-time accumulation avoids unaligned u16 loads which trap on
+     * RISC-V harts without misaligned-access support.
      */
     while (len > 1) {
         sum += (u16) ptr[0] | ((u16) ptr[1] << 8);
@@ -144,8 +145,8 @@ struct result ipv4_handle_packet(struct input_packet *pkt,
         return result_ok();
     }
 
-    /* Drop fragments (MF flag or non-zero offset): no reassembly support.
-     * This prevents fragment-based attacks (e.g., teardrop, overlapping frags).
+    /* Drop fragments (MF flag or non-zero offset): no reassembly support. This
+     * prevents fragment-based attacks (e.g., teardrop, overlapping frags).
      */
     u16 frag_offset = u16_from_net_u16(ip_hdr->fragment_offset);
     if (frag_offset & 0x3FFF) {
@@ -379,8 +380,59 @@ struct result ipv4_prepend_header(struct ipv4_addr src_ip,
     return result_ok();
 }
 
-/* Internal: send with a pre-resolved route entry.  Avoids redundant route
- * table scan when the caller already looked up the route.
+/* An ARP request is 28 bytes behind a 14-byte Ethernet header, each prepended
+ * as its own pointer-aligned part.
+ */
+#define ARP_REQUEST_SB_SIZE 128
+static_assert(ARP_REQUEST_SB_SIZE >= sizeof(struct arp_header) +
+                                         2 * sizeof(struct mac_addr) +
+                                         2 * sizeof(struct ipv4_addr) +
+                                         sizeof(struct ethernet_frame_header) +
+                                         2 * (alignof(void *) - 1),
+              "ARP request does not fit its send buffer");
+
+/* Send on netdev, which the caller holds, through a pre-resolved route. */
+static struct result ipv4_send_on_netdev(struct netdev *netdev,
+                                         struct ipv4_route_entry *route,
+                                         struct ipv4_addr src_ip,
+                                         struct ipv4_addr dest_ip,
+                                         u8 proto,
+                                         struct send_buf sb,
+                                         struct arena arn)
+{
+    struct ipv4_addr gateway_ip = route->gateway;
+    if (ipv4_addr_is_equal(route->gateway, route->interface))
+        gateway_ip = dest_ip;
+
+    struct option_mac_addr gateway_mac_opt = arp_lookup_mac_addr(gateway_ip);
+    if (gateway_mac_opt.is_none) {
+        /* Build the request in its own buffer: sb's arena is the caller's, and
+         * TCP keeps the queued segment there for retransmission, so clearing
+         * and reusing it would overwrite that payload.
+         */
+        byte arp_mem[ARP_REQUEST_SB_SIZE];
+        struct send_buf arp_sb =
+            send_buf_new(arena_new(byte_array_new(arp_mem, sizeof(arp_mem))));
+        arp_send_request(gateway_ip, netdev, arp_sb, arn);
+        return result_error(EAGAIN);
+    }
+
+#if CONFIG_PMTUD
+    u16 frag_flags = (proto == IPV4_PROTOCOL_TCP) ? IPV4_FLAG_DF : 0;
+#else
+    u16 frag_flags = 0;
+#endif
+    struct result res =
+        ipv4_prepend_header(src_ip, dest_ip, proto, 64, frag_flags, &sb);
+    if (res.is_error)
+        return res;
+
+    return netdev_send(option_mac_addr_checked(gateway_mac_opt), netdev,
+                       NETDEV_PROTO_IPV4, sb);
+}
+
+/* Internal: send with a pre-resolved route entry. Avoids redundant route table
+ * scan when the caller already looked up the route.
  */
 static struct result ipv4_send_with_route(struct ipv4_route_entry *route,
                                           struct ipv4_addr src_ip,
@@ -392,36 +444,10 @@ static struct result ipv4_send_with_route(struct ipv4_route_entry *route,
     struct netdev *netdev = netdev_lookup_ip_addr(route->interface);
     if (!netdev)
         return result_error(ENODEV);
-
-    struct ipv4_addr gateway_ip = route->gateway;
-    if (ipv4_addr_is_equal(route->gateway, route->interface))
-        gateway_ip = dest_ip;
-
-    struct option_mac_addr gateway_mac_opt = arp_lookup_mac_addr(gateway_ip);
-    if (gateway_mac_opt.is_none) {
-        send_buf_clear(&sb);
-        arp_send_request(gateway_ip, netdev, sb, arn);
-        netdev_put(netdev);
-        return result_error(EAGAIN);
-    }
-
-#if CONFIG_PMTUD
-    u16 frag_flags = (proto == IPV4_PROTOCOL_TCP) ? IPV4_FLAG_DF : 0;
-#else
-    u16 frag_flags = 0;
-#endif
     struct result res =
-        ipv4_prepend_header(src_ip, dest_ip, proto, 64, frag_flags, &sb);
-    if (res.is_error) {
-        netdev_put(netdev);
-        return res;
-    }
-
-    struct result send_res =
-        netdev_send(option_mac_addr_checked(gateway_mac_opt), netdev,
-                    NETDEV_PROTO_IPV4, sb);
+        ipv4_send_on_netdev(netdev, route, src_ip, dest_ip, proto, sb, arn);
     netdev_put(netdev);
-    return send_res;
+    return res;
 }
 
 struct result ipv4_send_packet_from(struct ipv4_addr src_ip,
@@ -600,3 +626,5 @@ u16 pmtu_lookup(struct ipv4_addr dest)
 
 #include __INC_TEST(pmtud)
 #endif /* CONFIG_PMTUD */
+
+#include __INC_TEST(ip)

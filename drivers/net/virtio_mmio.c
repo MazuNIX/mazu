@@ -1,17 +1,18 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit virtio-mmio network driver.
+/*
+ * RISC-V 64-bit virtio-mmio network driver.
  *
- * Supports both virtio-mmio version 1 (legacy, v0.9.5) and version 2
- * (modern, v1.0).  QEMU's -device virtio-net-device,netdev=net0 presents
- * version 1 by default on the RISC-V virt machine.
+ * Supports both virtio-mmio version 1 (legacy, v0.9.5) and version 2 (modern,
+ * v1.0). QEMU's -device virtio-net-device,netdev=net0 presents version 1 by
+ * default on the RISC-V virt machine.
  *
  * QEMU virt machine virtio-mmio memory map (8 slots):
  *   slot 0: base 0x10001000, PLIC IRQ 1
  *   ...
  *   slot 7: base 0x10008000, PLIC IRQ 8
  *
- * QEMU assigns devices to the highest available slot; -device
- * virtio-net-device typically appears at slot 7 (0x10008000, IRQ 8).
+ * QEMU assigns devices to the highest available slot; -device virtio-net-device
+ * typically appears at slot 7 (0x10008000, IRQ 8).
  */
 
 #include <fdt.h>
@@ -21,6 +22,7 @@
 #include <mazu/byte.h>
 #include <mazu/irqdesc.h>
 #include <mazu/kvalloc.h>
+#include <mazu/net/ethernet.h>
 #include <mazu/net/mac_addr.h>
 #include <mazu/net/netdev.h>
 #include <mazu/net/send_buf.h>
@@ -32,9 +34,8 @@
 
 /* Virtqueue sizing */
 
-/* Virtio spec §2.7 requires queue sizes to be powers of two.
- * Using a bitmask instead of modulo avoids integer division on every
- * enqueue/dequeue.
+/* Virtio spec §2.7 requires queue sizes to be powers of two. Using a bitmask
+ * instead of modulo avoids integer division on every enqueue/dequeue.
  */
 #define VIRTQ_SIZE 256
 static_assert((VIRTQ_SIZE & (VIRTQ_SIZE - 1)) == 0,
@@ -42,11 +43,16 @@ static_assert((VIRTQ_SIZE & (VIRTQ_SIZE - 1)) == 0,
 
 #define VIRTQ_RX_BUF_SIZE 2048
 #define VIRTQ_TX_BUF_SIZE 2048
+
+/* Standard Ethernet payload size. The TX buffer could carry larger frames, but
+ * the MTU also bounds TCP segments, which must fit the TCP send arena.
+ */
+#define VIRTIO_NET_MTU 1500
 #define VIRTQ_RX 0
 #define VIRTQ_TX 1
 
-/* virtio_net_hdr sizes: 10 bytes in legacy mode (no num_buffers field),
- * 12 bytes in modern mode (VIRTIO_F_VERSION_1 negotiated).
+/* virtio_net_hdr sizes: 10 bytes in legacy mode (no num_buffers field), 12
+ * bytes in modern mode (VIRTIO_F_VERSION_1 negotiated).
  */
 #define VIRTQ_HDR_SIZE_LEGACY 10
 #define VIRTQ_HDR_SIZE_MODERN 12
@@ -565,7 +571,9 @@ static struct result vmio_probe_slot(u64 base, u32 irq)
     netdev->ip_addr = IPV4_ADDR_ANY;
     netdev->link_type = NETDEV_LINK_TYPE_ETHERNET;
     netdev->send_frame = virtio_mmio_send_frame;
-    netdev->mtu = VIRTQ_TX_BUF_SIZE - dev->hdr_size;
+    /* netdev_register_device() subtracts the Ethernet header from this. */
+    netdev->mtu = MIN(VIRTQ_TX_BUF_SIZE - dev->hdr_size,
+                      VIRTIO_NET_MTU + sizeof(struct ethernet_frame_header));
     netdev->private_data = dev;
 
     res = netdev_register_device(netdev);

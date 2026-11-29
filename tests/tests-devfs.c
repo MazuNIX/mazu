@@ -74,6 +74,34 @@ static i32 selftest_devfs_zero_read(void)
 
 DEFINE_SELFTEST(devfs_zero_read, selftest_devfs_zero_read);
 
+/* Test: /dev/random fills the whole buffer and two reads differ. */
+static i32 selftest_devfs_random_read(void)
+{
+    DEVFS_OPEN_OR_FAIL(f, "/random", 1);
+    byte a[48];
+    byte b[48];
+    struct byte_buf ba = byte_buf_new(a, 0, sizeof(a));
+    struct byte_buf bb = byte_buf_new(b, 0, sizeof(b));
+    struct result_sz ra = devfs_read(NULL, &f, &ba, 0);
+    struct result_sz rb = devfs_read(NULL, &f, &bb, 0);
+    if (ra.is_error || rb.is_error)
+        return 2;
+    if (result_sz_checked(ra) != sizeof(a) || ba.len != (sz) sizeof(a))
+        return 3;
+    if (result_sz_checked(rb) != sizeof(b))
+        return 4;
+
+    sz same = 0;
+    for (sz i = 0; i < (sz) sizeof(a); i++)
+        same += a[i] == b[i];
+    if (same > 8)
+        return 5;
+
+    return 0;
+}
+
+DEFINE_SELFTEST(devfs_random_read, selftest_devfs_random_read);
+
 /* Test: /dev/sysname returns "mazu\n". */
 static i32 selftest_devfs_sysname(void)
 {
@@ -137,8 +165,8 @@ DEFINE_SELFTEST(devfs_enoent, selftest_devfs_enoent);
 /* Test: readdir enumerates all device entries. */
 static i32 selftest_devfs_readdir(void)
 {
-    /* There should be at least 6 entries (null, zero, console, time,
-     * sysname, osversion). Enumerate until ENOENT.
+    /* There should be at least 6 entries (null, zero, console, time, sysname,
+     * osversion). Enumerate until ENOENT.
      */
     sz count = 0;
     for (sz i = 0; i < 32; i++) {

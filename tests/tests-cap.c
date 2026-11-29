@@ -239,11 +239,11 @@ static i32 selftest_cap_mutex_token_drop(void)
 }
 DEFINE_SELFTEST(cap_mutex_token_drop, selftest_cap_mutex_token_drop);
 
-/* Validate the cap_lookup_object active-use pin lifecycle:
- * (1) lookup bumps refcount above 1 so an intervening drop cannot free
+/* Validate the cap_lookup_object active-use pin lifecycle: (1) lookup bumps
+ * refcount above 1 so an intervening drop cannot free
  *     the underlying primitive,
- * (2) cap_put_ref decrements; the next drop frees,
- * (3) without cap_put_ref the slot stays alive (refcount remains > 0).
+ * (2) cap_put_ref decrements; the next drop frees, (3) without cap_put_ref the
+ * slot stays alive (refcount remains > 0).
  */
 static i32 selftest_cap_lookup_object_pins_sync(void)
 {

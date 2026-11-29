@@ -6,6 +6,7 @@ rootfs/bin/
 !.clang-format
 !.cppcheck-suppress
 !.gitignore
+!.git-blame-ignore-revs
 !.editorconfig
 !.ci/
 !.github/

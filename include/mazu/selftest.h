@@ -20,8 +20,8 @@ void selftest_check_and_run(void);
 
 #else /* !CONFIG_SEMIHOSTING */
 
-/* No-op: test functions are compiled but never collected into .selftest.
- * The __unused attribute suppresses -Wunused-function warnings.
+/* No-op: test functions are compiled but never collected into .selftest. The
+ * __unused attribute suppresses -Wunused-function warnings.
  */
 #define DEFINE_SELFTEST(sname, fn) \
     static __unused i32 (*__selftest_ref_##sname)(void) = fn

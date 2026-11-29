@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
-/* Condition variable self-tests.
+/*
+ * Condition variable self-tests.
  *
- * Test 1: basic signal/wait handshake.
- * Test 2: broadcast wakes all waiters.
+ * Test 1: basic signal/wait handshake. Test 2: broadcast wakes all waiters.
  * Test 3: timed wait returns ETIMEDOUT on expiry.
  */
 

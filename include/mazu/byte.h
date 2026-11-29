@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* View (read only), array (read/write), and buffer (read/write/append)
+/*
+ * View (read only), array (read/write), and buffer (read/write/append)
  * definitions that operate on raw bytes in memory.
  */
 
@@ -15,8 +16,8 @@
  *     READ ONLY:  str, byte_view
  *     READ/WRITE: str_buf, byte_array, byte_buffer
  *
- * byte_array and byte_buffer can produce byte_view values.
- * str_buf can produce str values.
+ * byte_array and byte_buffer can produce byte_view values. str_buf can produce
+ * str values.
  */
 
 /* A byte view is a read-only slice of raw bytes in memory. Writing data to a

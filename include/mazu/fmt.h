@@ -166,8 +166,8 @@ static inline struct result fmt_vfmt(struct str_buf *buf,
         }
 
         if (expect == CONVERSION) {
-            /* When a field width is set, format into a staging buffer
-             * to measure the result and apply padding.
+            /* When a field width is set, format into a staging buffer to
+             * measure the result and apply padding.
              */
             char pad_tmp[64];
             struct str_buf pad_buf = str_buf_new(pad_tmp, 0, sizeof(pad_tmp));
@@ -267,9 +267,10 @@ static inline struct result fmt_vfmt(struct str_buf *buf,
                     }
                 } else {
                     char fill = zero_fill ? '0' : ' ';
-                    /* When zero-filling a negative number, emit the '-'
-                     * before the padding so -3 with %05d becomes "-0003"
-                     * rather than "000-3".
+
+                    /* When zero-filling a negative number, emit the '-' before
+                     * the padding so -3 with %05d becomes "-0003" rather than
+                     * "000-3".
                      */
                     sz content_start = 0;
                     if (zero_fill && formatted.len > 0 &&
@@ -310,8 +311,8 @@ static inline struct result fmt(struct str_buf *buf, struct str fmt, ...)
     return res;
 }
 
-/* Append "key val\n" where val is a decimal u64.
- * Used by synthetic filesystems (procfs, netfs).
+/* Append "key val\n" where val is a decimal u64. Used by synthetic filesystems
+ * (procfs, netfs).
  */
 static inline void fmt_append_kv_u64(struct str_buf *sb,
                                      struct str key,

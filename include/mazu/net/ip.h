@@ -38,8 +38,8 @@ struct result ipv4_send_packet(struct ipv4_addr dest_ip,
                                struct arena arn);
 
 /* Variant of ipv4_send_packet() that uses an explicit source address in the
- * IPv4 header. Callers are responsible for ensuring 'src_ip' matches the
- * routed egress interface for 'dest_ip'.
+ * IPv4 header. Callers are responsible for ensuring 'src_ip' matches the routed
+ * egress interface for 'dest_ip'.
  */
 struct result ipv4_send_packet_from(struct ipv4_addr src_ip,
                                     struct ipv4_addr dest_ip,
@@ -52,7 +52,7 @@ net_u16 internet_checksum_iterate(net_u16 checksum, struct byte_view data);
 net_u16 internet_checksum_add(net_u16 a, net_u16 b);
 net_u16 internet_checksum_finalize(net_u16 checksum);
 
-/* Build and prepend an IPv4 header onto *sb in place.  Used by UDP broadcast
+/* Build and prepend an IPv4 header onto *sb in place. Used by UDP broadcast
  * (which bypasses the routing table) and internally by ipv4_send_packet. 'ttl'
  * is the IP Time-To-Live field; pass 64 for normal packets, 255 for mDNS
  * responses (RFC 6762 §11 requires TTL=255 on multicast DNS traffic).
@@ -72,9 +72,10 @@ struct result ipv4_prepend_header(struct ipv4_addr src_ip,
 /* Update the PMTU cache for a destination.  Clamps to minimum 576. */
 u16 pmtu_update(struct ipv4_addr dest, u16 new_mtu);
 
-/* Lookup cached PMTU for a destination. Returns 0 if no cache entry or if the
- * cached entry has expired. Read path is lockless; expiry cleanup is lazy and
- * handled by the update path.
+/* Lookup cached PMTU for a destination.
+ *
+ * Returns 0 if no cache entry or if the cached entry has expired. Read path is
+ * lockless; expiry cleanup is lazy and handled by the update path.
  */
 u16 pmtu_lookup(struct ipv4_addr dest);
 #endif

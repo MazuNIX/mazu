@@ -1,19 +1,20 @@
 /* SPDX-License-Identifier: MIT */
-/* EDF (Earliest Deadline First) scheduling class.
+/*
+ * EDF (Earliest Deadline First) scheduling class.
  *
  * Deadline tasks live on a separate per-CPU run queue checked before the
- * priority bitmap.  Pick-next is O(n) scan for minimum absolute deadline
- * among non-throttled tasks -- acceptable for the target task count (< 64).
+ * priority bitmap. Pick-next is O(n) scan for minimum absolute deadline among
+ * non-throttled tasks -- acceptable for the target task count (< 64).
  *
- * Budget: each deadline task has a per-period runtime budget.  When exhausted,
+ * Budget: each deadline task has a per-period runtime budget. When exhausted,
  * the task is throttled (TD_STATE_DL_THROTTLED) and a callout replenishes the
  * budget at the next period boundary.
  *
  * Admission control: sum(runtime/period) across all admitted tasks must stay
- * below CONFIG_SCHED_DL_UTIL_THRESHOLD (default 95%).  Uses Q20 fixed-point.
+ * below CONFIG_SCHED_DL_UTIL_THRESHOLD (default 95%). Uses Q20 fixed-point.
  *
- * Lock ordering: sched_lock -> pcpu_runq_lock[cpu] (same as core.c).
- * Admission control holds sched_lock.  Enqueue/pick hold pcpu_runq_lock.
+ * Lock ordering: sched_lock -> pcpu_runq_lock[cpu] (same as core.c). Admission
+ * control holds sched_lock. Enqueue/pick hold pcpu_runq_lock.
  */
 
 #include <mazu/assert.h>
@@ -26,21 +27,21 @@
 #include <mazu/spinlock.h>
 #include <mazu/time.h>
 
-/* Shared with core.c: per-CPU run queue locks and pcpu_array.
- * Declared in core.c; accessed here under the same lock protocol.
+/* Shared with core.c: per-CPU run queue locks and pcpu_array. Declared in
+ * core.c; accessed here under the same lock protocol.
  */
 extern spinlock_t pcpu_runq_lock[];
 extern struct pcpu pcpu_array[];
 extern spinlock_t sched_lock;
 
-/* Per-CPU deadline run queues.  Tasks link via sleep_list (same node
- * used for priority run queues -- a DL task is in exactly one queue).
+/* Per-CPU deadline run queues. Tasks link via sleep_list (same node used for
+ * priority run queues -- a DL task is in exactly one queue).
  */
 static struct list_head pcpu_dl_runq[MAX_CPUS];
 static u32 pcpu_dl_count[MAX_CPUS];
 
-/* Admission control: Q20 fixed-point utilization tracking.
- * Protected by sched_lock (same lock used for global_next_id).
+/* Admission control: Q20 fixed-point utilization tracking. Protected by
+ * sched_lock (same lock used for global_next_id).
  */
 #define DL_UTIL_SHIFT 20
 static u64 dl_total_util;
@@ -92,8 +93,8 @@ static void dl_deadline_missed(struct sched_task *task)
            (u32) get_cpuid(), (u32) task->id, miss_us);
 }
 
-/* Replenishment callout: runs in ISR context.
- * Restores budget, advances deadline, and re-enqueues if throttled.
+/* Replenishment callout: runs in ISR context. Restores budget, advances
+ * deadline, and re-enqueues if throttled.
  */
 static void dl_replenish_cb(void *arg)
 {
@@ -104,10 +105,9 @@ static void dl_replenish_cb(void *arg)
     dl->dl_remaining = dl->dl_runtime;
     dl->dl_abs_deadline += dl->dl_period;
 
-    /* If the deadline is still in the past after advancing by one period,
-     * the task missed multiple periods.  Skip forward to avoid a
-     * replenishment storm (delay=1 looping).  Drop missed periods by
-     * advancing to now + dl_deadline.
+    /* If the deadline is still in the past after advancing by one period, the
+     * task missed multiple periods. Skip forward to avoid a replenishment storm
+     * (delay=1 looping). Drop missed periods by advancing to now + dl_deadline.
      */
     u64 now = time_rdtime();
     if (now > dl->dl_abs_deadline) {
@@ -119,19 +119,17 @@ static void dl_replenish_cb(void *arg)
 
     __atomic_fetch_add(&dl_stat_replenishments, 1, __ATOMIC_RELAXED);
 
-    /* Re-enqueue only if the task was actually in DL_THROTTLED state.
-     * If it was blocked/sleeping for another reason (futex, semaphore),
-     * the original wake path handles re-enqueueing; the throttle flag
-     * is already cleared above so the task won't be re-throttled on
-     * the next enqueue.
+    /* Re-enqueue only if the task was actually in DL_THROTTLED state. If it was
+     * blocked/sleeping for another reason (futex, semaphore), the original wake
+     * path handles re-enqueueing; the throttle flag is already cleared above so
+     * the task won't be re-throttled on the next enqueue.
      *
-     * READY is a third case: the task is already sitting in
-     * pcpu_dl_runq[cpu] but sched_dl_pick_next was skipping it because
-     * dl_throttled was set.  Now that we cleared the flag the task is
-     * pickable, but the owning hart has not been notified -- if it is
-     * the per-hart idle thread in wfi (pcpu_runq_bitmap == 0, only DL
-     * entries on the runq), it will stay there until something else
-     * pokes it.  Force a reschedule on its CPU.
+     * READY is a third case: the task is already sitting in pcpu_dl_runq[cpu]
+     * but sched_dl_pick_next was skipping it because dl_throttled was set. Now
+     * that we cleared the flag the task is pickable, but the owning hart has
+     * not been notified -- if it is the per-hart idle thread in wfi
+     * (pcpu_runq_bitmap == 0, only DL entries on the runq), it will stay there
+     * until something else pokes it. Force a reschedule on its CPU.
      */
     if (task->state == TD_STATE_DL_THROTTLED) {
         sched_wake_ready(task);
@@ -148,14 +146,13 @@ static void dl_replenish_cb(void *arg)
     }
 }
 
-/* Admission check: can (runtime_ticks, period_ticks) be added without
- * exceeding the utilization threshold?
- * Caller must hold sched_lock.
+/* Admission check: can (runtime_ticks, period_ticks) be added without exceeding
+ * the utilization threshold? Caller must hold sched_lock.
  */
 static bool dl_admission_ok(u64 runtime_ticks, u64 period_ticks)
 {
-    /* Guard against overflow: runtime_ticks << 20 must fit in u64.
-     * Reject if runtime_ticks >= 2^44 (~17.6 trillion ticks).
+    /* Guard against overflow: runtime_ticks << 20 must fit in u64. Reject if
+     * runtime_ticks >= 2^44 (~17.6 trillion ticks).
      */
     if (runtime_ticks >= (1ULL << (64 - DL_UTIL_SHIFT)))
         return false;
@@ -205,8 +202,8 @@ int sched_dl_setattr(struct sched_task *task,
     if (!already_dl)
         dl_nr_admitted++;
 
-    /* Set DL parameters inside sched_lock to prevent races with
-     * concurrent setattr/clearattr on the same task.
+    /* Set DL parameters inside sched_lock to prevent races with concurrent
+     * setattr/clearattr on the same task.
      */
     task->dl.dl_runtime = rt;
     task->dl.dl_deadline = dl;
@@ -256,8 +253,8 @@ void sched_dl_enqueue(struct sched_task *task, u32 cpu)
     KTRACE("event=dl_enqueue cpu=%hu tid=%hu abs_dl=%lu", (u32) cpu,
            (u32) task->id, task->dl.dl_abs_deadline);
 
-    /* DL tasks always preempt non-DL tasks.  If current is also DL,
-     * preempt only if this task has an earlier deadline.
+    /* DL tasks always preempt non-DL tasks. If current is also DL, preempt only
+     * if this task has an earlier deadline.
      */
     struct pcpu *pc = &pcpu_array[cpu];
     struct sched_task *cur = pc->curthread;
@@ -324,8 +321,8 @@ void sched_dl_charge(struct sched_task *task, u64 delta_ticks)
     if (!dl->dl_active || dl->dl_throttled)
         return;
 
-    /* Detect deadline miss while running: if the absolute deadline
-     * has passed, report it now (once per job).
+    /* Detect deadline miss while running: if the absolute deadline has passed,
+     * report it now (once per job).
      */
     u64 now = time_rdtime();
     if (now > dl->dl_abs_deadline)
@@ -337,11 +334,11 @@ void sched_dl_charge(struct sched_task *task, u64 delta_ticks)
 
         __atomic_fetch_add(&dl_stat_throttles, 1, __ATOMIC_RELAXED);
 
-        /* Only overwrite state to DL_THROTTLED if the task is still
-         * RUNNING.  If the task transitioned to SLEEPING/BLOCKED/
-         * SEM_WAIT before budget exhaustion was checked, preserve
-         * the original block reason.  The replenishment callout
-         * checks for DL_THROTTLED specifically before re-enqueueing.
+        /* Only overwrite state to DL_THROTTLED if the task is still RUNNING. If
+         * the task transitioned to SLEEPING/BLOCKED/ SEM_WAIT before budget
+         * exhaustion was checked, preserve the original block reason. The
+         * replenishment callout checks for DL_THROTTLED specifically before
+         * re-enqueueing.
          */
         if (task->state == TD_STATE_RUNNING)
             sched_set_task_state(task, TD_STATE_DL_THROTTLED);

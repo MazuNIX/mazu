@@ -4,8 +4,8 @@
 #include "tests-common.h"
 #include "tests-mock-blkdev.h"
 
-/* Common setup: reset mock, init bcache, format, mount.
- * Declares: struct bcache bc, struct sfs *fs, struct vfs_ops ops.
+/* Common setup: reset mock, init bcache, format, mount. Declares: struct bcache
+ * bc, struct sfs *fs, struct vfs_ops ops.
  * Returns 1 on any init failure.
  */
 #define SFS_TEST_SETUP()                               \
@@ -117,3 +117,74 @@ static i32 selftest_sfs_fsck(void)
     return 0;
 }
 DEFINE_SELFTEST(sfs_fsck, selftest_sfs_fsck);
+
+/* F4: a write whose range is invalid (negative offset, overflowing, past the
+ * on-disk u32 size, or larger than the data area) must fail before it touches
+ * anything: the bitmap, the directory entry and every sector stay as they were.
+ * Seeking to 2^32 and writing one byte used to truncate the new size to a few
+ * bytes and aim the write about 4 GiB past the file.
+ */
+static u64 sfs_test_disk_hash(void)
+{
+    u64 h = 1469598103934665603ULL; /* FNV-1a */
+    for (sz s = 0; s < MOCK_BLKDEV_SECTORS; s++)
+        for (sz i = 0; i < BCACHE_SECTOR_SIZE; i++)
+            h = (h ^ mock_disk[s][i]) * 1099511628211ULL;
+    return h;
+}
+
+static i32 selftest_sfs_write_range_checked(void)
+{
+    SFS_TEST_SETUP();
+    SELFTEST_ASSERT(!ops.create(fs, STR("big.txt")).is_error, 1);
+    struct result_vfs_file of = ops.open(fs, STR("big.txt"));
+    SELFTEST_ASSERT(!of.is_error, 2);
+    struct vfs_file f = result_vfs_file_checked(of);
+
+    static byte fill[600];
+    for (sz i = 0; i < (sz) sizeof(fill); i++)
+        fill[i] = (byte) ('A' + i % 26);
+    struct result_sz wr =
+        ops.write(fs, &f, byte_view_new(fill, sizeof(fill)), 0);
+    SELFTEST_ASSERT(!wr.is_error && result_sz_checked(wr) == 600, 3);
+    bcache_sync(&bc);
+
+    u64 before = sfs_test_disk_hash();
+    u32 free_before = fs->super.free_sectors;
+    byte one = 'Z';
+    struct byte_view b1 = byte_view_new(&one, 1);
+    sz data_bytes = (sz) (fs->super.total_sectors - fs->super.data_start) *
+                    BCACHE_SECTOR_SIZE;
+    const struct {
+        sz off;
+        u32 code;
+    } bad[] = {
+        {(sz) 1 << 32, EFBIG},      /* the old 4 GiB stray write */
+        {(sz) U32_MAX, EFBIG},      /* ends one past the u32 size */
+        {SFS_MAX_FILE_SIZE, EFBIG}, /* one past the largest file */
+        {SZ_MAX, EFBIG},            /* off + len overflows */
+        {-1, EINVAL},               /* negative offset */
+        {data_bytes, ENOSPC},       /* more than the data area holds */
+    };
+    for (sz i = 0; i < (sz) countof(bad); i++) {
+        wr = ops.write(fs, &f, b1, bad[i].off);
+        SELFTEST_ASSERT(wr.is_error && wr.code == bad[i].code, 10 + (i32) i);
+        bcache_sync(&bc);
+        SELFTEST_ASSERT(sfs_test_disk_hash() == before, 20 + (i32) i);
+        SELFTEST_ASSERT(fs->super.free_sectors == free_before, 30 + (i32) i);
+    }
+
+    struct result_vfs_stat st = ops.stat(fs, STR("big.txt"));
+    SELFTEST_ASSERT(!st.is_error && result_vfs_stat_checked(st).size == 600, 4);
+    SELFTEST_ASSERT(!sfs_fsck(fs).is_error, 5);
+
+    /* A valid write past the end still grows the file. */
+    wr = ops.write(fs, &f, b1, 1000);
+    SELFTEST_ASSERT(!wr.is_error && result_sz_checked(wr) == 1, 6);
+    st = ops.stat(fs, STR("big.txt"));
+    SELFTEST_ASSERT(!st.is_error && result_vfs_stat_checked(st).size == 1001,
+                    7);
+    ops.close(fs, &f);
+    return 0;
+}
+DEFINE_SELFTEST(sfs_write_range_checked, selftest_sfs_write_range_checked);

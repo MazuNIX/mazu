@@ -41,8 +41,8 @@ u64 time_usec_to_ticks(u64 usec);
 /* Return the resolved timebase frequency (ticks per second). */
 u64 time_get_timebase_freq(void);
 
-/* Map a microsecond latency to a 6-bin histogram index.
- * Bins: [0] 0-10us, [1] 11-100us, [2] 101us-1ms,
+/* Map a microsecond latency to a 6-bin histogram index. Bins: [0] 0-10us, [1]
+ * 11-100us, [2] 101us-1ms,
  *       [3] 1-10ms, [4] 10-100ms, [5] >100ms.
  * Shared by callout jitter and scheduler wakeup latency histograms.
  */

@@ -4,8 +4,8 @@
 #include <mazu/selftest.h>
 #include <mazu/time.h>
 
-/* Test 1: write + peek.  In tee mode, printk output flows through the
- * ring constantly, so peek for the known marker string.
+/* Test 1: write + peek. In tee mode, printk output flows through the ring
+ * constantly, so peek for the known marker string.
  */
 static i32 test_klog_write_drain(void)
 {
@@ -14,9 +14,9 @@ static i32 test_klog_write_drain(void)
     sz marker_len = 19;
     klog_write(marker, marker_len);
 
-    /* Peek the full ring.  In tee mode, concurrent printk output may
-     * push the marker further from the head - a smaller peek window
-     * misses it under SMP timing variation.
+    /* Peek the full ring. In tee mode, concurrent printk output may push the
+     * marker further from the head - a smaller peek window misses it under SMP
+     * timing variation.
      */
     static char out[KLOG_SIZE];
     sz n = klog_peek(out, sizeof(out));
@@ -55,8 +55,8 @@ static i32 test_klog_overflow(void)
 }
 DEFINE_SELFTEST(klog_overflow, test_klog_overflow);
 
-/* Test 3: drain consumes data.  Write a marker, drain it, then verify
- * a second drain does not return the same marker (consumption semantics).
+/* Test 3: drain consumes data. Write a marker, drain it, then verify a second
+ * drain does not return the same marker (consumption semantics).
  */
 static i32 test_klog_drain(void)
 {

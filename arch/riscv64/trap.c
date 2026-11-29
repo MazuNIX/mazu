@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V trap entry and dispatch.
+/*
+ * RISC-V trap entry and dispatch.
  *
  * Hard-RT invariants enforced here:
  * - every trap runs on the per-hart interrupt stack with interrupts masked
@@ -28,10 +29,10 @@
 
 #if CONFIG_SEMIHOSTING
 /* Forward-declare instead of #include <semihost.h>: that header defines
- * SYS_OPEN / SYS_READ / SYS_WRITE / SYS_EXIT etc. for the semihosting
- * ABI with different values than mazu/syscall.h's kernel syscall
- * numbers, and including it after mazu/syscall.h triggers redefinition
- * warnings.  semihost_exit is the only symbol we need here.
+ * SYS_OPEN / SYS_READ / SYS_WRITE / SYS_EXIT etc. for the semihosting ABI with
+ * different values than mazu/syscall.h's kernel syscall numbers, and including
+ * it after mazu/syscall.h triggers redefinition warnings. semihost_exit is the
+ * only symbol we need here.
  */
 __noreturn void semihost_exit(i32 code);
 #endif
@@ -41,8 +42,8 @@ __noreturn void semihost_exit(i32 code);
 /* Forward declaration for use in backtrace/diagnostic dump. */
 static struct str scause_str(u64 cause);
 
-/* Stack backtrace by walking the s0 (frame pointer) chain.
- * On RISC-V with -ggdb, GCC uses s0 as a frame pointer:
+/* Stack backtrace by walking the s0 (frame pointer) chain. On RISC-V with
+ * -ggdb, GCC uses s0 as a frame pointer:
  *   [s0-8] = return address (ra)
  *   [s0-16] = caller's s0 (previous frame pointer)
  * Each fp is validated against a plausible kernel address range.
@@ -118,18 +119,20 @@ void trap_dump_diagnostic(const struct trap_frame *tf,
 #define PLIC_DEFAULT_BASE 0x0c000000UL
 
 /* PLIC context: each hart has 2 contexts (M-mode=2*hartid, S-mode=2*hartid+1).
- * The kernel runs in S-mode, so context = 2*hartid + 1.
+ * The kernel runs in S-mode, so context = 2*hartid + 1, where hartid is the
+ * physical hart ID in pcpu->hartid, not the logical CPU index.
  *
  * This matches QEMU virt layout used by kernel. Hardware with different PLIC
  * context layout would need FDT-driven discovery instead of fixed mapping.
  */
+static inline i32 plic_hart_context(u32 hartid)
+{
+    return (i32) (2 * hartid + 1);
+}
+
 static inline int plic_context(void)
 {
-#if CONFIG_SMP
-    return 2 * (int) get_hartid() + 1;
-#else
-    return 1; /* hart 0, S-mode */
-#endif
+    return plic_hart_context(get_hartid());
 }
 
 /* Runtime PLIC base, set from FDT or fallback in interrupt_init(). */
@@ -244,37 +247,79 @@ static struct str scause_str(u64 cause)
 
 /* Installed in stvec (direct mode, low 2 bits = 0).
  *
- * Uses sscratch to swap to the per-hart interrupt stack on entry. Saves all 31
- * GPRs + sepc + scause + stval + sstatus (35 x 8 = 280 bytes) into a struct
- * trap_frame on the interrupt stack.
+ * sscratch holds this hart's pcpu pointer while the hart runs U-mode and 0
+ * while it runs S-mode, so entry tells the two apart without trusting any
+ * register that user code controls:
  *
- * Calls trap_dispatch(tf) which returns trap_frame pointer - possibly pointing
- * to a different task's frame if a context switch occurred.
+ * - From U-mode, swapping tp with sscratch yields the pcpu pointer. The user
+ *   sp, gp, and tp go into the frame and gp is set to the pcpu pointer. The
+ *   frame goes on curthread's own kernel stack (pcpu->user_kstack_top), so a
+ *   syscall that blocks keeps its kernel context across a context switch and
+ *   never writes to the user stack.
+ * - From S-mode, gp already holds the pcpu pointer. A trap taken while sp is
+ *   on the interrupt stack is nested and stays there. Any other S-mode trap
+ *   moves to the interrupt stack top, so task stacks need no room for trap
+ *   handling. Before interrupt_init sets intr_stack_top, traps stay on the
+ *   current (boot) stack.
  *
- * Restores from the returned frame, reloads sscratch from pcpu->intr_stack_top
- * (gp+8), and srets into the (potentially new) task.
+ * Saves all 31 GPRs + sepc + scause + stval + sstatus (35 x 8 = 280 bytes, in a
+ * 288-byte slot that keeps sp 16-byte aligned for the C call) into a struct
+ * trap_frame and calls trap_dispatch(tf), which returns the frame to restore,
+ * possibly another task's. The exit path picks the mode from SPP in the
+ * restored sstatus. A U-mode return restores the user gp and puts the pcpu
+ * pointer back in sscratch. An S-mode return keeps the current gp, which is
+ * this hart's pcpu even when the task last ran on another hart, so no frame
+ * ever carries a gp the kernel has to trust.
  */
+static_assert(INTR_STACK_SIZE == (1U << 14),
+              "_trap_entry tests interrupt-stack membership with srli 14");
+static_assert(SSTATUS_SPP == 0x100, "_trap_entry tests SPP with andi 0x100");
+
 __attribute__((naked, aligned(4))) void _trap_entry(void)
 {
     __asm__(
-        /* Swap sp with sscratch: sp = intr_stack, sscratch = task_sp. */
-        "csrrw sp, sscratch, sp\n"
+        /* tp = pcpu (from U-mode) or 0 (from S-mode); sscratch = old tp. */
+        "csrrw tp, sscratch, tp\n"
+        "beqz  tp, 1f\n"
 
-        /* Allocate the trap frame on the interrupt stack. */
-        "addi sp, sp, -(35*8)\n"
+        /* From U-mode. Nothing here may fault: sscratch is still nonzero. */
+        "sd    sp, 24(tp)\n" /* pcpu->trap_scratch = user sp */
+        "ld    sp, 16(tp)\n" /* sp = pcpu->user_kstack_top */
+        "addi  sp, sp, -(36*8)\n"
+        "sd    x5,  4*8(sp)\n" /* t0 */
+        "ld    x5,  24(tp)\n"
+        "sd    x5,  1*8(sp)\n"       /* user sp */
+        "sd    x3,  2*8(sp)\n"       /* user gp */
+        "mv    gp, tp\n"             /* trusted gp = pcpu */
+        "csrrw x5, sscratch, zero\n" /* x5 = user tp; now in S-mode */
+        "sd    x5,  3*8(sp)\n"       /* user tp */
+        "j     3f\n"
 
-        /* Save t0 first to free it for use as scratch. */
-        "sd   x5,  4*8(sp)\n"
+        /* From S-mode: tp = 0, sscratch = kernel tp, gp = pcpu. */
+        "1:\n"
+        "csrrw tp, sscratch, zero\n" /* restore tp; sscratch stays 0 */
+        "sd    x5,  24(gp)\n"        /* spill t0 to pcpu->trap_scratch */
+        "ld    x5,  8(gp)\n"         /* t0 = intr_stack_top */
+        "beqz  x5, 2f\n"             /* early boot: stay on this stack */
+        "sub   x5, x5, sp\n"         /* top - sp; huge when sp > top */
+        "srli  x5, x5, 14\n"         /* 0 when already on the intr stack */
+        "beqz  x5, 2f\n"
+        "mv    x5, sp\n"
+        "ld    sp,  8(gp)\n" /* switch to the intr stack top */
+        "j     4f\n"
+        "2:\n"
+        "mv    x5, sp\n"
+        "4:\n"
+        "addi  sp, sp, -(36*8)\n"
+        "sd    x5,  1*8(sp)\n" /* interrupted sp */
+        "ld    x5,  24(gp)\n"
+        "sd    x5,  4*8(sp)\n" /* t0 */
+        "sd    x3,  2*8(sp)\n" /* gp */
+        "sd    x4,  3*8(sp)\n" /* tp */
 
-        /* Read old task sp from sscratch and save it. */
-        "csrr x5, sscratch\n"
-        "sd   x5,  1*8(sp)\n" /* sp (x2) = task sp */
-
-        /* Save all remaining GPRs. */
+        /* Save the remaining GPRs. */
+        "3:\n"
         "sd   x1,  0*8(sp)\n" /* ra  */
-        "sd   x3,  2*8(sp)\n" /* gp  */
-        "sd   x4,  3*8(sp)\n" /* tp  */
-        /* x5 (t0) already saved above */
         "sd   x6,  5*8(sp)\n" /* t1  */
         "sd   x7,  6*8(sp)\n" /* t2  */
         "sd   x8,  7*8(sp)\n" /* s0  */
@@ -316,26 +361,35 @@ __attribute__((naked, aligned(4))) void _trap_entry(void)
         "mv   a0, sp\n"
         "call trap_dispatch\n"
 
-        /* a0 points to the frame to restore (possibly a different task). */
+        /* a0 is the frame to restore (possibly another task's), or NULL when a
+         * U-mode trap needs a context switch: leave the task's kernel stack for
+         * the interrupt stack before the scheduler publishes the task.
+         */
+        "bnez a0, 6f\n"
+        "ld   sp, 8(gp)\n"
+        "call trap_schedule\n"
+        "6:\n"
         "mv   sp, a0\n"
 
-        /* Restore sstatus and sepc from the frame. */
+        /* Restore sstatus first: the saved SIE is 0, so interrupts stay off
+         * from here to sret while sscratch and gp are being switched.
+         */
         "ld   x5, 34*8(sp)\n"
         "csrw sstatus, x5\n"
-        "ld   x5, 31*8(sp)\n"
-        "csrw sepc, x5\n"
+        "ld   x6, 31*8(sp)\n"
+        "csrw sepc, x6\n"
 
-        /* Restore sscratch from pcpu->intr_stack_top (gp + 8).
-         * gp is about to be overwritten, so read it now.
+        /* Returning to U-mode: sscratch = pcpu, then the user's own gp. An
+         * S-mode return keeps this hart's gp and leaves sscratch at 0.
          */
-        "ld   x5,  2*8(sp)\n" /* x5 = saved gp (pcpu pointer) */
-        "ld   x5,  8(x5)\n"   /* x5 = pcpu->intr_stack_top */
-        "csrw sscratch, x5\n"
+        "andi x5, x5, 0x100\n"
+        "bnez x5, 5f\n"
+        "csrw sscratch, gp\n"
+        "ld   x3,  2*8(sp)\n" /* user gp */
+        "5:\n"
 
-        /* Restore all GPRs except sp. */
+        /* Restore the remaining GPRs except sp. */
         "ld   x1,  0*8(sp)\n" /* ra  */
-        /* x2 (sp) restored last */
-        "ld   x3,  2*8(sp)\n" /* gp  */
         "ld   x4,  3*8(sp)\n" /* tp  */
         "ld   x5,  4*8(sp)\n" /* t0  */
         "ld   x6,  5*8(sp)\n" /* t1  */
@@ -373,9 +427,10 @@ __attribute__((naked, aligned(4))) void _trap_entry(void)
 /* PLIC source management, used via the irqchip vtable. */
 
 /* Shared RMW helper for the PLIC enable bitmap. When 'enable' is true the bit
- * is set; otherwise it is cleared. On SMP, updates all S-mode contexts under
- * plic_enable_lock so concurrent calls on different IRQs in the same 32-bit
- * word do not lose updates.
+ * is set; otherwise it is cleared. On SMP, updates the S-mode context of every
+ * possible CPU's hart (pcpu->hartid, bound by smp_map_harts() before any source
+ * is enabled) under plic_enable_lock so concurrent calls on different IRQs in
+ * the same 32-bit word do not lose updates.
  */
 static void plic_set_enable(int irq, bool enable)
 {
@@ -385,14 +440,11 @@ static void plic_set_enable(int irq, bool enable)
     u32 word = (u32) irq / 32;
     u32 mask = (u32) BIT((u32) irq % 32);
 #if CONFIG_SMP
-    u32 nr = board_info.nr_harts;
-    if (nr == 0)
-        nr = 1;
-    if (nr > MAX_CPUS)
-        nr = MAX_CPUS;
+    extern u32 nr_cpus_possible;
     u64 lflags = spin_lock_irqsave(&plic_enable_lock);
-    for (u32 h = 0; h < nr; h++) {
-        int ctx = 2 * (int) h + 1;
+    u32 nr = __atomic_load_n(&nr_cpus_possible, __ATOMIC_ACQUIRE);
+    for (u32 c = 0; c < nr; c++) {
+        int ctx = plic_hart_context(pcpu_array[c].hartid);
         u32 old = mmio_read32(plic_enable(ctx, (int) word));
         u32 val = enable ? (old | mask) : (old & ~mask);
         mmio_write32(plic_enable(ctx, (int) word), val);
@@ -439,15 +491,10 @@ const struct irqchip *irqchip;
 void interrupt_init(void)
 {
     /* Set up the per-hart interrupt stack before installing the trap vector.
-     * _trap_entry uses csrrw to swap sp with sscratch on entry, so sscratch
-     * must hold intr_stack_top (not the pcpu pointer).
+     * _start already cleared sscratch, the S-mode marker _trap_entry relies on.
      */
     struct pcpu *pc = get_pcpu();
     pc->intr_stack_top = (u64 *) &intr_stacks[pc->cpuid][INTR_STACK_SIZE];
-    __asm__ volatile("csrw sscratch, %0"
-                     :
-                     : "r"(pc->intr_stack_top)
-                     : "memory");
 
     /* Point stvec at _trap_entry in direct mode (low 2 bits = 0). */
     u64 stvec_val = (u64) (uptr) _trap_entry;
@@ -496,8 +543,10 @@ extern void time_handle_timer_interrupt(void);
  * the current task's frame (no switch) or next->td_tf after sched_schedule().
  *
  * Invariants:
- *   - Called with interrupts disabled (sstatus.SIE == 0) and on the per-hart
- *     interrupt stack (sscratch swap in _trap_entry).
+ *   - Called with interrupts disabled (sstatus.SIE == 0). A U-mode trap runs
+ *     on the task's own kernel stack; an S-mode trap runs on the per-hart
+ *     interrupt stack (see _trap_entry). A U-mode syscall handler runs with
+ *     interrupts enabled and may return on another hart.
  *   - The current frame is saved into td->td_tf before any path that may
  *     switch away from the task or needs a persistent saved frame.
  *   - scause identifies exactly one cause per trap entry; the if-chain is
@@ -509,6 +558,8 @@ extern void time_handle_timer_interrupt(void);
  *     task is still RUNNING; otherwise the flag is silently consumed so it
  *     never leaks to the next scheduled task.
  */
+__used struct trap_frame *trap_schedule(void);
+
 struct trap_frame *trap_dispatch(struct trap_frame *tf)
 {
     struct pcpu *pc = get_pcpu();
@@ -518,13 +569,19 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
 
     pc->trap_nest++;
 
+    /* A trap can interrupt a preemptible copy_{to,from}_user with SUM set. The
+     * hart does not clear SUM on a trap, so clear it here: handlers never touch
+     * user memory by accident, and sret restores the interrupted sstatus.
+     */
+    uaccess_disable();
+
     u64 scause = tf->scause;
     u16 pid = (td && td->proc) ? td->proc->pid : 0;
     u16 tid = td ? td->id : 0;
 
-    /* Fast syscall path: defer saving the frame until we know a reschedule
-     * is required. Other traps snapshot immediately because their handlers
-     * consume td->td_tf directly.
+    /* Fast syscall path: defer saving the frame until we know a reschedule is
+     * required. Other traps snapshot immediately because their handlers consume
+     * td->td_tf directly.
      */
     if (td && scause != SCAUSE_ECALL_U) {
         td->td_tf = *tf;
@@ -562,10 +619,26 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
          * syscall handlers may legitimately call kvalloc / block.
          */
     } else if (scause == SCAUSE_ECALL_U) {
-        /* ecall from U-mode: dispatch syscall and advance past ecall. */
+        /* ecall from U-mode: dispatch syscall and advance past ecall.
+         *
+         * The handler runs in process context: on the task's own kernel stack
+         * with interrupts enabled, so it can block (sleep_ms, wait_event yield
+         * through SSI, which needs SIE=1) and be preempted, and it can resume
+         * on another hart. Drop trap_nest around it, turn interrupts back off,
+         * and reload pc so the rest of this function works on the hart it is
+         * running on now. Code that must not migrate (uaccess, spinlocks)
+         * disables interrupts itself.
+         */
         if (td) {
             active_tf->sepc += 4;
+            pc->trap_nest--;
+            td->td_in_syscall = true;
+            enable_interrupts();
             active_tf->a0 = (u64) syscall_dispatch(active_tf, td);
+            disable_interrupts();
+            td->td_in_syscall = false;
+            pc = get_pcpu();
+            pc->trap_nest++;
         }
     } else if (scause == SCAUSE_ECALL_S) {
         /* ecall from S-mode: advance sepc past the ecall instruction. */
@@ -589,9 +662,9 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
 
         /* Thread-exit trampoline: a user thread that returns from its entry
          * function pops ra into pc and the unmapped trampoline page faults
-         * here. Translate into a clean SYS_THREAD_EXIT(0). Both the PC and
-         * the s11 magic must match: s11 is callee-saved across function calls
-         * in the RISC-V ABI, so a clean implicit return preserves the value we
+         * here. Translate into a clean SYS_THREAD_EXIT(0). Both the PC and the
+         * s11 magic must match: s11 is callee-saved across function calls in
+         * the RISC-V ABI, so a clean implicit return preserves the value we
          * stamped at thread creation. A wild-pointer jump that happens to land
          * on the trampoline PC will not have s11 preserved and falls through to
          * the normal user-fault path with a diagnostic dump.
@@ -671,9 +744,9 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
 
 /* Scheduler decision */
 schedule_decision:
-    /* Unconditionally consume need_resched so the flag never leaks to the
-     * next task.  If the current task is still RUNNING and the flag was set,
-     * demote it to READY so sched_schedule() picks a replacement.
+    /* Unconditionally consume need_resched so the flag never leaks to the next
+     * task. If the current task is still RUNNING and the flag was set, demote
+     * it to READY so sched_schedule() picks a replacement.
      */
     {
         bool resched =
@@ -686,7 +759,16 @@ schedule_decision:
         }
     }
 
-    if (!td || td->state == TD_STATE_RUNNING) {
+    /* A sibling's proc_exit sets this task TERMINATING without regard to where
+     * it is. If an interrupt finds it that way inside a syscall, let the
+     * syscall run to its exit, where it holds no locks or half-done state; the
+     * ECALL_U return path switches it out there.
+     */
+    bool defer_exit = td && td->td_in_syscall &&
+                      td->state == TD_STATE_TERMINATING &&
+                      (scause & SCAUSE_INT_BIT);
+
+    if (!td || td->state == TD_STATE_RUNNING || defer_exit) {
         /* No context switch needed; return same task's frame. */
         pc->trap_nest--;
         return active_tf;
@@ -704,7 +786,29 @@ schedule_decision:
      */
     DEBUG_ASSERT(td == pc->curthread);
     DEBUG_ASSERT(td->state != TD_STATE_RUNNING);
-    struct sched_task *next = sched_schedule(td);
+
+    /* A trap from U-mode is running on td's own kernel stack, and
+     * sched_schedule() publishes td to a run queue, where another hart can run
+     * it and trap onto that same stack.
+     *
+     * Return NULL so _trap_entry first moves to the interrupt stack and calls
+     * trap_schedule() from there. td's frame is already in td->td_tf, so
+     * nothing on its stack is needed again.
+     */
+    if (!(tf->sstatus & SSTATUS_SPP))
+        return NULL;
+    return trap_schedule();
+}
+
+/* Pick the next task after the current one left RUNNING and return the frame to
+ * restore. Runs on the interrupt stack: called from trap_dispatch() for an
+ * S-mode trap, and from _trap_entry after it left a U-mode task's kernel stack.
+ * __used: the asm caller is invisible to the compiler and linker GC.
+ */
+__used struct trap_frame *trap_schedule(void)
+{
+    struct pcpu *pc = get_pcpu();
+    struct sched_task *next = sched_schedule(pc->curthread);
     pc->trap_nest--;
     return &next->td_tf;
 }

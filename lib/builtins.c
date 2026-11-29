@@ -1,16 +1,16 @@
-/* Self-contained replacements for the libgcc helpers GCC emits at
- * -march=rv64imac_zicsr -mabi=lp64. Single-multilib prebuilt toolchains
- * (e.g. riscv-collab/riscv-gnu-toolchain elf releases) ship libgcc.a only
- * in their default ABI -- typically rv64gc/lp64d -- which the linker then
- * refuses to link into a soft-float kernel. Providing the helpers here
- * leaves libgcc.a on the link line as an empty fallback: nothing is pulled
- * in, no ABI mismatch can occur.
+/*
+ * Self-contained replacements for the libgcc helpers GCC emits at
+ * -march=rv64imac_zicsr -mabi=lp64. Single-multilib prebuilt toolchains (e.g.
+ * riscv-collab/riscv-gnu-toolchain elf releases) ship libgcc.a only in their
+ * default ABI -- typically rv64gc/lp64d -- which the linker then refuses to
+ * link into a soft-float kernel. Providing the helpers here leaves libgcc.a on
+ * the link line as an empty fallback: nothing is pulled in, no ABI mismatch can
+ * occur.
  *
- * Implementations follow libgcc2.c semantics; correctness over speed
- * because callers are __builtin_clz / __builtin_bswap{16,32,64}, not hot
- * paths.  When Zbb is enabled GCC inlines the instruction and these are
- * dead code -- left in to keep the kernel link self-contained regardless
- * of march.
+ * Implementations follow libgcc2.c semantics; correctness over speed because
+ * callers are __builtin_clz / __builtin_bswap{16,32,64}, not hot paths. When
+ * Zbb is enabled GCC inlines the instruction and these are dead code -- left in
+ * to keep the kernel link self-contained regardless of march.
  */
 
 typedef unsigned int u32;

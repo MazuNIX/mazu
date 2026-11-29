@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Structured event log (KTRACE) - kernel support file.
+/*
+ * Structured event log (KTRACE) - kernel support file.
  *
- * The KTRACE macro is header-only (include/mazu/eventlog.h).
- * This file exists solely to host the selftest.
+ * The KTRACE macro is header-only (include/mazu/eventlog.h). This file exists
+ * solely to host the selftest.
  */
 
 #include <mazu/eventlog.h>

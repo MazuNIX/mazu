@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* posix_spawn file actions and spawn attributes.
+/*
+ * posix_spawn file actions and spawn attributes.
  *
- * Executes file actions (open/close/dup2) in the child's FD table before
- * the child is enqueued. The child already holds its inherited parent FD
- * snapshot at this point, so ordered mutations are resolved entirely against
- * the child-local table. All mutations hold the child's fd_lock. The child
- * is in EMBRYO state during this phase - not yet visible to
- * other tasks or harts.
+ * Executes file actions (open/close/dup2) in the child's FD table before the
+ * child is enqueued. The child already holds its inherited parent FD snapshot
+ * at this point, so ordered mutations are resolved entirely against the
+ * child-local table. All mutations hold the child's fd_lock. The child is in
+ * EMBRYO state during this phase - not yet visible to other tasks or harts.
  */
 
 #include <mazu/cap.h>
@@ -26,6 +26,7 @@ static i32 fa_open(struct proc *child, i32 fd, char *kpath, sz pathlen)
     if (st.is_error)
         return -(i32) st.code;
     struct vfs_stat vstat = result_vfs_stat_checked(st);
+
     /* Permit GRANT on supervisor-opened FDs explicitly flagged for delegation.
      * SPAWN_FA_OPEN is exactly that path: the parent is configuring the child's
      * FD table at spawn time, so the minted cap carries GRANT and preserves the
@@ -65,8 +66,8 @@ static i32 fa_dup2(struct proc *child, i32 oldfd, i32 newfd)
     return rc < 0 ? rc : 0;
 }
 
-/* Actions execute in caller order, matching posix_spawn semantics, against
- * the child's already-inherited FD table.
+/* Actions execute in caller order, matching posix_spawn semantics, against the
+ * child's already-inherited FD table.
  */
 i32 spawn_apply_file_actions(struct proc *child,
                              const struct spawn_file_action *actions,
@@ -77,8 +78,8 @@ i32 spawn_apply_file_actions(struct proc *child,
     if (count > SPAWN_FA_MAX)
         return -(i32) EINVAL;
 
-    /* Validate all entries up front so a malformed action late in the
-     * list fails before any side effect lands on the child.
+    /* Validate all entries up front so a malformed action late in the list
+     * fails before any side effect lands on the child.
      */
     for (sz i = 0; i < count; i++) {
         const struct spawn_file_action *fa = &actions[i];

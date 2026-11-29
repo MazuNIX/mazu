@@ -338,8 +338,9 @@ static i32 selftest_proc_slot_reuse(void)
     /* Can allocate again in that slot. */
     struct proc *reused = proc_alloc();
     assert(reused);
-    /* The allocator may or may not give us the same slot, but the table
-     * should have capacity.
+
+    /* The allocator may or may not give us the same slot, but the table should
+     * have capacity.
      */
     proc_free(reused);
 
@@ -390,15 +391,15 @@ static i32 selftest_proc_count_children(void)
 }
 DEFINE_SELFTEST(proc_count_children, selftest_proc_count_children);
 
-/* Verify the bounded per-process task list: a fresh proc has zero tasks
- * and no leader, attach + detach round-trip preserves invariants, the
- * list rejects overflow, and the leader accessor matches.  Today
- * PROC_THREAD_MAX is 1; the test still exercises the second-attach path
- * to lock the bound in for future-proofing.
+/* Verify the bounded per-process task list: a fresh proc has zero tasks and no
+ * leader, attach + detach round-trip preserves invariants, the list rejects
+ * overflow, and the leader accessor matches. Today PROC_THREAD_MAX is 1; the
+ * test still exercises the second-attach path to lock the bound in for
+ * future-proofing.
  *
- * The dummies are heap-allocated rather than stack-allocated because
- * struct sched_task carries an embedded kernel stack and guard page;
- * two of them on the test task's stack would overflow it.
+ * The dummies are heap-allocated rather than stack-allocated because struct
+ * sched_task carries an embedded kernel stack and guard page; two of them on
+ * the test task's stack would overflow it.
  */
 static i32 selftest_proc_task_list(void)
 {
@@ -406,10 +407,10 @@ static i32 selftest_proc_task_list(void)
     assert(p);
     assert(p->n_tasks == 0);
     assert(proc_thread_group_leader(p) == NULL);
-    /* Transition to RUNNING so proc_reserve_thread_slot accepts the
-     * proc; that helper rejects EMBRYO / ZOMBIE / FREE intentionally
-     * to prevent reservations against half-constructed or exiting
-     * processes.
+
+    /* Transition to RUNNING so proc_reserve_thread_slot accepts the proc; that
+     * helper rejects EMBRYO / ZOMBIE / FREE intentionally to prevent
+     * reservations against half-constructed or exiting processes.
      */
     proc_set_state(p, PROC_STATE_RUNNING);
 
@@ -436,9 +437,9 @@ static i32 selftest_proc_task_list(void)
     assert(p->n_tasks == 1);
     assert(proc_thread_group_leader(p) == dummy_a);
 
-    /* Subsequent attaches (n_tasks > 0) require a slot reservation
-     * first. proc_reserve_thread_slot picks the lowest free slot under
-     * lock; proc_attach_task_slot consumes that reservation.
+    /* Subsequent attaches (n_tasks > 0) require a slot reservation first.
+     * proc_reserve_thread_slot picks the lowest free slot under lock;
+     * proc_attach_task_slot consumes that reservation.
      */
     u8 slot = PROC_THREAD_MAX;
     flags = proc_table_lock_irqsave();
@@ -454,8 +455,8 @@ static i32 selftest_proc_task_list(void)
     assert(p->n_tasks == 2);
     assert(proc_thread_group_leader(p) == dummy_a);
 
-    /* Detach the leader; dummy_b is still attached. proc_thread_group_
-     * leader migrates to the next live slot.
+    /* Detach the leader; dummy_b is still attached. proc_thread_group_ leader
+     * migrates to the next live slot.
      */
     dummy_a->proc = p;
     flags = proc_table_lock_irqsave();
@@ -476,9 +477,9 @@ static i32 selftest_proc_task_list(void)
     proc_table_unlock_irqrestore(flags);
     assert(p->n_tasks == 0);
 
-    /* Re-attach after detach: the slot must be reusable.  Verifies the
-     * detach path leaves leader_idx in a state where the next attach
-     * picks the freed slot back up.
+    /* Re-attach after detach: the slot must be reusable. Verifies the detach
+     * path leaves leader_idx in a state where the next attach picks the freed
+     * slot back up.
      */
     flags = proc_table_lock_irqsave();
     ok = proc_attach_task(p, dummy_b);

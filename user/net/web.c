@@ -26,30 +26,30 @@
 
 /* Per-connection resource limits (Task 9y).
  *
- * Limit                     Value   Rejection
- * -------------------------+-------+----------------------------------
- * WEB_MAX_REQUEST_HEADER    8192    431 Request Header Fields Too Large
- * WEB_MAX_REQUEST_PATH      2048    414 URI Too Long
- * WEB_SHELL_POST_BODY_MAX   4096    413 Request Entity Too Large
- * WEB_REQUEST_TIMEOUT_MS    5000    400 Bad Request (header/body timeout)
- * WEB_KEEPALIVE_TIMEOUT_MS  30000   silent close (idle keep-alive)
- * WEB_MAX_CONNS             16      connection rejected (slots full)
- * WEB_MAX_RESPONSE_SIZE     4 MiB   507 Insufficient Storage
- * WS_MAX_FRAME_PAYLOAD      4096    CLOSE 1009 Message Too Big
+ *   Limit                     Value   Rejection
+ *   -------------------------+-------+----------------------------------
+ *   WEB_MAX_REQUEST_HEADER    8192    431 Request Header Fields Too Large
+ *   WEB_MAX_REQUEST_PATH      2048    414 URI Too Long
+ *   WEB_SHELL_POST_BODY_MAX   4096    413 Request Entity Too Large
+ *   WEB_REQUEST_TIMEOUT_MS    5000    400 Bad Request (header/body timeout)
+ *   WEB_KEEPALIVE_TIMEOUT_MS  30000   silent close (idle keep-alive)
+ *   WEB_MAX_CONNS             16      connection rejected (slots full)
+ *   WEB_MAX_RESPONSE_SIZE     4 MiB   507 Insufficient Storage
+ *   WS_MAX_FRAME_PAYLOAD      4096    CLOSE 1009 Message Too Big
  *
  * When all slots are taken, web_conn_alloc evicts the oldest truly idle
  * keep-alive slot rather than rejecting, so a browser holding several
  * keep-alive sockets across page navigations is not held off for the full
- * keep-alive grace period.  The web_server struct that owns conns[] is
- * declared static inside web_listen (not on the 16 KiB task stack) so the
- * slot count can be raised without colliding with deep request-handler
- * paths (e.g. shell spawn -> proc_load_flat -> buddy_alloc -> printk).
+ * keep-alive grace period. The web_server struct that owns conns[] is declared
+ * static inside web_listen (not on the 16 KiB task stack) so the slot count can
+ * be raised without colliding with deep request-handler paths (e.g. shell spawn
+ * -> proc_load_flat -> buddy_alloc -> printk).
  *
- * Logging on rejection is currently inconsistent: connection-slot
- * exhaustion uses pr_warn, malformed HTTP uses pr_info, and the body /
- * response-size limits are silent.  Log flooding is bounded by
- * WEB_MAX_CONNS (16 slots) and the TCP layer's per-source-IP connection
- * limit (TCP_MAX_CONNS_PER_IP = 32 in kernel/net/tcp.c).
+ * Logging on rejection is currently inconsistent: connection-slot exhaustion
+ * uses pr_warn, malformed HTTP uses pr_info, and the body / response-size
+ * limits are silent. Log flooding is bounded by WEB_MAX_CONNS (16 slots) and
+ * the TCP layer's per-source-IP connection limit (TCP_MAX_CONNS_PER_IP = 32 in
+ * kernel/net/tcp.c).
  */
 
 /* HTTP request parsing and response creation */
@@ -164,7 +164,7 @@ static enum http_content_type http_get_content_type_from_extension(
 }
 
 /* URL normalization
-
+ *
  * Maximum request path length (Task 30). Paths longer than this return 414.
  */
 #define WEB_MAX_REQUEST_PATH 2048
@@ -223,8 +223,8 @@ static struct str percent_decode(struct str src, struct arena *tmp)
     return str_new(dec, dlen);
 }
 
-/* Look up the value of an HTTP header case-insensitively.
- * Searches only within the header section (before \r\n\r\n).
+/* Look up the value of an HTTP header case-insensitively. Searches only within
+ * the header section (before \r\n\r\n).
  * Returns an empty str if the header is not present.
  */
 static struct str http_header_value(struct str request_data, struct str name)
@@ -293,11 +293,11 @@ static bool http_header_has_token(struct str request_data,
 }
 
 /* Normalize a URI path per RFC 3986 §5.2.4 and the security rules below.
- *  - Rejects incomplete % sequences → returns false.
- *  - Rejects %00 (null byte), %2f/%2F (encoded '/'), %5c/%5C (encoded '\')
+ * - Rejects incomplete % sequences → returns false.
+ * - Rejects %00 (null byte), %2f/%2F (encoded '/'), %5c/%5C (encoded '\')
  *    → returns false.  These are forbidden regardless of case.
- *  - Decodes all other valid percent-encoded octets.
- *  - Collapses dot segments (. and ..) in-place after decoding.
+ * - Decodes all other valid percent-encoded octets.
+ * - Collapses dot segments (. and ..) in-place after decoding.
  *
  * Writes the normalized path into 'out[0..out_cap]' and sets '*out_len'.
  * Returns true on success, false on malformed/dangerous input.
@@ -329,8 +329,8 @@ static bool http_normalize_path(struct str path,
         }
     }
 
-    /* Pass 2: dot-segment removal (RFC 3986 §5.2.4) directly on dec[0..d].
-     * Uses two indices: r (read) and w (write). w <= r always.
+    /* Pass 2: dot-segment removal (RFC 3986 §5.2.4) directly on dec[0..d]. Uses
+     * two indices: r (read) and w (write). w <= r always.
      */
     sz w = 0; /* write cursor */
     sz r = 0; /* read cursor  */
@@ -648,9 +648,9 @@ static struct result http_build_response(enum http_status status,
     if (res.is_error)
         return res;
 
-    /* Inject Cache-Control: no-store for all non-static responses.
-     * Retract the blank line that terminates the header, append the
-     * directive, then re-add the blank line before the body.
+    /* Inject Cache-Control: no-store for all non-static responses. Retract the
+     * blank line that terminates the header, append the directive, then re-add
+     * the blank line before the body.
      */
     assert(response_buf->len >= 2);
     response_buf->len -= 2; /* remove trailing \r\n */
@@ -679,10 +679,10 @@ static struct result web_respond(struct tcp_conn *conn,
 
 /* Chunked transfer encoding helpers.
  *
- * http_build_chunked_header() sends response headers with
- * Transfer-Encoding: chunked (no Content-Length).
- * web_send_chunk() sends a single chunk: hex-length CRLF data CRLF.
- * web_end_chunked() sends the terminating 0-length chunk.
+ * http_build_chunked_header() sends response headers with Transfer-Encoding:
+ * chunked (no Content-Length). web_send_chunk() sends a single chunk:
+ * hex-length CRLF data CRLF. web_end_chunked() sends the terminating 0-length
+ * chunk.
  */
 static struct result http_build_chunked_header(enum http_status status,
                                                enum http_content_type ctype,
@@ -771,9 +771,9 @@ static struct str etag_format(u32 etag, char buf[10])
     return str_new(buf, 10);
 }
 
-/* Build a minimal HTTP 304 Not Modified response (no body) including the
- * ETag header so clients can update their cached copy's validator.
- * Used by http_serve_file() for conditional GET (Task 32).
+/* Build a minimal HTTP 304 Not Modified response (no body) including the ETag
+ * header so clients can update their cached copy's validator. Used by
+ * http_serve_file() for conditional GET (Task 32).
  */
 static struct result http_build_304(u32 etag,
                                     bool keep_alive,
@@ -881,7 +881,7 @@ static struct result http_serve_file(struct ram_fs_node *root,
     }
 
     /* Task 29: normalize path (percent-decode + dot-segment collapse + reject
-     * forbidden encodings).  The normalized result replaces path.
+     * forbidden encodings). The normalized result replaces path.
      */
     sz norm_len = 0;
     if (!http_normalize_path(path, norm_buf, norm_cap, &norm_len)) {
@@ -947,18 +947,18 @@ static struct result http_serve_file(struct ram_fs_node *root,
         http_get_content_type_from_extension(extension);
     struct byte_view body = byte_view_from_buf(file_node->data);
 
-    /* Zero-copy optimization (P2.9f): build headers into response_buf
-     * but pass file body as a separate byte_view referencing ramfs data
-     * directly.  The send state machine transmits headers first, then
-     * the file body without an intermediate memcpy.
+    /* Zero-copy optimization (P2.9f): build headers into response_buf but pass
+     * file body as a separate byte_view referencing ramfs data directly. The
+     * send state machine transmits headers first, then the file body without an
+     * intermediate memcpy.
      */
     struct result res = http_build_header(HTTP_STATUS_OK, content_type,
                                           body.len, keep_alive, response_buf);
     if (res.is_error)
         return res;
 
-    /* Retract the trailing \r\n to append ETag and Cache-Control,
-     * then re-close the headers.
+    /* Retract the trailing \r\n to append ETag and Cache-Control, then re-close
+     * the headers.
      */
     assert(response_buf->len >= 2);
     response_buf->len -= 2;
@@ -1017,9 +1017,9 @@ static struct result http_serve_stats(bool keep_alive,
 }
 
 /* Query string and body helpers
-
+ *
  * Split path at '?', returning the path component and writing the query string
- * (everything after '?') to *query_out.  If there is no '?', *query_out is an
+ * (everything after '?') to *query_out. If there is no '?', *query_out is an
  * empty string.
  */
 static struct str http_split_path_query(struct str path_with_query,
@@ -1065,8 +1065,9 @@ static bool http_parse_u32(struct str s, u32 *out)
     return true;
 }
 
-/* Find the value of 'key' in a query string like "sid=1&from=42". Returns empty
- * string if the key is not present.
+/* Find the value of 'key' in a query string like "sid=1&from=42".
+ *
+ * Returns empty string if the key is not present.
  */
 static struct str http_query_get_param(struct str query, struct str key)
 {
@@ -1099,9 +1100,9 @@ static struct str http_query_get_param(struct str query, struct str key)
     return str_new(NULL, 0);
 }
 
-/* Return the value of "Content-Length:" from the HTTP headers, or 0.
- * Uses http_header_value which already does case-insensitive search
- * clamped to the header section (before \r\n\r\n).
+/* Return the value of "Content-Length:" from the HTTP headers, or 0. Uses
+ * http_header_value which already does case-insensitive search clamped to the
+ * header section (before \r\n\r\n).
  */
 static bool http_parse_content_length(struct str request_data, sz *out_len)
 {
@@ -1170,8 +1171,8 @@ static void shell_append_output_since(struct shell_session *sess,
     }
 }
 
-/* GET  /api/shell/in?sid=<id>             - create session, returns
- * "tok=<token>\n" POST /api/shell/in?sid=<id>&tok=<token>   body = command text
+/* GET /api/shell/in?sid=<id> - create session, returns "tok=<token>\n" POST
+ * /api/shell/in?sid=<id>&tok=<token> body = command text
  */
 static struct result http_serve_shell_in(struct str query,
                                          struct str body,
@@ -1333,9 +1334,8 @@ static void debug_task_cb(struct sched_task_info info, void *ctx_ptr)
         (u64) (uptr) info.callback);
 }
 
-/* Serve a live kernel introspection page (Task 34).
- * Reports: task list, TCP pool stats, kvalloc free pages.
- * No heap allocations beyond the arena.
+/* Serve a live kernel introspection page (Task 34). Reports: task list, TCP
+ * pool stats, kvalloc free pages. No heap allocations beyond the arena.
  */
 static struct result http_serve_debug(bool keep_alive,
                                       struct byte_buf *response_buf,
@@ -1600,9 +1600,9 @@ static struct result http_serve_api_klog(bool keep_alive,
     char *log_data = arena_alloc(&tmp, KLOG_SIZE);
     sz log_len = klog_peek(log_data, KLOG_SIZE);
 
-    /* Build JSON: {"dropped":<N>,"log":"<escaped>"}
-     * Worst-case expansion: control chars → \u00XX (6 bytes each),
-     * plus quotes, "dropped" prefix, and closing brace.
+    /* Build JSON: {"dropped":<N>,"log":"<escaped>"} Worst-case expansion:
+     * control chars → \u00XX (6 bytes each), plus quotes, "dropped" prefix, and
+     * closing brace.
      */
     struct str_buf sbuf = str_buf_from_arena(&tmp, KLOG_SIZE * 6 + 256);
     fmt(&sbuf, STR("{\"dropped\":%lu,\"log\":"), klog_dropped());
@@ -1621,8 +1621,8 @@ static struct result http_serve_api_klog(bool keep_alive,
 
 #endif /* CONFIG_WEB_TELEMETRY */
 
-/* /api/fs/read?path=X - file content as text/plain.
- * Capped at 256 KiB to avoid arena exhaustion.
+/* /api/fs/read?path=X - file content as text/plain. Capped at 256 KiB to avoid
+ * arena exhaustion.
  */
 
 #define VFS_READ_MAX ((sz) 256 * 1024)
@@ -1824,6 +1824,7 @@ static struct result http_handle_request(struct ram_fs_node *root,
         struct str body = str_new(NULL, 0);
         if (req.method == HTTP_METHOD_POST) {
             body = http_get_body(request_data);
+
             /* Clamp body to Content-Length so pipelined bytes from the next
              * request on a keep-alive connection are not consumed as body.
              */
@@ -1879,9 +1880,8 @@ static struct result http_handle_request(struct ram_fs_node *root,
     }
 #endif
 
-    /* RFC 7231 §4: static file handler only supports GET.
-     * POST with If-None-Match would otherwise incorrectly return 304 instead of
-     * 412.
+    /* RFC 7231 §4: static file handler only supports GET. POST with
+     * If-None-Match would otherwise incorrectly return 304 instead of 412.
      */
     if (req.method != HTTP_METHOD_GET)
         return http_build_response(HTTP_STATUS_METHOD_NOT_ALLOWED,
@@ -1893,8 +1893,8 @@ static struct result http_handle_request(struct ram_fs_node *root,
     struct str if_none_match = http_header_value(request_data, STR("If-None-"
                                                                    "Match"));
 
-    /* Allocate scratch buffer for URL normalization (Task 29).
-     * Size is WEB_MAX_REQUEST_PATH + 1 to allow writing '\0' for safety.
+    /* Allocate scratch buffer for URL normalization (Task 29). Size is
+     * WEB_MAX_REQUEST_PATH + 1 to allow writing '\0' for safety.
      */
     char *norm_buf = arena_alloc(&tmp, WEB_MAX_REQUEST_PATH + 1);
 
@@ -1909,7 +1909,7 @@ static bool http_is_complete_header(struct str request_data)
 }
 
 /* Connection handling
-
+ *
  * Explicit header-size cap (item 19): 8 KB is enough for any reasonable
  * request, including large cookie and query-string headers.
  */
@@ -1919,10 +1919,10 @@ static bool http_is_complete_header(struct str request_data)
 /* Per-route POST body cap for shell commands (item 19). */
 #define WEB_SHELL_POST_BODY_MAX 4096
 
-/* Extra arena space per connection beyond WEB_MAX_RESPONSE_SIZE.
- * This covers request parsing, shell output formatting, URL normalization,
- * debug responses, klog formatting, tcp_conn_format scratch space, and small
- * alignment and error-path buffers.
+/* Extra arena space per connection beyond WEB_MAX_RESPONSE_SIZE. This covers
+ * request parsing, shell output formatting, URL normalization, debug responses,
+ * klog formatting, tcp_conn_format scratch space, and small alignment and
+ * error-path buffers.
  */
 #if CONFIG_WEB_TELEMETRY
 /* /api/klog allocates KLOG_SIZE (peek) + KLOG_SIZE*6+256 (JSON escape). */
@@ -1939,8 +1939,8 @@ static bool http_is_complete_header(struct str request_data)
 #define WEB_MAX_CONNS 16
 #define WEB_KEEPALIVE_TIMEOUT_MS 30000
 
-/* Poll the TCP module for newly received data and store it in 'recv_buf'.
- * Used by the WebSocket path which needs a multi-retry polling loop.
+/* Poll the TCP module for newly received data and store it in 'recv_buf'. Used
+ * by the WebSocket path which needs a multi-retry polling loop.
  */
 static struct result_sz web_recv_retry(struct tcp_conn *conn,
                                        struct byte_buf *recv_buf)
@@ -1970,8 +1970,8 @@ static struct result_sz web_recv_retry(struct tcp_conn *conn,
 }
 
 /* Send 'response' over 'conn' without closing the connection.
- * Returns an error if the connection is lost mid-send.
- * Used by the WebSocket path for handshake and frame transmission.
+ * Returns an error if the connection is lost mid-send. Used by the WebSocket
+ * path for handshake and frame transmission.
  */
 static struct result web_respond(struct tcp_conn *conn,
                                  struct byte_view response,
@@ -2074,8 +2074,8 @@ static struct result ws_recv_at_least(struct tcp_conn *conn,
     return (buf->len >= needed) ? result_ok() : result_error(EIO);
 }
 
-/* Receive one complete WebSocket frame into 'frame_buf' and fill 'frame'.
- * The payload bytes inside 'frame_buf' are unmasked in-place.
+/* Receive one complete WebSocket frame into 'frame_buf' and fill 'frame'. The
+ * payload bytes inside 'frame_buf' are unmasked in-place.
  * Returns EMSGSIZE for oversized payloads and EINVAL for protocol violations.
  */
 static struct result ws_frame_recv(struct tcp_conn *conn,
@@ -2232,11 +2232,10 @@ static struct result ws_handshake(struct tcp_conn *conn,
 
 /* Run the WebSocket message loop (WCS_WS_ACTIVE).
  *
- * Control frames: PING → PONG (RFC 6455 §5.5.3); CLOSE → echo + close TCP.
- * Data frames: unfragmented TEXT/BINARY are echoed back.
- * Fragmentation: not supported → CLOSE 1003 Unsupported Data.
- * Oversized frames: CLOSE 1009 Message Too Big.
- * Unknown opcodes: CLOSE 1002 Protocol Error.
+ * Control frames: PING → PONG (RFC 6455 §5.5.3); CLOSE → echo + close TCP. Data
+ * frames: unfragmented TEXT/BINARY are echoed back. Fragmentation: not
+ * supported → CLOSE 1003 Unsupported Data. Oversized frames: CLOSE 1009 Message
+ * Too Big. Unknown opcodes: CLOSE 1002 Protocol Error.
  *
  * Always closes the TCP connection before returning.
  */
@@ -2270,8 +2269,8 @@ static struct result ws_serve(struct tcp_conn *conn, struct arena tmp)
 
         switch (frame.opcode) {
         case WS_OP_PING:
-            /* Must reply with Pong carrying the same payload
-             * (RFC 6455 section 5.5.3).
+            /* Must reply with Pong carrying the same payload (RFC 6455 section
+             * 5.5.3).
              */
             res = ws_frame_send(conn, WS_OP_PONG, frame.payload,
                                 (sz) frame.payload_len, tmp);
@@ -2324,7 +2323,7 @@ static struct result ws_serve(struct tcp_conn *conn, struct arena tmp)
 #endif /* CONFIG_WEBSOCKET */
 
 /* Event-loop multi-connection server
-
+ *
  * Per-connection state machine.
  *
  * Flow:
@@ -2485,9 +2484,9 @@ static void web_conn_reset_keepalive(struct web_conn *wc)
     wc->last_activity_ms = time_current_ms().ms;
 }
 
-/* SSE test endpoint: streams three SSE events in chunked encoding, then
- * closes.  Used by integration tests to validate chunked transfer and
- * Server-Sent Events plumbing.
+/* SSE test endpoint: streams three SSE events in chunked encoding, then closes.
+ * Used by integration tests to validate chunked transfer and Server-Sent Events
+ * plumbing.
  */
 static struct result sse_test_handler(struct tcp_conn *conn, struct arena tmp)
 {
@@ -2570,8 +2569,8 @@ static bool web_step_conn(struct web_server *srv, struct web_conn *wc)
         }
 
         /* Timeout: if no data arrived this is just an idle keep-alive
-         * connection - close it silently.  Only send 400 when partial
-         * header data was received (genuinely broken request).
+         * connection - close it silently. Only send 400 when partial header
+         * data was received (genuinely broken request).
          */
         if (time_current_ms().ms >= wc->deadline_ms) {
             if (wc->recv_buf.len == 0) {
@@ -2605,9 +2604,9 @@ static bool web_step_conn(struct web_server *srv, struct web_conn *wc)
 
         sz n = result_sz_checked(res);
 
-        /* Check if the full POST body has arrived.  Do this BEFORE
-         * inspecting peer_closed: the final data and FIN can arrive
-         * in the same segment, so the body may already be complete.
+        /* Check if the full POST body has arrived. Do this BEFORE inspecting
+         * peer_closed: the final data and FIN can arrive in the same segment,
+         * so the body may already be complete.
          */
         struct str body = http_get_body(str_from_byte_buf(wc->recv_buf));
         if ((sz) body.len >= wc->content_length) {
@@ -2654,8 +2653,8 @@ static bool web_step_conn(struct web_server *srv, struct web_conn *wc)
         }
 #endif
 
-        /* SSE test endpoint: intercept before buffered response path.
-         * Streams directly on the TCP connection (like WebSocket).
+        /* SSE test endpoint: intercept before buffered response path. Streams
+         * directly on the TCP connection (like WebSocket).
          */
         {
             struct http_request sse_peek = http_parse_request(req_str);
@@ -2733,8 +2732,8 @@ static bool web_step_conn(struct web_server *srv, struct web_conn *wc)
 
     case WCS_SEND: {
         /* Two-phase send: response_buf (headers, or full response for API
-         * endpoints) followed by file_body (zero-copy ramfs data, only set
-         * for static file serving).  send_offset spans the combined length.
+         * endpoints) followed by file_body (zero-copy ramfs data, only set for
+         * static file serving). send_offset spans the combined length.
          */
         sz hdr_len = (sz) wc->response_buf.len;
         sz total_len = hdr_len + wc->file_body.len;

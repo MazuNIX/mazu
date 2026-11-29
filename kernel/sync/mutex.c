@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
-/* Priority-inheriting mutex.
+/*
+ * Priority-inheriting mutex.
  *
- * Waiters are kept in descending priority order.  When a task blocks, its
+ * Waiters are kept in descending priority order. When a task blocks, its
  * priority is compared with the owner's; if higher, the owner is boosted. On
  * unlock, the highest-priority waiter (head of the list) receives direct
  * ownership handover (no barging window), and the old owner's priority is
@@ -67,11 +68,11 @@ static u8 pi_mutex_refresh_waiters_locked(struct pi_mutex *mtx,
 }
 
 /* Compute the effective priority for task without touching its td_pi_lock.
- * Caller must hold task->td_pi_lock so the pi_held_mutexes walk does not
- * race with concurrent list mutations from cross-hart lock/unlock paths.
- * The per-mutex top_waiter_prio is loaded relaxed: foreign mutexes update
- * it under their own mtx->lock, and a stale read is transient because the
- * next priority refresh on that mutex will converge.
+ * Caller must hold task->td_pi_lock so the pi_held_mutexes walk does not race
+ * with concurrent list mutations from cross-hart lock/unlock paths. The
+ * per-mutex top_waiter_prio is loaded relaxed: foreign mutexes update it under
+ * their own mtx->lock, and a stale read is transient because the next priority
+ * refresh on that mutex will converge.
  */
 static u8 pi_compute_prio_locked(struct sched_task *task)
 {
@@ -105,9 +106,21 @@ static void pi_clear_wait_dependency(struct sched_task *waiter)
     waiter->td_waiting_on_task = NULL;
 }
 
+/* Mark self, a waiter that is leaving the wait loop, RUNNING again. A grant or
+ * timeout can land while self still runs, between queueing as a waiter and
+ * setting BLOCKED, and then wakes it to READY; self still holds its run-queue
+ * claim, so that wake only has to be undone.
+ */
+static void pi_waiter_resume(struct sched_task *self)
+{
+    enum td_state st = self->state;
+    if (st == TD_STATE_BLOCKED || st == TD_STATE_READY)
+        sched_set_task_state(self, TD_STATE_RUNNING);
+}
+
 static void pi_recompute_prio_locked(struct sched_task *task)
 {
-    task->td_prio = pi_compute_prio_locked(task);
+    sched_set_effective_prio(task, pi_compute_prio_locked(task));
 }
 
 static void pi_recompute_prio(struct sched_task *task)
@@ -136,9 +149,9 @@ void pi_mutex_refresh_prio(struct sched_task *task)
     }
 }
 
-/* Variant called from contexts that already hold the target task's
- * td_pi_lock (currently the futex side after it has finished mutating
- * pi_held_futexes / td_futex_pi_prio under that same lock).
+/* Variant called from contexts that already hold the target task's td_pi_lock
+ * (currently the futex side after it has finished mutating pi_held_futexes /
+ * td_futex_pi_prio under that same lock).
  */
 void pi_mutex_refresh_prio_local(struct sched_task *task)
 {
@@ -203,6 +216,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
     };
     list_init(&w.node);
     DEBUG_ASSERT(!in_interrupt_context());
+    struct sched_task *walked = NULL; /* owner whose chain was last boosted */
 
     for (;;) {
         lockdep_acquire(LOCK_LEVEL_WAITQ);
@@ -217,8 +231,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
                 pi_recompute_prio(owner);
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
-            if (self->state == TD_STATE_BLOCKED)
-                sched_set_task_state(self, TD_STATE_RUNNING);
+            pi_waiter_resume(self);
             spin_unlock_irqrestore(&mtx->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             pi_refresh_owner_chain(owner);
@@ -226,14 +239,15 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
         }
 
         /* Direct handover: unlock or release_all has already transferred
-         * ownership and linked mtx->pi_held into self->pi_held_mutexes
-         * under self's td_pi_lock.  Re-linking is a defensive no-op for
-         * the rare case where a future donor variant skips the link;
-         * take td_pi_lock(self) so the check-and-add is atomic.
+         * ownership and linked mtx->pi_held into self->pi_held_mutexes under
+         * self's td_pi_lock. Re-linking is a defensive no-op for the rare case
+         * where a future donor variant skips the link; take td_pi_lock(self) so
+         * the check-and-add is atomic.
          */
         if (w.granted) {
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
+            pi_waiter_resume(self);
             u64 pf = task_pi_lock(self);
             if (mtx->pi_held.next == &mtx->pi_held)
                 list_add(&self->pi_held_mutexes, &mtx->pi_held);
@@ -256,6 +270,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
             mtx->owner = self;
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
+            pi_waiter_resume(self);
             u64 pf = task_pi_lock(self);
             list_add(&self->pi_held_mutexes, &mtx->pi_held);
             task_pi_unlock(self, pf);
@@ -283,12 +298,22 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
         struct sched_task *owner = mtx->owner;
         if (owner)
             pi_recompute_prio(owner);
+
+        /* Boost the owner's own lock owners while still RUNNING, then recheck
+         * from the top: preempted here, this task is only delayed, whereas once
+         * BLOCKED it would not run again to finish a transitive boost.
+         */
+        if (owner != walked) {
+            spin_unlock_irqrestore(&mtx->lock, flags);
+            lockdep_release(LOCK_LEVEL_WAITQ);
+            pi_refresh_owner_chain(owner);
+            walked = owner;
+            continue;
+        }
         sched_set_task_state(self, TD_STATE_BLOCKED);
         sched_set_block_cleanup(self, pi_mutex_wait_cleanup, &cleanup);
-
         spin_unlock_irqrestore(&mtx->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
-        pi_refresh_owner_chain(owner);
 
         sched_yield_trap();
     }
@@ -350,6 +375,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
     list_init(&w.node);
     callout_init(&tmo);
     DEBUG_ASSERT(!in_interrupt_context());
+    struct sched_task *walked = NULL; /* owner whose chain was last boosted */
 
     for (;;) {
         lockdep_acquire(LOCK_LEVEL_WAITQ);
@@ -359,8 +385,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
         if (w.granted) {
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
-            if (self->state == TD_STATE_BLOCKED)
-                sched_set_task_state(self, TD_STATE_RUNNING);
+            pi_waiter_resume(self);
             u64 pf = task_pi_lock(self);
             if (mtx->pi_held.next == &mtx->pi_held)
                 list_add(&self->pi_held_mutexes, &mtx->pi_held);
@@ -378,8 +403,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
                 pi_recompute_prio(owner);
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
-            if (self->state == TD_STATE_BLOCKED)
-                sched_set_task_state(self, TD_STATE_RUNNING);
+            pi_waiter_resume(self);
             spin_unlock_irqrestore(&mtx->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             callout_cancel_sync(&tmo);
@@ -389,8 +413,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
         if (tctx.timed_out) {
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
-            if (self->state == TD_STATE_BLOCKED)
-                sched_set_task_state(self, TD_STATE_RUNNING);
+            pi_waiter_resume(self);
             spin_unlock_irqrestore(&mtx->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             callout_cancel_sync(&tmo);
@@ -407,8 +430,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
             mtx->owner = self;
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
-            if (self->state == TD_STATE_BLOCKED)
-                sched_set_task_state(self, TD_STATE_RUNNING);
+            pi_waiter_resume(self);
             u64 pf = task_pi_lock(self);
             list_add(&self->pi_held_mutexes, &mtx->pi_held);
             task_pi_unlock(self, pf);
@@ -438,12 +460,22 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
         struct sched_task *owner = mtx->owner;
         if (owner)
             pi_recompute_prio(owner);
+
+        /* Boost the owner's own lock owners while still RUNNING, then recheck
+         * from the top: preempted here, this task is only delayed, whereas once
+         * BLOCKED it would not run again to finish a transitive boost.
+         */
+        if (owner != walked) {
+            spin_unlock_irqrestore(&mtx->lock, flags);
+            lockdep_release(LOCK_LEVEL_WAITQ);
+            pi_refresh_owner_chain(owner);
+            walked = owner;
+            continue;
+        }
         sched_set_task_state(self, TD_STATE_BLOCKED);
         sched_set_block_cleanup(self, pi_mutex_wait_cleanup, &cleanup);
-
         spin_unlock_irqrestore(&mtx->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
-        pi_refresh_owner_chain(owner);
 
         sched_yield_trap();
     }
@@ -478,15 +510,15 @@ void pi_mutex_unlock(struct pi_mutex *mtx)
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&mtx->lock);
 
-    /* Check ownership under the lock so unlock stays serialized with
-     * concurrent lockers and wakeups on other harts.
+    /* Check ownership under the lock so unlock stays serialized with concurrent
+     * lockers and wakeups on other harts.
      */
     ALWAYS_ASSERT(mtx->owner == self);
 
     /* Remove this mutex from the owner's held chain before recomputing
-     * priority.  This mutex's waiters should no longer influence old owner's
-     * boost level.  td_pi_lock(self) covers the list mutation and the
-     * subsequent recompute as a single atomic step.
+     * priority. This mutex's waiters should no longer influence old owner's
+     * boost level. td_pi_lock(self) covers the list mutation and the subsequent
+     * recompute as a single atomic step.
      */
     u64 spf = task_pi_lock(self);
     list_del_init(&mtx->pi_held);
@@ -514,10 +546,11 @@ void pi_mutex_unlock(struct pi_mutex *mtx)
 
     mtx->owner = w->task;
     w->granted = true;
-    /* Link the mutex into the new owner's pi_held_mutexes under mtx->lock
-     * so pi_recompute_prio on the new owner sees remaining waiters
-     * immediately, with no window between wake and the lock path resuming.
-     * Hold td_pi_lock(w->task) across both operations.
+
+    /* Link the mutex into the new owner's pi_held_mutexes under mtx->lock so
+     * pi_recompute_prio on the new owner sees remaining waiters immediately,
+     * with no window between wake and the lock path resuming. Hold
+     * td_pi_lock(w->task) across both operations.
      */
     u64 wpf = task_pi_lock(w->task);
     list_add(&w->task->pi_held_mutexes, &mtx->pi_held);
@@ -535,11 +568,11 @@ void pi_mutex_release_all(struct sched_task *task)
     assert(task);
 
     for (;;) {
-        /* Peek the next held mutex under td_pi_lock(task) so the head read
-         * does not race with concurrent walks (e.g. cross-hart priority
-         * recompute) that traverse the same list.  The peek must be
-         * dropped before taking mtx->lock to preserve the documented
-         * lock order (mtx->lock at WAITQ; td_pi_lock is innermost).
+        /* Peek the next held mutex under td_pi_lock(task) so the head read does
+         * not race with concurrent walks (e.g. cross-hart priority recompute)
+         * that traverse the same list. The peek must be dropped before taking
+         * mtx->lock to preserve the documented lock order (mtx->lock at WAITQ,
+         * then td_pi_lock, then the run-queue locks).
          */
         u64 pf = task_pi_lock(task);
         if (list_empty(&task->pi_held_mutexes)) {
@@ -574,8 +607,8 @@ void pi_mutex_release_all(struct sched_task *task)
             continue;
         }
 
-        /* Skip waiters that are already terminating — waking them would
-         * revive a task that should stay dead.
+        /* Skip waiters that are already terminating — waking them would revive
+         * a task that should stay dead.
          */
         struct pi_mutex_waiter *w = NULL;
         pi_mutex_refresh_waiters_locked(mtx, &w);

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* Block buffer cache with LRU eviction and ordered flush.
+/*
+ * Block buffer cache with LRU eviction and ordered flush.
  *
- * Each buf holds one 512-byte sector.  On access, the buf moves to
- * the MRU end of the LRU list.  Eviction picks the LRU tail with
- * refcount == 0.  Dirty bufs are written back before eviction.
+ * Each buf holds one 512-byte sector. On access, the buf moves to the MRU end
+ * of the LRU list. Eviction picks the LRU tail with refcount == 0. Dirty bufs
+ * are written back before eviction.
  *
- * bcache_sync() flushes in two passes: data sectors first, then
- * metadata (superblock, bitmap, directory) - providing ordered writes
- * for crash consistency.
+ * bcache_sync() flushes in two passes: data sectors first, then metadata
+ * (superblock, bitmap, directory) - providing ordered writes for crash
+ * consistency.
  */
 
 #include "bcache.h"
@@ -18,7 +19,7 @@
 #include <mazu/string.h>
 
 /* Internal helpers
-
+ *
  * Move buf to MRU position (head of LRU list).
  */
 static void bcache_touch(struct bcache *bc, struct buf *b)

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Virtual filesystem layer.
+/*
+ * Virtual filesystem layer.
  *
- * Routes file operations through a mount table using longest-prefix
- * matching.  Each mount point carries a vfs_ops vtable that dispatches
- * to a concrete filesystem (ramfs, sfs, ...).
+ * Routes file operations through a mount table using longest-prefix matching.
+ * Each mount point carries a vfs_ops vtable that dispatches to a concrete
+ * filesystem (ramfs, sfs, ...).
  */
 
 #ifndef MAZU_VFS_H
@@ -17,6 +18,7 @@
 #define VFS_TYPE_FILE 0
 #define VFS_TYPE_DIR 1
 #define VFS_FLAG_RDONLY BIT(0)
+
 /* Backend nodes whose read/write semantics are stream-like rather than
  * positional. Set on synthetic /dev, /proc, /net entries and on real
  * directories. lseek on a NOSEEK descriptor returns ESPIPE.
@@ -90,8 +92,8 @@ struct result vfs_rmdir(struct str path);
 
 typedef struct str (*vfs_name_at_fn)(const void *entries, sz idx);
 
-/* Emit buffered content at offset into a read buffer.
- * Shared by synthetic filesystem read handlers (devfs, netfs, procfs).
+/* Emit buffered content at offset into a read buffer. Shared by synthetic
+ * filesystem read handlers (devfs, netfs, procfs).
  */
 static inline struct result_sz vfs_synth_read(struct byte_buf *buf,
                                               struct str content,

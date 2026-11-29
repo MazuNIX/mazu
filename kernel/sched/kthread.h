@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel thread framework.
+/*
+ * Kernel thread framework.
  *
  * Replaces ad-hoc task spawning with managed lifecycle:
  *   kthread_create  - allocate kthread, spawn scheduler task
  *   kthread_stop    - request stop, wait for exit, return result
  *   kthread_should_stop - polled by the thread function
  *
- * Lifetime: kthread struct is freed only by kthread_stop (or leaked
- * if nobody calls stop).  The entry wrapper never frees it.
+ * Lifetime: kthread struct is freed only by kthread_stop (or leaked if nobody
+ * calls stop). The entry wrapper never frees it.
  */
 
 #ifndef MAZU_KTHREAD_H

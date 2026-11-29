@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Efficient buffer for constructing packets to be sent over the network.
+/*
+ * Efficient buffer for constructing packets to be sent over the network.
  *
  * Protocol layers prepend headers as a packet moves down the stack. send_buf
- * lets each layer write its own header once, then assemble the final payload
- * in reverse part order at the end.
+ * lets each layer write its own header once, then assemble the final payload in
+ * reverse part order at the end.
  *
  * Flow:
  *

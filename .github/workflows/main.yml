@@ -6,7 +6,7 @@
 # at runtime.
 #
 # Jobs (5 parallel streams):
-#   format               : clang-format-22 conformance.
+#   format               : commentflow + clang-format-22 conformance.
 #   analysis             : trailing newline, security grep, cppcheck.
 #   analyze              : full 'make analyze' pipeline (clang static analyzer +
 #                          clang-tidy + cppcheck via compile_commands.json from
@@ -52,9 +52,12 @@ env:
   # .ci/qemu.txt; Ubuntu 24.04's stock 8.2.2 has a TCG rv64 SMP hart-wfi wakeup
   # miss that wedges the barrier selftest, so we build something newer.
   QEMU_PREFIX: ${{ github.workspace }}/.cache/qemu
+  # Pinned commentflow commit for the format job; bump deliberately, since a
+  # new commentflow can reflow comments differently.
+  COMMENTFLOW_COMMIT: c11e22cdbc78e225577e1c7b6807fc992eefa735
 
 jobs:
-  # ---- clang-format-22 conformance ----
+  # ---- commentflow + clang-format-22 conformance ----
   format:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -104,10 +107,31 @@ jobs:
           sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-cache" clang-format-22
           clang-format-22 --version
 
-      - name: Code formatting (clang-format-22)
+      - name: Cache commentflow
+        id: cf-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/commentflow
+          key: commentflow-${{ runner.os }}-${{ env.COMMENTFLOW_COMMIT }}
+
+      - name: Checkout commentflow (pinned commit)
+        if: steps.cf-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: sysprog21/commentflow
+          ref: ${{ env.COMMENTFLOW_COMMIT }}
+          path: .cache/commentflow-src
+
+      - name: Build commentflow
+        if: steps.cf-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo build --release --locked --manifest-path .cache/commentflow-src/Cargo.toml
+          install -D -m 0755 .cache/commentflow-src/target/release/commentflow ~/.cache/commentflow/commentflow
+
+      - name: Comment shape and code formatting (commentflow + clang-format-22)
         env:
           CLANG_FORMAT: clang-format-22
-        run: .ci/check-format.sh
+        run: COMMENTFLOW="$HOME/.cache/commentflow/commentflow" .ci/check-format.sh
 
   # ---- Lightweight static analysis (no LLVM dependency) ----
   analysis:

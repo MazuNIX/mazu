@@ -108,10 +108,11 @@ static i32 test_posix_timer_stale_owner_generation(void)
     SELFTEST_ASSERT(reused, 4);
     SELFTEST_ASSERT(reused == owner, 5);
     proc_set_state(reused, PROC_STATE_RUNNING);
-    /* No task is attached to the reused proc here, so the per-thread
-     * pending mask is unreachable. timer_expiry_fn looking up the
-     * thread-group leader will get NULL, so no overrun is counted and
-     * no signal is delivered. Verify by checking !t->armed below.
+
+    /* No task is attached to the reused proc here, so the per-thread pending
+     * mask is unreachable. timer_expiry_fn looking up the thread-group leader
+     * will get NULL, so no overrun is counted and no signal is delivered.
+     * Verify by checking !t->armed below.
      */
 
     t->armed = true;

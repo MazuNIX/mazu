@@ -275,9 +275,12 @@ menu "Memory Layout"
 
     config KERN_DYN_LEN
         hex "Dynamic memory region length"
-        default 0x3fe00000
+        default 0x3f000000
         help
-          ~990 MB dynamic region within 1 GB DRAM.
+          Dynamic region length. The default runs from KERN_DYN_PADDR
+          (0x81000000) to the 1 GB DRAM end of QEMU virt (0xc0000000).
+          paging_init also clamps the region to the DRAM size in the FDT
+          and stops it below the DTB, so a larger value is safe but wasted.
 endmenu
 
 menu "Build Options"

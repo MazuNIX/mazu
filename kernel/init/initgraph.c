@@ -1,18 +1,17 @@
 /* SPDX-License-Identifier: MIT */
-/* DAG-based init system - topological sort engine.
+/*
+ * DAG-based init system - topological sort engine.
  *
- * Uses Kahn's algorithm over initgraph_task descriptors collected by the
- * linker into the .initgraph section.  All working storage is in BSS.
- * no heap allocation is needed (this runs before the allocator in some
- * configurations).
+ * Uses Kahn's algorithm over initgraph_task descriptors collected by the linker
+ * into the .initgraph section. All working storage is in BSS. no heap
+ * allocation is needed (this runs before the allocator in some configurations).
  *
- * The graph is bipartite: tasks and stages.  A task with
- * INIT_ENTAILS(stage) has an edge task -> stage; a task with
- * INIT_REQUIRES(stage) has an edge stage -> task.  This is flattened into
- * a task-to-task dependency: for every pair (provider, consumer) where
- * provider entails stage S and consumer requires stage S, consumer
- * depends on provider.  Kahn's algorithm then yields a valid execution
- * order.
+ * The graph is bipartite: tasks and stages. A task with INIT_ENTAILS(stage) has
+ * an edge task -> stage; a task with INIT_REQUIRES(stage) has an edge stage ->
+ * task. This is flattened into a task-to-task dependency: for every pair
+ * (provider, consumer) where provider entails stage S and consumer requires
+ * stage S, consumer depends on provider. Kahn's algorithm then yields a valid
+ * execution order.
  */
 
 #include <mazu/assert.h>
@@ -28,8 +27,8 @@ extern const struct initgraph_task __initgraph_end[];
 static u16 in_degree[INITGRAPH_MAX_TASKS];
 static u16 queue[INITGRAPH_MAX_TASKS];
 
-/* For each stage, track which tasks entail it and how many.
- * A stage is "satisfied" when all providers have executed.
+/* For each stage, track which tasks entail it and how many. A stage is
+ * "satisfied" when all providers have executed.
  */
 struct stage_providers {
     u8 task_idx[INITGRAPH_MAX_TASKS]; /* indices of provider tasks */
@@ -84,9 +83,9 @@ void initgraph_run(u32 lifecycle_flag)
         }
     }
 
-    /* Compute in-degree for each active task.
-     * For each active task that requires stage S, add an edge from every
-     * active provider of S to this task.
+    /* Compute in-degree for each active task. For each active task that
+     * requires stage S, add an edge from every active provider of S to this
+     * task.
      */
     for (u16 ai = 0; ai < n_active; ai++)
         in_degree[ai] = 0;
@@ -125,8 +124,8 @@ void initgraph_run(u32 lifecycle_flag)
         t->fn(lifecycle_flag);
         executed++;
 
-        /* For each stage this task entails, decrement in-degree of all
-         * tasks that require that stage.
+        /* For each stage this task entails, decrement in-degree of all tasks
+         * that require that stage.
          */
         for (u16 e = 0; e < 2; e++) {
             u8 stage = t->entails[e];
@@ -146,8 +145,8 @@ void initgraph_run(u32 lifecycle_flag)
         }
     }
 
-    /* Cycle detection: if any active task still has in_degree > 0, the
-     * graph contains a cycle.  Report the first offender and halt.
+    /* Cycle detection: if any active task still has in_degree > 0, the graph
+     * contains a cycle. Report the first offender and halt.
      */
     if (executed != n_active) {
         for (u16 ai = 0; ai < n_active; ai++) {

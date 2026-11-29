@@ -8,10 +8,10 @@ static volatile i32 hook_test_secondary_only_count;
 static volatile i32 hook_test_order[4];
 static volatile i32 hook_test_order_idx;
 
-/* Test stages for ordering: "core" runs before "late".
- * Reuses INITGRAPH_STAGE_SCHED as the barrier between them - the
- * "core" task entails SCHED, the "late" task requires SCHED.  This
- * mirrors the old INIT_LEVEL_CORE < INIT_LEVEL_LATE ordering.
+/* Test stages for ordering: "core" runs before "late". Reuses
+ * INITGRAPH_STAGE_SCHED as the barrier between them - the "core" task entails
+ * SCHED, the "late" task requires SCHED. This mirrors the old INIT_LEVEL_CORE <
+ * INIT_LEVEL_LATE ordering.
  */
 
 static void hook_test_resume_core(u32 lifecycle_flag __unused)
@@ -64,9 +64,9 @@ static i32 test_init_hooks_resume_dispatch(void)
     if (hook_test_secondary_only_count != 0)
         return 1;
 
-    /* Verify ordering: core (11) must appear before late (22) in the
-     * execution log.  Other CPU_RESUME tasks from tests-initgraph.c
-     * may interleave, so scan for subsequence rather than exact match.
+    /* Verify ordering: core (11) must appear before late (22) in the execution
+     * log. Other CPU_RESUME tasks from tests-initgraph.c may interleave, so
+     * scan for subsequence rather than exact match.
      */
     i32 saw_core = -1, saw_late = -1;
     for (i32 i = 0; i < hook_test_order_idx; i++) {

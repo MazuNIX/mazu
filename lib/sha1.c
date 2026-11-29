@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Minimal SHA-1 implementation.
+/*
+ * Minimal SHA-1 implementation.
  *
- * Based on Steve Reid's public-domain SHA-1 (sha1.c, 1995).
- * Adapted for the Mazu kernel (no stdlib, project types).
+ * Based on Steve Reid's public-domain SHA-1 (sha1.c, 1995). Adapted for the
+ * Mazu kernel (no stdlib, project types).
  */
 
 #include "sha1.h"

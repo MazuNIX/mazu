@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: MIT */
-/* Kernel pipe implementation.
+/*
+ * Kernel pipe implementation.
  *
- * Fixed-size (4 KiB) circular buffer with blocking read/write.
- * Read blocks when buffer empty and writers exist; returns 0 (EOF) when
- * no writers remain.  Write blocks when buffer full and readers exist;
- * returns -EPIPE when no readers remain.
+ * Fixed-size (4 KiB) circular buffer with blocking read/write. Read blocks when
+ * buffer empty and writers exist; returns 0 (EOF) when no writers remain. Write
+ * blocks when buffer full and readers exist; returns -EPIPE when no readers
+ * remain.
  *
- * The buffer uses head/tail indices with power-of-2 masking.  Space
- * used = tail - head; space free = PIPE_BUF_SIZE - used.
+ * The buffer uses head/tail indices with power-of-2 masking. Space used = tail
+ * - head; space free = PIPE_BUF_SIZE - used.
  *
- * Pipe lifetime: allocated by sys_pipe, freed when the last close
- * brings both readers and writers to zero.
+ * Pipe lifetime: allocated by sys_pipe, freed when the last close brings both
+ * readers and writers to zero.
  */
 
 #include <mazu/error.h>
@@ -30,9 +31,65 @@ static inline sz pipe_space(struct pipe *p)
     return PIPE_BUF_SIZE - pipe_used(p);
 }
 
+/* Pipe headers are small, so carve them out of whole pages instead of giving
+ * each one its own page. Pages come from kvalloc on demand and stay on the free
+ * list for reuse, so the cache grows only to the peak pipe count. The ring is a
+ * separate one-page kvalloc block. A struct holding both header and ring is
+ * just over 4 KiB and would round up to an 8 KiB buddy block. This is not a
+ * struct pool because a pool covers one fixed region and cannot grow.
+ */
+struct pipe_hdr_slot {
+    struct pipe_hdr_slot *next;
+};
+
+static_assert(sizeof(struct pipe) <= PAGE_SIZE, "pipe header exceeds a page");
+static_assert(PIPE_BUF_SIZE == PAGE_SIZE, "pipe ring is one kvalloc page");
+
+static spinlock_t pipe_hdr_lock = SPINLOCK_INITIALIZER;
+static struct pipe_hdr_slot *pipe_hdr_free_list;
+
+static void pipe_hdr_push_locked(struct pipe_hdr_slot *slot)
+{
+    slot->next = pipe_hdr_free_list;
+    pipe_hdr_free_list = slot;
+}
+
+static struct pipe *pipe_hdr_alloc(void)
+{
+    u64 flags = spin_lock_irqsave(&pipe_hdr_lock);
+    struct pipe_hdr_slot *slot = pipe_hdr_free_list;
+    if (slot)
+        pipe_hdr_free_list = slot->next;
+    spin_unlock_irqrestore(&pipe_hdr_lock, flags);
+    if (slot)
+        return (struct pipe *) slot;
+
+    /* Refill outside the lock: kvalloc takes its own ALLOC-level lock. */
+    struct option_byte_array ba = kvalloc_alloc(PAGE_SIZE, alignof(void *));
+    if (ba.is_none)
+        return NULL;
+    byte *page = option_byte_array_checked(ba).dat;
+
+    sz n = PAGE_SIZE / (sz) sizeof(struct pipe);
+    flags = spin_lock_irqsave(&pipe_hdr_lock);
+    for (sz i = 1; i < n; i++)
+        pipe_hdr_push_locked(
+            (struct pipe_hdr_slot *) (page + i * (sz) sizeof(struct pipe)));
+    spin_unlock_irqrestore(&pipe_hdr_lock, flags);
+    return (struct pipe *) page;
+}
+
+static void pipe_hdr_free(struct pipe *p)
+{
+    u64 flags = spin_lock_irqsave(&pipe_hdr_lock);
+    pipe_hdr_push_locked((struct pipe_hdr_slot *) p);
+    spin_unlock_irqrestore(&pipe_hdr_lock, flags);
+}
+
 static void pipe_free(struct pipe *p)
 {
-    kvalloc_free(byte_array_new((byte *) p, sizeof(struct pipe)));
+    kvalloc_free(byte_array_new(p->buf, PIPE_BUF_SIZE));
+    pipe_hdr_free(p);
 }
 
 static void pipe_close_end(struct pipe *p, bool close_reader)
@@ -44,11 +101,12 @@ static void pipe_close_end(struct pipe *p, bool close_reader)
         p->writers--;
 
     bool free_pipe = (p->readers == 0 && p->writers == 0);
+
     /* Wake the peer side only when this endpoint is the last of its kind but
-     * the opposite side still has live references.  When free_pipe is true
-     * both counts are zero, so no task can be blocked on either waitqueue
-     * (a blocked reader/writer holds an fd that keeps its count > 0) and
-     * waking would touch the struct after the other hart frees it.
+     * the opposite side still has live references. When free_pipe is true both
+     * counts are zero, so no task can be blocked on either waitqueue (a blocked
+     * reader/writer holds an fd that keeps its count > 0) and waking would
+     * touch the struct after the other hart frees it.
      */
     bool wake_peer =
         !free_pipe && (close_reader ? (p->readers == 0) : (p->writers == 0));
@@ -67,13 +125,17 @@ static void pipe_close_end(struct pipe *p, bool close_reader)
 
 struct pipe *pipe_alloc(void)
 {
-    struct option_byte_array ba = kvalloc_alloc(sizeof(struct pipe), 8);
+    struct option_byte_array ba = kvalloc_alloc(PIPE_BUF_SIZE, PAGE_SIZE);
     if (ba.is_none)
         return NULL;
-    struct byte_array bytes = option_byte_array_checked(ba);
-    struct pipe *p = (struct pipe *) bytes.dat;
+    struct pipe *p = pipe_hdr_alloc();
+    if (!p) {
+        kvalloc_free(option_byte_array_checked(ba));
+        return NULL;
+    }
 
     memset(p, 0, sizeof(*p));
+    p->buf = option_byte_array_checked(ba).dat;
     p->lock = (spinlock_t) SPINLOCK_INITIALIZER;
     p->readers = 1;
     p->writers = 1;
@@ -116,12 +178,11 @@ i64 pipe_write(struct pipe *p, const void *kbuf, sz len)
     if (len == 0)
         return 0;
 
-    /* POSIX: writes <= PIPE_BUF are atomic - the entire message must
-     * appear contiguously in the pipe, never interleaved with another
-     * writer's data.  Since sys_write caps pipe writes to PIPE_BUF_SIZE,
-     * every call here is in the atomicity range.  Block until the
-     * full len bytes of space are available, then write in one shot
-     * under the lock.
+    /* POSIX: writes <= PIPE_BUF are atomic - the entire message must appear
+     * contiguously in the pipe, never interleaved with another writer's data.
+     * Since sys_write caps pipe writes to PIPE_BUF_SIZE, every call here is in
+     * the atomicity range. Block until the full len bytes of space are
+     * available, then write in one shot under the lock.
      */
     for (;;) {
         wait_event(p->wr_wq, pipe_space(p) >= len || p->readers == 0);
@@ -141,6 +202,7 @@ i64 pipe_write(struct pipe *p, const void *kbuf, sz len)
             return (i64) len;
         }
         spin_unlock_irqrestore(&p->lock, flags);
+
         /* Concurrent writer consumed space between wait_event and lock
          * acquisition - retry.
          */

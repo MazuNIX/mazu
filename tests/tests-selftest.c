@@ -3,8 +3,8 @@
 #include <mazu/selftest.h>
 #include <mazu/string.h>
 
-/* Verify every defined errno has a non-"Unknown" string.
- * "Unknown error" has length 13; no valid error string matches that.
+/* Verify every defined errno has a non-"Unknown" string. "Unknown error" has
+ * length 13; no valid error string matches that.
  */
 static i32 test_errno_strings(void)
 {
@@ -20,8 +20,9 @@ static i32 test_errno_strings(void)
     };
     for (sz i = 0; i < countof(codes); i++) {
         struct str s = error_code_str(codes[i]);
-        /* "Unknown error" is exactly 13 chars; all valid strings contain
-         * a parenthesized code suffix and are longer.
+
+        /* "Unknown error" is exactly 13 chars; all valid strings contain a
+         * parenthesized code suffix and are longer.
          */
         if (s.len == 13)
             return 1;

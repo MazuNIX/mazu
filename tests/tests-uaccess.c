@@ -32,17 +32,17 @@ static i32 selftest_uaccess_validation(void)
 
     /* Deterministic validation of trap-time fault recovery rewrite. */
     struct trap_frame tf = {0};
-    struct pcpu *pc = get_pcpu();
+    struct sched_task *td = sched_current_task();
     tf.sepc = 0x1234;
-    pc->uaccess_active = true;
-    pc->uaccess_faulted = false;
-    pc->uaccess_recover_sepc = 0x5678;
+    td->td_uaccess.active = true;
+    td->td_uaccess.faulted = false;
+    td->td_uaccess.recover_sepc = 0x5678;
     assert(uaccess_handle_page_fault(&tf));
     assert(tf.sepc == 0x5678);
-    assert(pc->uaccess_faulted == true);
-    pc->uaccess_active = false;
-    pc->uaccess_faulted = false;
-    pc->uaccess_recover_sepc = 0;
+    assert(td->td_uaccess.faulted == true);
+    td->td_uaccess.active = false;
+    td->td_uaccess.faulted = false;
+    td->td_uaccess.recover_sepc = 0;
 
     /* Fault path must recover and allow subsequent valid copies. */
     assert(copy_to_user(test_page, src, sizeof(src)) == 0);

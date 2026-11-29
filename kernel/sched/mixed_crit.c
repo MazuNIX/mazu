@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Mixed-criticality scheduling domain extensions.
+/*
+ * Mixed-criticality scheduling domain extensions.
  *
  * Two criticality levels: CRIT_HI (hard-RT control) and CRIT_LO
  * (web/telemetry). HI domains get guaranteed minimum bandwidth
@@ -10,8 +11,8 @@
  *                        LO peer is force-depleted.
  *   ESCALATED -> NORMAL: HI domain refill fires.  LO peer re-enabled.
  *
- * Integration: hooks into the existing sched_domain refill callout path.
- * No new locks -- uses atomic operations on domain state fields.
+ * Integration: hooks into the existing sched_domain refill callout path. No new
+ * locks -- uses atomic operations on domain state fields.
  */
 
 #include <mazu/assert.h>

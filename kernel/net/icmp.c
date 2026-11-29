@@ -71,8 +71,8 @@ static void ping_table_record(u16 ident, u16 seq, u64 send_ticks)
 {
     u64 flags = spin_lock_irqsave(&ping_lock);
 
-    /* Upsert: if a matching entry already exists (e.g., from a retry after
-     * send failure), update it in place rather than creating a duplicate.
+    /* Upsert: if a matching entry already exists (e.g., from a retry after send
+     * failure), update it in place rather than creating a duplicate.
      */
     for (sz i = 0; i < PING_TABLE_SIZE; i++) {
         if (ping_table[i].valid && ping_table[i].ident == ident &&
@@ -320,9 +320,9 @@ static struct result icmpv4_handle_dest_unreach(struct ipv4_addr src_addr,
     if (hdr->code != ICMPV4_CODE_FRAG_NEEDED)
         return result_ok();
 
-    /* Data must contain the unused/next_hop_mtu fields (4 bytes) plus at
-     * least the original IP header (20 bytes) to extract the
-     * original destination address.
+    /* Data must contain the unused/next_hop_mtu fields (4 bytes) plus at least
+     * the original IP header (20 bytes) to extract the original destination
+     * address.
      */
     if (data.len <
         (sz) (sizeof(struct icmpv4_dest_unreach_header) + IPV4_HEADER_MIN_SIZE))
@@ -331,8 +331,8 @@ static struct result icmpv4_handle_dest_unreach(struct ipv4_addr src_addr,
     struct icmpv4_dest_unreach_header *unreach_hdr = byte_view_ptr(data);
     u16 next_hop_mtu = u16_from_net_u16(unreach_hdr->next_hop_mtu);
 
-    /* Extract the original destination from the embedded IP header.
-     * dest_addr sits at offset 16 in the standard 20-byte IPv4 header.
+    /* Extract the original destination from the embedded IP header. dest_addr
+     * sits at offset 16 in the standard 20-byte IPv4 header.
      */
     struct byte_view orig_ip_data =
         byte_view_skip(data, sizeof(struct icmpv4_dest_unreach_header));
@@ -473,6 +473,7 @@ struct ping_stats icmp_ping(struct ipv4_addr dest, u16 ident, u16 count)
                 got_reply = ping_table_is_replied(ident, seq, &rtt_us);
                 if (got_reply || wait_unblock_is_terminal(wqe.reason))
                     break;
+
                 /* WAKEUP on a shared queue may be from another ping's reply.
                  * Reset the reason and re-check our specific predicate.
                  */

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* POSIX time types for PSE51 clock/timer syscalls.
+/*
+ * POSIX time types for PSE51 clock/timer syscalls.
  *
  * Minimal definitions matching the POSIX spec. Only types actually used by Mazu
  * syscalls are defined here.
@@ -26,9 +27,9 @@ struct timespec {
 #define NSEC_PER_MSEC 1000000LL
 #define NSEC_PER_USEC 1000LL
 
-/* Internal wait-loop restart code used when CLOCK_REALTIME absolute waits
- * must be re-evaluated after SYS_CLOCK_SETTIME changes the realtime offset.
- * This is a kernel-private sentinel, not part of the userspace errno ABI.
+/* Internal wait-loop restart code used when CLOCK_REALTIME absolute waits must
+ * be re-evaluated after SYS_CLOCK_SETTIME changes the realtime offset. This is
+ * a kernel-private sentinel, not part of the userspace errno ABI.
  */
 #define MAZU_WAIT_ABORT_CLOCK_SETTIME (-(i32) 4096)
 

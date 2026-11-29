@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Lifecycle-aware init hook framework.
+/*
+ * Lifecycle-aware init hook framework.
  *
- * Unlike initcalls (single BSP boot pass), init hooks carry both
- * initialization level and CPU lifecycle flags so the same hook can be
- * selectively run for primary boot, secondary CPU bring-up, or resume paths.
+ * Unlike initcalls (single BSP boot pass), init hooks carry both initialization
+ * level and CPU lifecycle flags so the same hook can be selectively run for
+ * primary boot, secondary CPU bring-up, or resume paths.
  */
 
 #ifndef MAZU_INIT_H

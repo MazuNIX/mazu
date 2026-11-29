@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
-/* Shared mock block device for filesystem selftests.
+/*
+ * Shared mock block device for filesystem selftests.
  *
- * Used by tests-bcache.c and tests-sfs.c.  Each consumer defines
+ * Used by tests-bcache.c and tests-sfs.c. Each consumer defines
  * MOCK_BLKDEV_SECTORS before including this header to set the disk size.
  */
 

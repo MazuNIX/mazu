@@ -16,6 +16,7 @@
 #include <mazu/print.h>
 #include <mazu/proc.h>
 #include <mazu/ramfs.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
 #include <mazu/string.h>
@@ -69,6 +70,7 @@ struct result virtio_blk_probe(void);
 #endif
 
 #if CONFIG_SMP
+void smp_map_harts(void);
 void smp_boot_secondaries(void);
 #endif
 
@@ -93,7 +95,7 @@ static void mem_init(void)
     struct byte_array dyn = paging_init(code_addrs, dyn_addrs);
 
     struct result res = kvalloc_init(dyn);
-    assert(!res.is_error);
+    ALWAYS_ASSERT(!res.is_error); /* no heap: nothing else can run */
 
     pr_info(STR("Initialized paging and virtual memory allocator\n"));
 }
@@ -186,13 +188,16 @@ extern void stack_chk_init(void);
 
 __noreturn void kernel_init(void)
 {
+    /* Seed the generator first: the stack canary is drawn from it. */
+    random_init_early();
+
 #if CONFIG_STACK_PROTECTOR
     stack_chk_init();
 #endif
 
 #if CONFIG_SMP
     /* Set BSP's physical hartid before arch_init, because interrupt_init() uses
-     * get_hartid() to compute the PLIC context.  OpenSBI may pick any hart as
+     * get_hartid() to compute the PLIC context. OpenSBI may pick any hart as
      * the boot hart (not necessarily hart 0).
      */
     {
@@ -205,6 +210,12 @@ __noreturn void kernel_init(void)
      * Failure is non-fatal: consumers fall back to QEMU-virt defaults.
      */
     fdt_parse((void *) (uptr) _fdt_addr, &board_info);
+#if CONFIG_SMP
+    /* Bind logical CPUs to FDT hart IDs before arch_init enables any PLIC
+     * source, so the enable path sees every hart that may come online.
+     */
+    smp_map_harts();
+#endif
 
     /* arch_init() initializes the serial port / UART (so printk works
      * immediately after), the interrupt controller, and CSR hardening.
@@ -217,10 +228,10 @@ __noreturn void kernel_init(void)
 
     initgraph_run(INIT_FLAG_PRIMARY);
 
-    /* Start the klog ring buffer (tee mode).  After this point, printk
-     * output is captured in the ring buffer AND sent to the original
-     * console (UART/semihosting) synchronously.  The ring provides
-     * backing store for /api/klog and future /dev/kmesg.
+    /* Start the klog ring buffer (tee mode). After this point, printk output is
+     * captured in the ring buffer AND sent to the original console
+     * (UART/semihosting) synchronously. The ring provides backing store for
+     * /api/klog and future /dev/kmesg.
      */
     klog_init();
 
@@ -394,8 +405,8 @@ static void task_net_ping(void *ctx_ptr __unused)
     if (dom)
         sched_domain_attach(dom, sched_current_task());
 
-    /* Send a few pings to the default gateway to exercise the ICMP path
-     * and verify network reachability at boot time.
+    /* Send a few pings to the default gateway to exercise the ICMP path and
+     * verify network reachability at boot time.
      */
     struct ping_stats stats =
         icmp_ping(ipv4_addr_new(192, 168, 100, 1), 0xcafe, 3);
@@ -423,14 +434,18 @@ static void task_tcp_poll_retransmit(void *ctx_ptr __unused)
             pr_debug(STR("Error in TCP retransmission: %hu\n"), res.code);
 
         /* Sleep until the next TCP timer fires rather than a fixed poll.
-         * tcp_poll_retransmit() rebuilds the min-heap so tcp_timer_next_ms()
-         * is O(1).  Cap at TCP_DELAYED_ACK_MS (200ms) so that delayed ACKs
-         * armed by the RX path between poll cycles are serviced within the
-         * RFC 1122 §4.2.3.2 maximum of 500ms.
+         * tcp_poll_retransmit() rebuilds the min-heap so tcp_timer_next_ms() is
+         * O(1). Cap at TCP_DELAYED_ACK_MS (200ms) so that delayed ACKs armed by
+         * the RX path between poll cycles are serviced within the RFC 1122
+         * §4.2.3.2 maximum of 500ms.
          */
         u64 now_ms = time_current_ms().ms;
         u64 next_ms = tcp_timer_next_ms();
-        u64 wait_ms = (next_ms > now_ms) ? (next_ms - now_ms) : 0;
+
+        /* At least 1 ms: sleep_ms(0) only yields, so a timer that stays expired
+         * would keep this HIGH-priority task spinning.
+         */
+        u64 wait_ms = (next_ms > now_ms) ? (next_ms - now_ms) : 1;
         if (wait_ms > 200)
             wait_ms = 200;
         sleep_ms(time_ms_new(wait_ms));
@@ -447,9 +462,9 @@ static void task_net_receive(void *ctx_ptr)
     assert(ctx_ptr);
     struct task_ctx_net_receive *ctx = ctx_ptr;
 
-    /* No domain: this is the sole inbound packet pump.  Throttling it
-     * throttles every protocol (ARP, ICMP, TCP) and every domain that
-     * depends on network I/O, including the WEB domain.
+    /* No domain: this is the sole inbound packet pump. Throttling it throttles
+     * every protocol (ARP, ICMP, TCP) and every domain that depends on network
+     * I/O, including the WEB domain.
      */
 
     while (true) {

@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: MIT */
-/* Host-native test runner for Mazu network stack unit tests.
+/*
+ * Host-native test runner for Mazu network stack unit tests.
  *
- * Compiles and runs on the build host (no QEMU).  Tests exercise pure
- * functions extracted from kernel/net/tcp.c and user/net/web.c via
- * the kernel header include chain with host-side stubs for arch primitives.
+ * Compiles and runs on the build host (no QEMU). Tests exercise pure functions
+ * extracted from kernel/net/tcp.c and user/net/web.c via the kernel header
+ * include chain with host-side stubs for arch primitives.
  *
- * Usage: make -C tests/host   (or: make test-host from top level)
+ * Usage: make -C tests/host (or: make test-host from top level)
  */
 
 #include <stdio.h>

@@ -151,8 +151,8 @@ static i32 test_callout_rearm(void)
     /* Re-arm for 10ms with second callback before first fires. */
     callout_set_ticks(&c, time_ms_to_ticks(10), selftest_rearm_second_cb, NULL);
 
-    /* Every exit must drain c: until selftest_rearm_second_fired is true,
-     * the callout is still armed against &c.
+    /* Every exit must drain c: until selftest_rearm_second_fired is true, the
+     * callout is still armed against &c.
      */
     i32 rc = 0;
     u64 start = time_rdtime();
@@ -174,9 +174,9 @@ out:
 }
 DEFINE_SELFTEST(callout_rearm, test_callout_rearm);
 
-/* Verify callout_pending tracks arm/cancel state correctly.
- * Note: callout_list_empty() is not checked because background kernel
- * threads (e.g. watchdog) may have sleep callouts armed.
+/* Verify callout_pending tracks arm/cancel state correctly. Note:
+ * callout_list_empty() is not checked because background kernel threads (e.g.
+ * watchdog) may have sleep callouts armed.
  */
 static i32 test_callout_pending(void)
 {
@@ -209,9 +209,9 @@ static void selftest_accuracy_cb(void *arg __unused)
     selftest_accuracy_fire_time = time_rdtime();
 }
 
-/* Verify callout fires within acceptable latency of the requested delay.
- * Arms a 10ms callout and checks that fire time is within [8ms, 30ms].
- * Wide tolerance accounts for QEMU timer jitter.
+/* Verify callout fires within acceptable latency of the requested delay. Arms a
+ * 10ms callout and checks that fire time is within [8ms, 30ms]. Wide tolerance
+ * accounts for QEMU timer jitter.
  */
 static i32 test_callout_accuracy(void)
 {
@@ -246,10 +246,10 @@ out:
 }
 DEFINE_SELFTEST(callout_accuracy, test_callout_accuracy);
 
-/* Drift compensation test: chain N periodic re-arms anchored to the
- * original schedule (old_deadline + period) and verify the total elapsed
- * time stays within N*P +/- epsilon.  This validates that the callout
- * engine does not accumulate drift across chained one-shot timers.
+/* Drift compensation test: chain N periodic re-arms anchored to the original
+ * schedule (old_deadline + period) and verify the total elapsed time stays
+ * within N*P +/- epsilon. This validates that the callout engine does not
+ * accumulate drift across chained one-shot timers.
  */
 #define DRIFT_ITERATIONS 5
 #define DRIFT_PERIOD_US 10000 /* 10ms per period */
@@ -305,8 +305,8 @@ static i32 test_callout_drift(void)
 }
 DEFINE_SELFTEST(callout_drift, test_callout_drift);
 
-/* Batch-collect stress test: arm >8 callouts with the same deadline and
- * verify all fire.  Exercises the batch-collect overflow path.
+/* Batch-collect stress test: arm >8 callouts with the same deadline and verify
+ * all fire. Exercises the batch-collect overflow path.
  */
 #define BATCH_STRESS_COUNT 12
 static volatile int selftest_batch_count;
@@ -327,8 +327,8 @@ static i32 test_callout_batch_stress(void)
                           NULL);
     }
 
-    /* Every exit must drain all callouts: each references &batch_co[i] on
-     * this function's stack.
+    /* Every exit must drain all callouts: each references &batch_co[i] on this
+     * function's stack.
      */
     i32 rc = 0;
     u64 start = time_rdtime();
@@ -347,13 +347,13 @@ static i32 test_callout_batch_stress(void)
 }
 DEFINE_SELFTEST(callout_batch_stress, test_callout_batch_stress);
 
-/* Prove the tickless property: when no callouts are pending, the hardware
- * timer is disarmed (sbi_set_timer(U64_MAX)), so zero STIMER interrupts
- * fire during a quiescent period.
+/* Prove the tickless property: when no callouts are pending, the hardware timer
+ * is disarmed (sbi_set_timer(U64_MAX)), so zero STIMER interrupts fire during a
+ * quiescent period.
  *
- * Background kernel threads (watchdog) may have callouts armed, so
- * skip gracefully if the list is not empty - can't prove tickless
- * when other subsystems are using the timer.
+ * Background kernel threads (watchdog) may have callouts armed, so skip
+ * gracefully if the list is not empty - can't prove tickless when other
+ * subsystems are using the timer.
  */
 static i32 test_tickless_idle(void)
 {
@@ -381,26 +381,27 @@ static i32 test_tickless_idle(void)
 }
 DEFINE_SELFTEST(tickless_idle, test_tickless_idle);
 
-/* Verify merged deadline infrastructure: arming a callout that becomes
- * the queue head must produce an sbi_set_timer() call, reflected in
- * nr_timer_writes incrementing.
+/* Verify merged deadline infrastructure: arming a callout that becomes the
+ * queue head must produce an sbi_set_timer() call, reflected in nr_timer_writes
+ * incrementing.
  */
 static i32 test_merged_deadline(void)
 {
     struct pcpu *pc = get_pcpu();
 
-    /* Arm a callout with a very short deadline (1 tick) to guarantee it
-     * becomes the queue head and triggers a timer reprogram.  This
-     * validates that the merged deadline infrastructure (timer_deadline,
-     * update_pcpu_deadline, nr_timer_writes) is operational.
+    /* Arm a callout with a very short deadline (1 tick) to guarantee it becomes
+     * the queue head and triggers a timer reprogram. This validates that the
+     * merged deadline infrastructure (timer_deadline, update_pcpu_deadline,
+     * nr_timer_writes) is operational.
      */
     u64 w0 = pc->nr_timer_writes;
 
     struct callout c;
     callout_init(&c);
     selftest_callout_fired = false;
-    /* Use 1 tick - the absolute shortest.  This ensures the callout is
-     * earlier than any background callout and becomes the head.
+
+    /* Use 1 tick - the absolute shortest. This ensures the callout is earlier
+     * than any background callout and becomes the head.
      */
     callout_set_ticks(&c, 1, selftest_callout_cb, NULL);
 
@@ -412,26 +413,26 @@ static i32 test_merged_deadline(void)
             break;
     }
 
-    /* The arm must have produced at least one HW timer write.
-     * On SMP, the callout may fire so fast that it executes between
-     * callout_set_ticks and the w1 sample, making w1 == w0.
-     * Accept the test if either the counter incremented OR the callout
-     * actually fired (proving the infrastructure works).
+    /* The arm must have produced at least one HW timer write. On SMP, the
+     * callout may fire so fast that it executes between callout_set_ticks and
+     * the w1 sample, making w1 == w0. Accept the test if either the counter
+     * incremented OR the callout actually fired (proving the infrastructure
+     * works).
      */
     i32 rc = (w1 <= w0 && !selftest_callout_fired) ? 1 : 0;
 
-    /* If the callout never fired (timeout path) it is still queued against
-     * &c; drain it before unwinding.
+    /* If the callout never fired (timeout path) it is still queued against &c;
+     * drain it before unwinding.
      */
     callout_cancel_sync(&c);
     return rc;
 }
 DEFINE_SELFTEST(merged_deadline, test_merged_deadline);
 
-/* Equal-deadline stability: two callouts armed at the same absolute
- * deadline must both fire, and the one armed first fires first (FIFO
- * within equal deadlines).  Validates that the sorted insert and
- * batch-collect paths do not drop or reorder equal-deadline entries.
+/* Equal-deadline stability: two callouts armed at the same absolute deadline
+ * must both fire, and the one armed first fires first (FIFO within equal
+ * deadlines). Validates that the sorted insert and batch-collect paths do not
+ * drop or reorder equal-deadline entries.
  */
 static volatile int eq_deadline_order[2];
 static volatile int eq_deadline_idx;
@@ -453,14 +454,13 @@ static i32 test_equal_deadline_stability(void)
     eq_deadline_order[0] = -1;
     eq_deadline_order[1] = -1;
 
-    /* Arm both at the same delay (20ms).  c0 armed first = should fire first.
-     */
+    /* Arm both at the same delay (20ms). c0 armed first = should fire first. */
     u64 delay = time_ms_to_ticks(20);
     callout_set_ticks(&c0, delay, eq_deadline_cb, (void *) (uptr) 0);
     callout_set_ticks(&c1, delay, eq_deadline_cb, (void *) (uptr) 1);
 
-    /* Every exit must drain both callouts: each references its &c on this
-     * stack frame.
+    /* Every exit must drain both callouts: each references its &c on this stack
+     * frame.
      */
     i32 rc = 0;
     u64 start = time_rdtime();
@@ -486,9 +486,9 @@ out:
 }
 DEFINE_SELFTEST(equal_deadline_stability, test_equal_deadline_stability);
 
-/* Clockevent mode tracking: verify that the clockevent_mode field in
- * pcpu reflects ONESHOT when a callout is armed and transitions
- * toward SHUTDOWN when all sources are disarmed.
+/* Clockevent mode tracking: verify that the clockevent_mode field in pcpu
+ * reflects ONESHOT when a callout is armed and transitions toward SHUTDOWN when
+ * all sources are disarmed.
  */
 static i32 test_clockevent_mode(void)
 {
@@ -499,9 +499,9 @@ static i32 test_clockevent_mode(void)
     callout_init(&c);
     callout_set_ticks(&c, time_ms_to_ticks(500), selftest_callout_cb, NULL);
 
-    /* Drain on every exit: the first assertion may fail while c is still
-     * armed, and even after the in-line callout_cancel below an in-flight
-     * callback could race the function return.
+    /* Drain on every exit: the first assertion may fail while c is still armed,
+     * and even after the in-line callout_cancel below an in-flight callback
+     * could race the function return.
      */
     i32 rc = 0;
     if (pc->clockevent_mode != CLOCKEVENT_ONESHOT) {
@@ -511,9 +511,8 @@ static i32 test_clockevent_mode(void)
 
     callout_cancel(&c);
 
-    /* After cancel, if no other deadlines are active, mode should be
-     * SHUTDOWN.  Background callouts may keep it ONESHOT, so only
-     * assert non-garbage.
+    /* After cancel, if no other deadlines are active, mode should be SHUTDOWN.
+     * Background callouts may keep it ONESHOT, so only assert non-garbage.
      */
     if (pc->clockevent_mode != CLOCKEVENT_SHUTDOWN &&
         pc->clockevent_mode != CLOCKEVENT_ONESHOT)
@@ -575,9 +574,9 @@ static i32 test_remote_callout_cancel_head(void)
 }
 DEFINE_SELFTEST(remote_callout_cancel_head, test_remote_callout_cancel_head);
 
-/* Validate external event delivery: send an IPI to another hart and
- * verify that its SSI counter increments.  This proves the cross-hart
- * interrupt wake path works with the per-CPU counters.
+/* Validate external event delivery: send an IPI to another hart and verify that
+ * its SSI counter increments. This proves the cross-hart interrupt wake path
+ * works with the per-CPU counters.
  */
 static i32 test_ipi_wake(void)
 {
@@ -592,9 +591,9 @@ static i32 test_ipi_wake(void)
 
     ipi_send(target, IPI_SCHED);
 
-    /* Busy-wait for the IPI to be delivered and handled.
-     * 20ms accommodates SMP scheduling jitter — the target hart may be
-     * mid-callout or holding a spinlock when the IPI fires.
+    /* Busy-wait for the IPI to be delivered and handled. 20ms accommodates SMP
+     * scheduling jitter — the target hart may be mid-callout or holding a
+     * spinlock when the IPI fires.
      */
     u64 start = time_rdtime();
     u64 wait = time_ms_to_ticks(20);

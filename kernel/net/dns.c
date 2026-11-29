@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* DNS stub resolver - synchronous A-record queries over UDP.
+/*
+ * DNS stub resolver - synchronous A-record queries over UDP.
  *
  * The resolver picks an ephemeral port, registers a temporary UDP listener,
  * builds an A-record query, sends it to the nameserver, and then blocks on a
@@ -15,6 +16,7 @@
 #include <mazu/net/udp.h>
 #include <mazu/pcpu.h>
 #include <mazu/print.h>
+#include <mazu/random.h>
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include <mazu/time.h>
@@ -34,9 +36,9 @@
 sz dns_build_query(struct str hostname, u16 tx_id, u8 *out, sz out_cap)
 {
     /* Worst case: 12 (header) + hostname.len + 2 (leading len + trailing 0)
-     * + 4 (QTYPE + QCLASS).  Hostname labels add one length byte per label
-     * but the dot between labels is consumed, so net overhead is +1 for the
-     * first label length byte.
+     * + 4 (QTYPE + QCLASS). Hostname labels add one length byte per label but
+     * the dot between labels is consumed, so net overhead is +1 for the first
+     * label length byte.
      */
     if (hostname.len == 0 || hostname.len > 253)
         return 0;
@@ -94,9 +96,10 @@ sz dns_build_query(struct str hostname, u16 tx_id, u8 *out, sz out_cap)
 }
 
 /* dns_parse_response
-
- * Skip a DNS name (handles compression pointers).  Returns bytes consumed
- * from the current position, or 0 on error.
+ *
+ * Skip a DNS name (handles compression pointers).
+ *
+ * Returns bytes consumed from the current position, or 0 on error.
  */
 static sz dns_skip_name(const u8 *pkt, sz pkt_len, sz off)
 {
@@ -201,10 +204,10 @@ struct result dns_parse_response(const u8 *data,
 }
 
 /* dns_resolve (blocking)
-
- * Shared state between dns_resolve() and its UDP callback.
- * dns_in_flight prevents concurrent resolves (checked under dns_lock).
- * dns_lock protects the response buffer for the produce/consume handoff.
+ *
+ * Shared state between dns_resolve() and its UDP callback. dns_in_flight
+ * prevents concurrent resolves (checked under dns_lock). dns_lock protects the
+ * response buffer for the produce/consume handoff.
  */
 static bool dns_response_ready;
 static u8 dns_response_buf[DNS_MAX_PACKET];
@@ -286,12 +289,12 @@ struct result_ipv4_addr dns_resolve(struct ipv4_addr nameserver,
     dns_response_len = 0;
     spin_unlock_irqrestore(&dns_lock, gflags);
 
-    /* Pick an ephemeral source port and transaction ID using PRNG to
-     * resist DNS cache poisoning (wider port range + less predictable ID).
+    /* Draw the source port and transaction ID from the CSPRNG to resist cache
+     * poisoning (RFC 5452): together about 30 unguessable bits.
      */
-    u64 rand_val;
-    pseudo_rand_u64(&rand_val);
+    u64 rand_val = random_u64();
     u16 ephemeral_port = (u16) (49152 + (rand_val & 0x3FFF));
+    u16 tx_id = (u16) (rand_val >> 16);
 
     struct result reg = udp_register(ephemeral_port, dns_udp_handler);
     if (reg.is_error) {
@@ -300,8 +303,6 @@ struct result_ipv4_addr dns_resolve(struct ipv4_addr nameserver,
     }
 
     /* Build query */
-    pseudo_rand_u64(&rand_val);
-    u16 tx_id = (u16) (rand_val & 0xFFFF);
     u8 query[DNS_MAX_PACKET];
     sz qlen = dns_build_query(hostname, tx_id, query, sizeof(query));
     if (qlen == 0) {

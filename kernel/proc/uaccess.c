@@ -4,6 +4,7 @@
 #include <isr.h>
 #include <mazu/asm.h>
 #include <mazu/base.h>
+#include <mazu/critical.h>
 #include <mazu/paging.h>
 #include <mazu/pcpu.h>
 #include <mazu/proc.h>
@@ -11,9 +12,10 @@
 #include <mazu/string.h>
 #include <mazu/uaccess.h>
 
-/* Common range check for user address validation.  Returns false if the
- * address wraps, lies outside the user VA range, or (when VMAs are
- * registered) falls outside a VMA with the required permissions.
+/* Common range check for user address validation.
+ *
+ * Returns false if the address wraps, lies outside the user VA range, or (when
+ * VMAs are registered) falls outside a VMA with the required permissions.
  */
 static bool user_addr_range_ok(ptr addr, sz len, u16 vma_perms)
 {
@@ -50,14 +52,8 @@ static inline bool user_addr_single_page(ptr addr, sz len, u64 *page_out)
     return start == end;
 }
 
-static bool user_addr_validate_cached(ptr addr, sz len, bool writable)
+static bool user_addr_validate_cached_locked(ptr addr, sz len, bool writable)
 {
-    u16 perms = writable ? VMA_PERM_WRITE : VMA_PERM_READ;
-    if (!user_addr_range_ok(addr, len, perms))
-        return false;
-    if (len == 0)
-        return true;
-
     struct pcpu *pc = get_pcpu();
     u64 page;
     if (user_addr_single_page(addr, len, &page)) {
@@ -80,6 +76,23 @@ static bool user_addr_validate_cached(ptr addr, sz len, bool writable)
 
     return writable ? paging_user_range_writable((vaddr_t) addr, len)
                     : paging_user_range_accessible((vaddr_t) addr, len);
+}
+
+/* Syscalls run with interrupts enabled and can migrate, so the per-hart page
+ * cache is only read and written with interrupts off.
+ */
+static bool user_addr_validate_cached(ptr addr, sz len, bool writable)
+{
+    u16 perms = writable ? VMA_PERM_WRITE : VMA_PERM_READ;
+    if (!user_addr_range_ok(addr, len, perms))
+        return false;
+    if (len == 0)
+        return true;
+
+    u64 irq = intr_disable();
+    bool ok = user_addr_validate_cached_locked(addr, len, writable);
+    intr_restore(irq);
+    return ok;
 }
 
 static inline void uaccess_copy_small_to_user(ptr udst, const void *src, sz len)
@@ -210,21 +223,26 @@ bool user_addr_writable(ptr addr, sz len)
     return user_addr_validate_cached(addr, len, true);
 }
 
+/* The fault-recovery state lives in the current task, so a copy can be
+ * preempted and migrate without interrupts disabled for the length of the copy.
+ * Every caller runs in task context.
+ */
 static void uaccess_begin(u64 recover_sepc)
 {
-    struct pcpu *pc = get_pcpu();
-    pc->uaccess_faulted = false;
-    pc->uaccess_recover_sepc = recover_sepc;
-    pc->uaccess_active = true;
+    struct sched_task *td = sched_current_task();
+    ALWAYS_ASSERT(td);
+    td->td_uaccess.faulted = false;
+    td->td_uaccess.recover_sepc = recover_sepc;
+    __atomic_store_n(&td->td_uaccess.active, true, __ATOMIC_RELEASE);
 }
 
 static i64 uaccess_end(void)
 {
-    struct pcpu *pc = get_pcpu();
-    bool faulted = pc->uaccess_faulted;
-    pc->uaccess_active = false;
-    pc->uaccess_recover_sepc = 0;
-    pc->uaccess_faulted = false;
+    struct sched_task *td = sched_current_task();
+    bool faulted = td->td_uaccess.faulted;
+    __atomic_store_n(&td->td_uaccess.active, false, __ATOMIC_RELEASE);
+    td->td_uaccess.recover_sepc = 0;
+    td->td_uaccess.faulted = false;
     uaccess_disable();
     return faulted ? -(i64) EFAULT : 0;
 }
@@ -239,6 +257,7 @@ i64 copy_to_user(ptr udst, const void *src, sz len)
         return 0;
 
     uaccess_begin((u64) (uptr) __extension__ && fault_recover);
+
     /* Set SUM so S-mode can access U-mode pages. Faults are recovered in
      * trap_dispatch via uaccess_handle_page_fault().
      */
@@ -284,11 +303,11 @@ out:
     return rc;
 }
 
-/* Validate destination against page-table permissions (not VMAs).
- * Used by the loader to write into a child's address space during spawn.
- * VMA permission is deliberately skipped: the loader has already validated
- * the address against the child's VA window bounds, and the VMA records
- * final (post-load) permissions while PTEs have temporary R+W during load.
+/* Validate destination against page-table permissions (not VMAs). Used by the
+ * loader to write into a child's address space during spawn. VMA permission is
+ * deliberately skipped: the loader has already validated the address against
+ * the child's VA window bounds, and the VMA records final (post-load)
+ * permissions while PTEs have temporary R+W during load.
  */
 static bool user_addr_writable_proc(struct proc *p, ptr addr, sz len)
 {
@@ -338,14 +357,23 @@ out:
 
 bool uaccess_handle_page_fault(struct trap_frame *tf)
 {
+    /* A fault inside an interrupt handler that preempted a copy belongs to the
+     * handler, not to the interrupted copy.
+     */
     struct pcpu *pc = get_pcpu();
-    if (!pc->uaccess_active || pc->uaccess_recover_sepc == 0)
+    struct sched_task *td = pc->curthread;
+    if (!td || pc->irq_nest != 0 || !td->td_uaccess.active ||
+        td->td_uaccess.recover_sepc == 0)
         return false;
 
-    pc->uaccess_faulted = true;
-    pc->uaccess_active = false;
-    tf->sepc = pc->uaccess_recover_sepc;
-    /* Ensure SUM is cleared before returning to fault-recovery code. */
+    td->td_uaccess.faulted = true;
+    td->td_uaccess.active = false;
+    tf->sepc = td->td_uaccess.recover_sepc;
+
+    /* Ensure SUM is cleared before returning to fault-recovery code. The trap
+     * exit restores sstatus from tf, so clear it there as well as live.
+     */
+    tf->sstatus &= ~(u64) SSTATUS_SUM;
     uaccess_disable();
     return true;
 }

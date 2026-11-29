@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Virtual filesystem - mount table, path routing, dispatch, ramfs adapter.
+/*
+ * Virtual filesystem - mount table, path routing, dispatch, ramfs adapter.
  *
  * Longest-prefix match over a small static mount table (VFS_MAX_MOUNTS
- * entries).  No heap allocation; the table lives in BSS.
+ * entries). No heap allocation; the table lives in BSS.
  */
 
 #include <mazu/assert.h>
@@ -101,9 +102,9 @@ struct result vfs_unmount(struct str path)
 
 /* Path routing - longest-prefix match.
  *
- * Returns the mount index whose prefix is the longest match for 'path',
- * or -1 if no mount matches.  Sets 'remainder' to the path tail after
- * the matched prefix.
+ * Returns the mount index whose prefix is the longest match for 'path', or -1
+ * if no mount matches. Sets 'remainder' to the path tail after the matched
+ * prefix.
  */
 static sz vfs_route(struct str path, struct str *remainder)
 {
@@ -134,8 +135,8 @@ static sz vfs_route(struct str path, struct str *remainder)
             continue;
         }
 
-        /* Non-root: path must start with prefix, and the next char must
-         * be '/' or path must be exactly the prefix.
+        /* Non-root: path must start with prefix, and the next char must be '/'
+         * or path must be exactly the prefix.
          */
         if (path.len >= plen &&
             str_has_prefix(path, vfs_mount_prefix(&mount_table[i]))) {
@@ -154,9 +155,9 @@ static sz vfs_route(struct str path, struct str *remainder)
         return -1;
     }
 
-    /* Compute remainder: strip the prefix. For root mount, keep the
-     * entire path. For other mounts, the remainder is everything after
-     * the prefix. If nothing remains, use "/".
+    /* Compute remainder: strip the prefix. For root mount, keep the entire
+     * path. For other mounts, the remainder is everything after the prefix. If
+     * nothing remains, use "/".
      */
     sz plen = mount_table[best_idx].prefix_len;
 

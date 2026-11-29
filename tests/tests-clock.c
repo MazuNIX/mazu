@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Clock and nanosleep self-tests (item 15).
+/*
+ * Clock and nanosleep self-tests (item 15).
  *
- * Test 1: clock_gettime returns monotonically increasing values.
- * Test 2: clock_getres returns a positive resolution.
- * Test 3: nanosleep blocks for approximately the requested duration.
+ * Test 1: clock_gettime returns monotonically increasing values. Test 2:
+ * clock_getres returns a positive resolution. Test 3: nanosleep blocks for
+ * approximately the requested duration.
  */
 
 #include <mazu/posix_time.h>

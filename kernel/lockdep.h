@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Lock ordering enforcement (sotOS inspired).
+/*
+ * Lock ordering enforcement (sotOS inspired).
  *
- * Debug-mode lock hierarchy checker.  Each lock in the kernel is assigned
- * a level.  A per-CPU bitmask tracks which levels are currently held.
- * Acquiring a lock at level N when any lock at level >= N is held triggers
- * an assertion.
+ * Debug-mode lock hierarchy checker. Each lock in the kernel is assigned a
+ * level. A per-CPU bitmask tracks which levels are currently held. Acquiring a
+ * lock at level N when any lock at level >= N is held triggers an assertion.
  *
  * Zero cost in release builds (gated on __DEBUG__ > 0).
  *
@@ -13,7 +13,7 @@
  *          < CALLOUT(7) < ALLOC(8)
  *
  * Usage: call lockdep_acquire(level) before spin_lock, lockdep_release(level)
- * after spin_unlock at each annotated lock site.  Unannotated locks use
+ * after spin_unlock at each annotated lock site. Unannotated locks use
  * LOCK_LEVEL_NONE and are not checked.
  *
  * Ref: externals/sotOS/kernel/src/sync/lock_order.rs
@@ -63,8 +63,8 @@ static inline void lockdep_acquire(enum lock_level level)
     pc->held_locks |= (u16) (1U << level);
 }
 
-/* Release a lock level on this CPU.  Asserts the level was actually held
- * to catch double-release or mismatched release bugs.
+/* Release a lock level on this CPU. Asserts the level was actually held to
+ * catch double-release or mismatched release bugs.
  */
 static inline void lockdep_release(enum lock_level level)
 {

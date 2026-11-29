@@ -34,7 +34,8 @@ order:
 2. `time_init()` configures the timebase from the FDT.
 3. `mem_init()` configures the dynamic region, calls `paging_init()`
    (which builds Sv39 three-level identity-mapped page tables using
-   2 MiB superpages, activates `satp`, and flushes the TLB), then
+   2 MiB superpages, maps the kernel image W^X with text RX, rodata R,
+   and data RW, activates `satp`, and flushes the TLB), then
    calls `kvalloc_init()` to set up the kernel heap.
 4. `initgraph_run(INIT_FLAG_PRIMARY)` executes a DAG-based dependency
    graph of init tasks using Kahn's topological sort (for example

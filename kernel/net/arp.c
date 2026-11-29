@@ -87,7 +87,10 @@ static struct arp_table_ent_snapshot arp_table_ent_snapshot_load(
 
 static inline bool arp_entry_is_stale(u64 now, u64 added_ms)
 {
-    return now - added_ms >= ARP_ENTRY_TTL_MS;
+    /* Signed age: a refresh racing a lockless lookup can publish a stamp later
+     * than the lookup's now, which is a fresh entry, not one ~2^64 ms old.
+     */
+    return (i64) (now - added_ms) >= (i64) ARP_ENTRY_TTL_MS;
 }
 
 static struct result arp_send_common(u16 opcode,
@@ -191,14 +194,17 @@ static struct result_bool arp_table_update_or_insert(struct ipv4_addr ip_addr,
     u64 flags = spin_lock_irqsave(&arp_table_lock);
 
     /* If the given IPv4 address already has an entry in the table, update its
-     * MAC address and refresh timestamp.
+     * MAC address and refresh timestamp in place. Report a previous mapping
+     * only if the entry was still live: a stale one is invisible to lookups.
      */
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++) {
         if (global_arp_table[i].is_used &&
             ipv4_addr_is_equal(ip_addr, global_arp_table[i].ip_addr)) {
+            bool was_live =
+                !arp_entry_is_stale(now, global_arp_table[i].added_ms);
             arp_table_ent_store(&global_arp_table[i], ip_addr, mac_addr, now);
             spin_unlock_irqrestore(&arp_table_lock, flags);
-            return result_bool_ok(true);
+            return result_bool_ok(was_live);
         }
     }
 
@@ -233,7 +239,10 @@ void arp_for_each(arp_iter_cb_t cb, void *ctx)
         snap[n++] = (struct arp_entry_info) {
             .ip_addr = global_arp_table[i].ip_addr,
             .mac_addr = global_arp_table[i].mac_addr,
-            .age_ms = now - global_arp_table[i].added_ms,
+            /* A racing refresh can stamp an entry later than now. */
+            .age_ms = (i64) (now - global_arp_table[i].added_ms) > 0
+                          ? now - global_arp_table[i].added_ms
+                          : 0,
         };
     }
     spin_unlock_irqrestore(&arp_table_lock, flags);
@@ -285,9 +294,8 @@ struct result arp_handle_packet(struct input_packet *pkt,
         ipv4_addr_is_equal(payload->src_ip, pkt->netdev->ip_addr) &&
         !mac_addr_is_equal(payload->src_mac, pkt->netdev->mac_addr);
 
-    struct result_bool insert_res = result_bool_ok(false);
     if (!is_probe && !is_conflict) {
-        insert_res =
+        struct result_bool insert_res =
             arp_table_update_or_insert(payload->src_ip, payload->src_mac);
         if (insert_res.is_error) {
             pr_warn(STR("Failed to update ARP table: 0x%hx\n"),
@@ -300,13 +308,13 @@ struct result arp_handle_packet(struct input_packet *pkt,
                  "mac_addr=%s (old mac_addr=%s)\n"),
              ipv4_addr_format(payload->src_ip, &tmp),
              mac_addr_format(payload->src_mac, &tmp),
-             (!is_probe && !is_conflict && result_bool_checked(insert_res))
-                 ? mac_addr_format(option_mac_addr_checked(old_mac_opt), &tmp)
-                 : STR("none"));
+             old_mac_opt.is_none
+                 ? STR("none")
+                 : mac_addr_format(option_mac_addr_checked(old_mac_opt), &tmp));
 
     /* ARP defend: if someone else claims the host IP, send a defense reply
-     * (rate-limited to once per ARP_DEFEND_INTERVAL_MS).
-     * Defend state is protected by arp_table_lock for SMP safety.
+     * (rate-limited to once per ARP_DEFEND_INTERVAL_MS). Defend state is
+     * protected by arp_table_lock for SMP safety.
      */
     if (is_conflict) {
         u64 now = time_current_ms().ms;

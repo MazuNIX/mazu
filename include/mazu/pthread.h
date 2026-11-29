@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* PSE51 pthread_attr_* surface.
+/*
+ * PSE51 pthread_attr_* surface.
  *
  * Header-only library that synthesizes POSIX pthread attribute objects on top
  * of the Mazu kernel ABI. The kernel exposes the resolved thread tuple directly
@@ -65,9 +66,9 @@
 #define PTHREAD_PRIO_INHERIT 1
 #define PTHREAD_PRIO_PROTECT 2
 
-/* Minimum stacksize a portable caller may request. POSIX leaves the
- * exact value implementation-defined; we pick one page so the value is
- * obviously below the kernel's USER_STACK_SIZE (16 KiB).
+/* Minimum stacksize a portable caller may request. POSIX leaves the exact value
+ * implementation-defined; we pick one page so the value is obviously below the
+ * kernel's USER_STACK_SIZE (16 KiB).
  */
 #ifndef PTHREAD_STACK_MIN
 #define PTHREAD_STACK_MIN 4096
@@ -78,8 +79,8 @@ struct sched_param {
     i32 sched_priority;
 };
 
-/* pthread_attr_t is opaque per POSIX; the fields below are an
- * implementation detail. Callers must use the accessor functions.
+/* pthread_attr_t is opaque per POSIX; the fields below are an implementation
+ * detail. Callers must use the accessor functions.
  */
 typedef struct {
     u8 detachstate;     /* PTHREAD_CREATE_JOINABLE | PTHREAD_CREATE_DETACHED */
@@ -126,8 +127,9 @@ static inline i32 pthread_attr_destroy(pthread_attr_t *attr)
 {
     if (!attr)
         return EINVAL;
-    /* No owned resources. Stamp every field so use-after-destroy is
-     * easier to spot under a debugger or a sanitizer.
+
+    /* No owned resources. Stamp every field so use-after-destroy is easier to
+     * spot under a debugger or a sanitizer.
      */
     attr->detachstate = 0xFF;
     attr->inheritsched = 0xFF;
@@ -182,6 +184,7 @@ static inline i32 pthread_attr_setschedpolicy(pthread_attr_t *attr, i32 policy)
 {
     if (!attr)
         return EINVAL;
+
     /* Mazu maps SCHED_OTHER and SCHED_RR onto SCHED_FIFO at kernel boundary;
      * the attr roundtrip preserves the caller's stated choice so a portable
      * program sees what it set.
@@ -251,11 +254,12 @@ static inline i32 pthread_attr_setstack(pthread_attr_t *attr,
         return EINVAL;
     (void) stackaddr;
     (void) stacksize;
+
     /* POSIX semantics require a caller-supplied stack region at stackaddr;
      * Mazu's shared-VA model assigns every thread slot a fixed kernel-chosen
-     * stack VA, so the call cannot be honored. Returning ENOTSUP keeps the
-     * attr in its previous state and lets a portable caller detect the
-     * constraint at runtime.
+     * stack VA, so the call cannot be honored. Returning ENOTSUP keeps the attr
+     * in its previous state and lets a portable caller detect the constraint at
+     * runtime.
      */
     return ENOTSUP;
 }

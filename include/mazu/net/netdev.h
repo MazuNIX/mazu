@@ -66,22 +66,22 @@ struct input_packet {
 void netdev_set_default_ip_addr(struct ipv4_addr ip_addr);
 
 /* Register a 'struct netdev' in the global network device table. Callers must
- * provide a unique MAC address, a zero IP address, and a populated
- * 'send_frame' callback. Registration assigns the current default IP address
- * to the device.
+ * provide a unique MAC address, a zero IP address, and a populated 'send_frame'
+ * callback. Registration assigns the current default IP address to the device.
  *
  * The driver owns the memory behind 'dev' for the entire time the device
  * remains registered.
  */
 struct result netdev_register_device(struct netdev *dev);
-/* Remove a device from the global network device table. Drivers must call
- * this before freeing the memory behind 'dev'.
+
+/* Remove a device from the global network device table. Drivers must call this
+ * before freeing the memory behind 'dev'.
  */
 void netdev_unregister_device(struct netdev *dev);
 
-/* Look up a registered network device by IP address or MAC address.
- * Returned devices are pinned and must be released with netdev_put().
- * MAC-address lookups are expected to be unique.
+/* Look up a registered network device by IP address or MAC address. Returned
+ * devices are pinned and must be released with netdev_put(). MAC-address
+ * lookups are expected to be unique.
  */
 struct netdev *netdev_lookup_ip_addr(struct ipv4_addr ip_addr);
 struct netdev *netdev_lookup_mac_addr(struct mac_addr mac_addr);

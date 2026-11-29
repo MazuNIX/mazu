@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* Host tests for TCP sequence number arithmetic (RFC 793 section 3.3).
+/*
+ * Host tests for TCP sequence number arithmetic (RFC 793 section 3.3).
  *
  * Source: kernel/net/tcp.c lines 1135-1153 (seq_lt, seq_le, seq_gt, seq_geq).
  * These are pure functions with no kernel dependencies beyond base types.
@@ -40,8 +41,8 @@ int test_seq_lt_basic(void)
     return 0;
 }
 
-/* Test: less-than across the u32 wraparound boundary.
- * 0xFFFFFFFF is "before" 0x00000001 in TCP sequence space.
+/* Test: less-than across the u32 wraparound boundary. 0xFFFFFFFF is "before"
+ * 0x00000001 in TCP sequence space.
  */
 int test_seq_lt_wrap(void)
 {

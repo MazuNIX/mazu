@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* RISC-V 64-bit time subsystem.
+/*
+ * RISC-V 64-bit time subsystem.
  *
  * Uses the 'time' CSR (read from machine-mode mtime via the unprivileged
  * interface) as the monotonic clock source. The timebase frequency is resolved
@@ -21,6 +22,7 @@
 #include <mazu/asm.h>
 #include <mazu/assert.h>
 #include <mazu/callout.h>
+#include <mazu/paging.h>
 #include <mazu/pcpu.h>
 #include <mazu/time.h>
 #include <sbi.h>
@@ -95,8 +97,8 @@ static struct freq_frac freq_frac_init(u64 numerator, u64 denominator)
     return ff;
 }
 
-/* Apply the fixed-point conversion: (ticks * ff.mul) >> ff.shift.
- * Uses 128-bit intermediate; saturates to U64_MAX on overflow.
+/* Apply the fixed-point conversion: (ticks * ff.mul) >> ff.shift. Uses 128-bit
+ * intermediate; saturates to U64_MAX on overflow.
  */
 static inline u64 freq_frac_apply(struct freq_frac ff, u64 ticks)
 {
@@ -167,9 +169,9 @@ static void time_init_hart(void)
     pc->nr_timer_writes = 0;
     pc->nr_timer_skips = 0;
 
-    /* Heartbeat: initialized here, stamped by scheduler progress points.
-     * No cross-hart readers yet (hart not online), but use atomics for
-     * consistency with the runtime access pattern.
+    /* Heartbeat: initialized here, stamped by scheduler progress points. No
+     * cross-hart readers yet (hart not online), but use atomics for consistency
+     * with the runtime access pattern.
      */
     __atomic_store_n(&pc->heartbeat_stamp, rdtime(), __ATOMIC_RELAXED);
     __atomic_store_n(&pc->heartbeat_stale, false, __ATOMIC_RELAXED);
@@ -228,7 +230,7 @@ u64 time_get_timebase_freq(void)
  * Three independent deadline sources per hart: timer_deadline (callout engine),
  * preempt_deadline (quantum expiry), and watchdog_deadline (per-hart
  * heartbeat). Computes min across all three and only programs sbi_set_timer()
- * when the result differs from the current HW deadline.  This eliminates
+ * when the result differs from the current HW deadline. This eliminates
  * redundant SBI calls when a deadline source is updated without changing the
  * effective next-wakeup time.
  *
@@ -261,10 +263,15 @@ void update_pcpu_deadline(void)
 void time_handle_timer_interrupt(void)
 {
     struct pcpu *pc = get_pcpu();
-    /* current_deadline may be U64_MAX if a cancel/reprogram raced with
-     * an already-pending timer IRQ.  The handler safely ignores this:
-     * no deadline source will match, and update_pcpu_deadline re-arms
-     * or disarms as needed.
+
+    /* An idle hart skips TLB shootdowns. Go busy, which catches up, so callouts
+     * see current translations and no shootdown skips this hart while they run.
+     */
+    bool lazy = paging_tlb_set_lazy(false);
+
+    /* current_deadline may be U64_MAX if a cancel/reprogram raced with an
+     * already-pending timer IRQ. The handler safely ignores this: no deadline
+     * source will match, and update_pcpu_deadline re-arms or disarms as needed.
      */
 
     /* The deadline that just fired is the current_deadline. Clear the source
@@ -278,12 +285,12 @@ void time_handle_timer_interrupt(void)
     if (pc->watchdog_deadline <= now)
         pc->watchdog_deadline = U64_MAX;
 
-    /* Do NOT stamp heartbeat here.  A hart wedged in kernel code with
-     * interrupts enabled still receives timer IRQs, so stamping here
-     * would mask the stall.  Heartbeat advances only at real forward-
-     * progress points: sched_schedule, sched_yield_trap,
-     * sched_note_activity.
+    /* Do NOT stamp heartbeat here. A hart wedged in kernel code with interrupts
+     * enabled still receives timer IRQs, so stamping here would mask the stall.
+     * Heartbeat advances only at real forward-progress points: sched_schedule,
+     * sched_yield_trap, sched_note_activity.
      */
 
     callout_process();
+    (void) paging_tlb_set_lazy(lazy);
 }

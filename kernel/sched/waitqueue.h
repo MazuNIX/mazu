@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
-/* Wait queues: universal blocking primitive for kernel synchronization.
+/*
+ * Wait queues: universal blocking primitive for kernel synchronization.
  *
- * Tasks block by entering TD_STATE_BLOCKED via prepare_to_wait, and are
- * woken by wake_up (which transitions them to READY and enqueues them).
+ * Tasks block by entering TD_STATE_BLOCKED via prepare_to_wait, and are woken
+ * by wake_up (which transitions them to READY and enqueues them).
  *
  * Lock ordering (global): wq->lock -> pcpu_runq_lock (never reversed).
  */
@@ -33,7 +34,8 @@ struct wait_queue_entry {
     struct wait_queue_head *cleanup_wq;
     struct wait_queue_entry *cleanup_self;
     struct callout *timeout_callout; /* armed stack-local callout to cancel
-                                        on task death; NULL if no timeout */
+                                        on task death; NULL if no timeout
+                                        */
 };
 
 void init_waitqueue_head(struct wait_queue_head *wq);
@@ -60,10 +62,10 @@ struct wait_timeout_arg {
 
 void wait_timeout_fn(void *arg);
 
-/* Lost-wakeup-safe blocking macro.  prepare_to_wait is called inside the
- * loop so the lock/unlock provides a memory barrier between setting
- * TD_STATE_BLOCKED and re-evaluating the condition - preventing SMP
- * reordering from causing lost wakeups.  This matches the Linux pattern.
+/* Lost-wakeup-safe blocking macro. prepare_to_wait is called inside the loop so
+ * the lock/unlock provides a memory barrier between setting TD_STATE_BLOCKED
+ * and re-evaluating the condition - preventing SMP reordering from causing lost
+ * wakeups. This matches the Linux pattern.
  */
 #define wait_event_reason(wq, cond, reason_out)                   \
     do {                                                          \

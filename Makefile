@@ -13,7 +13,7 @@
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
-.PHONY: all clean distclean run check check-selftest check-smp indent
+.PHONY: all clean distclean run check check-selftest check-smp indent check-indent
 .PHONY: config defconfig oldconfig savedefconfig analyze install-hooks test-host
 
 DEBUG      ?= 0
@@ -37,7 +37,7 @@ include mk/kconfig.mk
 # Configuration (via Kconfiglib)
 ifeq ($(wildcard .config),)
 # Allow config targets to run without .config; all others require it.
-ifeq ($(filter config defconfig oldconfig clean distclean indent,$(MAKECMDGOALS)),)
+ifeq ($(filter config defconfig oldconfig clean distclean indent check-indent,$(MAKECMDGOALS)),)
 $(info No .config found; run 'make defconfig' first.)
 $(error .config required — see configs/ for available defconfigs)
 endif
@@ -88,6 +88,9 @@ kernel_files-y += kernel/klog.c
 
 # Structured event log (KTRACE) -- selftest host file
 kernel_files-y += kernel/eventlog.c
+
+# Random number generator (ChaCha20)
+kernel_files-y += kernel/random.c
 
 # User-space process support
 kernel_files-y += kernel/proc/uaccess.c kernel/proc/proc.c \
@@ -173,26 +176,29 @@ $(BUILD_DIR)/%.c.o: %.c $(HEADER_CONFIG) | $(BUILD_DIR)
 
 # --- User-space programs ------------------------------------------------------
 
-USER_HELLO_SRC := user/hello.S
-USER_HELLO_OBJ := $(BUILD_DIR)/user/hello.o
-USER_HELLO_ELF := $(BUILD_DIR)/user/hello.elf
-USER_HELLO_BIN := rootfs/bin/hello
+# Each user/<name>.S becomes the flat binary rootfs/bin/<name>, linked at
+# 0x10000 and loaded at the process's own code base, so it must be PIC.
+USER_ASM_SRCS := $(wildcard user/*.S)
+USER_BINS := $(patsubst user/%.S,rootfs/bin/%,$(USER_ASM_SRCS))
 
-$(USER_HELLO_OBJ): $(USER_HELLO_SRC) $(HEADER_CONFIG) | $(BUILD_DIR)
+# Keep the chained .o and .elf (symbols for GDB) instead of letting make delete
+# them as intermediates.
+.SECONDARY: $(patsubst user/%.S,$(BUILD_DIR)/user/%.o,$(USER_ASM_SRCS)) \
+            $(patsubst user/%.S,$(BUILD_DIR)/user/%.elf,$(USER_ASM_SRCS))
+
+$(BUILD_DIR)/user/%.o: user/%.S $(HEADER_CONFIG) | $(BUILD_DIR)
 	$(Q)mkdir -p $(dir $@)
 	@echo "  AS      $<"
 	$(Q)$(CC) $(CPPFLAGS) -I$(dir $(HEADER_CONFIG)) $(ARCH_CFLAGS) -nostdlib -c $< -o $@
 
-$(USER_HELLO_ELF): $(USER_HELLO_OBJ) | $(BUILD_DIR)
+$(BUILD_DIR)/user/%.elf: $(BUILD_DIR)/user/%.o | $(BUILD_DIR)
 	@echo "  LD      $@"
 	$(Q)$(LD) -m elf64lriscv --no-relax -Ttext=0x10000 -o $@ $<
 
-$(USER_HELLO_BIN): $(USER_HELLO_ELF)
+rootfs/bin/%: $(BUILD_DIR)/user/%.elf
 	$(Q)mkdir -p $(dir $@)
 	@echo "  OBJCOPY $@"
 	$(Q)$(OBJCOPY) -O binary $< $@
-
-USER_BINS := $(USER_HELLO_BIN)
 
 # --- Rootfs archive -----------------------------------------------------------
 
@@ -466,18 +472,71 @@ analyze: $(HEADER_CONFIG) $(COMPDB)
 	@bash ./scripts/analyze.sh
 
 # --- Code formatting ----------------------------------------------------------
+#
+# C sources go through two passes: commentflow owns comment shape, then
+# clang-format owns code layout. Running each pass twice reaches a fixed
+# point. Assembly gets the commentflow pass only; clang-format never runs on
+# it. clang-format layout differs between major versions, so only version 22
+# (the one CI pins) is accepted.
 
-INDENT_C   := $(shell find arch drivers include kernel lib user tests -name '*.c' -o -name '*.h')
-INDENT_PY  := $(shell find scripts -maxdepth 1 -name '*.py')
-INDENT_SH  := $(shell find scripts -maxdepth 1 -name '*.sh')
-INDENT_LD  := $(shell find arch -name '*.ld')
+INDENT_C   = $(shell find arch drivers include kernel lib user tests -name '*.c' -o -name '*.h')
+INDENT_ASM = $(shell find arch drivers kernel lib user tests -name '*.S')
+INDENT_PY  = $(shell find scripts -maxdepth 1 -name '*.py')
+INDENT_SH  = $(shell find scripts -maxdepth 1 -name '*.sh')
+INDENT_LD  = $(shell find arch -name '*.ld')
+
+# check-indent covers tracked files only, so local scratch sources do not
+# report drift; outside a git checkout it falls back to the find lists.
+CHECK_SRC_DIRS := arch drivers include kernel lib user tests
+CHECK_C   = $(or $(wildcard $(shell git ls-files -- $(foreach d,$(CHECK_SRC_DIRS),'$(d)/*.c' '$(d)/*.h') 2>/dev/null)),$(INDENT_C))
+CHECK_ASM = $(or $(wildcard $(shell git ls-files -- $(foreach d,$(CHECK_SRC_DIRS),'$(d)/*.S') 2>/dev/null)),$(INDENT_ASM))
+
+# find_clang_format tries $$CLANG_FORMAT first and then falls back, so a stale
+# non-22 CLANG_FORMAT in the environment does not mask an installed 22. A
+# command-line CLANG_FORMAT=... still takes precedence.
+CLANG_FORMAT := $(shell bash -c '. scripts/common.sh && find_clang_format')
+COMMENTFLOW ?= $(shell command -v commentflow 2>/dev/null)
+COMMENTFLOW_HINT := commentflow not found; install it from https://github.com/sysprog21/commentflow
+
+define require-formatters
+	@if ! $(CLANG_FORMAT) --version 2>/dev/null | grep -qE 'version 22\.'; then \
+		echo "ERROR: clang-format 22 is required (install clang-format-22)" >&2; exit 1; \
+	fi
+	@if [ -z "$(COMMENTFLOW)" ]; then echo "ERROR: $(COMMENTFLOW_HINT)" >&2; exit 1; fi
+endef
 
 indent:
+	$(require-formatters)
 	@echo "  Formatting ..."
-	$(Q)clang-format -i $(INDENT_C)
+	$(Q)for pass in 1 2; do \
+		$(COMMENTFLOW) --to-blocks $(INDENT_C) $(INDENT_ASM) || exit 1; \
+		$(CLANG_FORMAT) -i $(INDENT_C) || exit 1; \
+	done
 	$(Q)black -q $(INDENT_PY)
 	$(Q)shfmt -i 4 -ci -w $(INDENT_SH)
 	$(Q)python3 scripts/indent_ld.py $(INDENT_LD)
+
+check-indent:
+	$(require-formatters)
+	$(Q)cfout=$$($(COMMENTFLOW) --to-blocks --dry-run $(CHECK_C) $(CHECK_ASM) 2>&1); \
+	cfrc=$$?; \
+	ckout=$$($(CLANG_FORMAT) --dry-run --Werror $(CHECK_C) 2>&1); \
+	ckrc=$$?; \
+	cf=$$(printf '%s\n' "$$cfout" | \
+		sed -n '/^commentflow: /d; /: no changes$$/d; s/^\([^:]*\):.*/\1/p'); \
+	ck=$$(printf '%s\n' "$$ckout" | \
+		sed -n 's/^\([^:]*\):[0-9]*:[0-9]*: error: .*/\1/p' | sort -u); \
+	for f in $$cf; do echo "  commentflow drift: $$f"; done; \
+	for f in $$ck; do echo "  clang-format drift: $$f"; done; \
+	if [ $$cfrc -ne 0 ]; then \
+		printf '%s\n' "$$cfout" | grep '^commentflow: ' >&2; \
+		echo "ERROR: commentflow failed (exit $$cfrc)" >&2; exit 1; \
+	fi; \
+	if [ $$ckrc -ne 0 ] && [ -z "$$ck" ]; then \
+		printf '%s\n' "$$ckout" >&2; \
+		echo "ERROR: clang-format failed (exit $$ckrc)" >&2; exit 1; \
+	fi; \
+	if [ -n "$$cf$$ck" ]; then echo "fix: make indent" >&2; exit 1; fi
 
 # --- Git hooks ----------------------------------------------------------------
 
@@ -493,7 +552,7 @@ install-hooks:
 # --- Clean --------------------------------------------------------------------
 
 clean:
-	$(Q)$(RM) -r $(BUILD_DIR)
+	$(Q)$(RM) -r $(BUILD_DIR) $(ROOTFS_DIR)/bin
 	$(Q)$(RM) -f ./*.plist
 	@echo Deleted artifacts
 

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT */
-/* Condition variable implementation.
+/*
+ * Condition variable implementation.
  *
- * Built on top of wait queues.  condvar_wait releases the associated
- * pi_mutex AFTER adding the caller to the wait queue, preventing the
- * classic lost-wakeup race (signal between unlock and sleep).
+ * Built on top of wait queues. condvar_wait releases the associated pi_mutex
+ * AFTER adding the caller to the wait queue, preventing the classic lost-wakeup
+ * race (signal between unlock and sleep).
  *
- * Timed wait arms a callout that wakes the specific waiter on expiry.
- * The callout callback runs in ISR context and acquires wq.lock (valid
- * because callout_process drops the callout list lock before callbacks).
+ * Timed wait arms a callout that wakes the specific waiter on expiry. The
+ * callout callback runs in ISR context and acquires wq.lock (valid because
+ * callout_process drops the callout list lock before callbacks).
  */
 
 #include "condvar.h"
@@ -35,8 +36,8 @@ i32 condvar_wait(struct condvar *cv, struct pi_mutex *mtx)
     };
     list_init(&wqe.node);
 
-    /* Add to wait queue BEFORE releasing the mutex.  The wq.lock
-     * serializes with condvar_signal, preventing lost wakeups.
+    /* Add to wait queue BEFORE releasing the mutex. The wq.lock serializes with
+     * condvar_signal, preventing lost wakeups.
      */
     prepare_to_wait(&cv->wq, &wqe);
     pi_mutex_unlock(mtx);
@@ -62,9 +63,9 @@ static void condvar_timeout_fn(void *arg)
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&wqe->cleanup_wq->lock);
 
-    /* Only wake the task if it is still blocked and no terminal reason has
-     * been recorded.  A killed task (TD_STATE_TERMINATING) must not be
-     * revived — the kill path owns its state transition.
+    /* Only wake the task if it is still blocked and no terminal reason has been
+     * recorded. A killed task (TD_STATE_TERMINATING) must not be revived — the
+     * kill path owns its state transition.
      */
     if (!wqe->task || wait_should_exit(wqe->reason) ||
         wqe->task->state != TD_STATE_BLOCKED) {
@@ -99,10 +100,10 @@ i32 condvar_wait_timeout(struct condvar *cv,
 
     prepare_to_wait(&cv->wq, &wqe);
 
-    /* Arm the timeout callout before dropping the mutex so expiry and
-     * signal wakeups share one wait state.  The callback may fire before
-     * the first yield on SMP, so the wait path must re-check the reason in
-     * a loop rather than assuming one yield is sufficient.
+    /* Arm the timeout callout before dropping the mutex so expiry and signal
+     * wakeups share one wait state. The callback may fire before the first
+     * yield on SMP, so the wait path must re-check the reason in a loop rather
+     * than assuming one yield is sufficient.
      */
     u64 ticks = time_ms_to_ticks(timeout.ms);
     callout_set_ticks(&tmo, ticks, condvar_timeout_fn, &wqe);
@@ -128,6 +129,7 @@ i32 condvar_wait_timeout(struct condvar *cv,
         abort = wait_abort_error_current();
 
     pi_mutex_lock(mtx);
+
     /* Only honor a clock-settime restart when the wakeup was NOT a real
      * cv_{signal,broadcast} (WAIT_UNBLOCK_WAKEUP). If we restarted on a genuine
      * wakeup that raced with SYS_CLOCK_SETTIME the caller would re-enter the

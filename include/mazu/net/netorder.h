@@ -11,8 +11,8 @@
  *   Little endian: a[0] = 0x0d, a[1] = 0x0c, a[2] = 0x0b, a[3] = 0x0a
  *   Big endian:    a[0] = 0x0a, a[1] = 0x0b, a[2] = 0x0c, a[3] = 0x0d
  *
- * Little endian stores the least-significant byte first; big endian stores
- * the most-significant byte first. Network protocols use big endian.
+ * Little endian stores the least-significant byte first; big endian stores the
+ * most-significant byte first. Network protocols use big endian.
  */
 
 /* These are the same if one is byte-swapped, just for fun. */

@@ -20,7 +20,9 @@ struct block {
 struct buddy {
     struct block avail[N_FREE_LISTS];
     struct byte_array bitmap;
-    sz max_ord;
+    sz max_ord;    /* order of the largest block, floor(log2(n_pages)) */
+    sz n_pages;    /* pages managed, starting at 'base' */
+    sz free_pages; /* pages on the free lists, kept in step with them */
     byte *base;
 };
 
