@@ -163,15 +163,16 @@ static void proc_vma_store(struct vma *v,
 /* Zero a free slot for reuse. A thread still on the old process may read the
  * VMA fields without a lock, so reset those with atomic stores inside a vma_seq
  * write section, keeping the count going up so that reader retries, and memset
- * only the rest of the slot.
+ * only the rest of the slot. Hold vma_lock throughout, and leave it out of the
+ * memset, so a VMA writer still on the old process cannot overlap the reset.
  */
 static void proc_reset_locked(struct proc *p)
 {
-    const sz lo = offsetof(struct proc, vma_seq);
+    const sz lo = offsetof(struct proc, vma_lock);
     const sz hi =
         offsetof(struct proc, vma_cache_write) + sizeof(p->vma_cache_write);
 
-    seqcount_write_begin(&p->vma_seq);
+    u64 flags = proc_vma_write_begin(p);
     memset(p, 0, lo);
     memset((byte *) p + hi, 0, sizeof(*p) - hi);
     __atomic_store_n(&p->n_vmas, 0, __ATOMIC_RELAXED);
@@ -179,7 +180,7 @@ static void proc_reset_locked(struct proc *p)
         proc_vma_store(&p->vmas[i], 0, 0, 0, false);
     __atomic_store_n(&p->vma_cache_read, PROC_VMA_MAX, __ATOMIC_RELAXED);
     __atomic_store_n(&p->vma_cache_write, PROC_VMA_MAX, __ATOMIC_RELAXED);
-    seqcount_write_end(&p->vma_seq);
+    proc_vma_write_end(p, flags);
 }
 
 static void proc_free_locked(struct proc *p)
