@@ -10,6 +10,9 @@
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
 
+#include "tests-common.h"
+#include "tests-proc-helpers.h"
+
 static i32 selftest_cap_drop_invalidates_token(void)
 {
     struct proc *p = proc_alloc();
@@ -399,3 +402,88 @@ static i32 selftest_cap_mqueue_token_drop(void)
     return 0;
 }
 DEFINE_SELFTEST(cap_mqueue_token_drop, selftest_cap_mqueue_token_drop);
+
+/* Exit drops a process's capabilities, so refcounts alone decide when its
+ * objects go. A creates a mutex and exits, B allocates a mutex in the slot A's
+ * freed, then A's parent reaps A: B's mutex must survive. Before, exit freed
+ * A's slot outright and the reap dropped A's cap again, freeing B's mutex.
+ */
+static struct proc *p2_child_of(struct proc *parent)
+{
+    struct proc *c = alloc_running_proc();
+    if (c) {
+        c->parent_pid = parent->pid;
+        c->parent_generation = parent->generation;
+    }
+    return c;
+}
+
+static i32 selftest_proc_exit_sync_slot_reuse(void)
+{
+    struct proc *parent = alloc_running_proc();
+    SELFTEST_ASSERT(parent, 1);
+    struct proc *a = p2_child_of(parent);
+    SELFTEST_ASSERT(a, 2);
+
+    i32 idx_a = sync_mutex_alloc(a);
+    SELFTEST_ASSERT(idx_a >= 0, 3);
+    SELFTEST_ASSERT(cap_open_handle(a, (u16) idx_a, CAP_TYPE_MUTEX,
+                                    CAP_RIGHT_WRITE, -1, false) >= 0,
+                    4);
+    proc_exit(a, 0);
+    SELFTEST_ASSERT(a->state == PROC_STATE_ZOMBIE, 5);
+
+    struct proc *b = alloc_running_proc();
+    SELFTEST_ASSERT(b, 6);
+    i32 idx_b = sync_mutex_alloc(b);
+    SELFTEST_ASSERT(idx_b == idx_a, 7); /* the reuse this test is about */
+    SELFTEST_ASSERT(cap_open_handle(b, (u16) idx_b, CAP_TYPE_MUTEX,
+                                    CAP_RIGHT_WRITE, -1, false) >= 0,
+                    8);
+
+    u16 pid;
+    i32 code;
+    SELFTEST_ASSERT(proc_wait_child(parent, &pid, &code) == 0, 9);
+    SELFTEST_ASSERT(sync_mutex_get(idx_b) != NULL, 10);
+
+    proc_set_state(b, PROC_STATE_ZOMBIE);
+    proc_free(b); /* drops B's cap, freeing the mutex */
+    SELFTEST_ASSERT(sync_mutex_get(idx_b) == NULL, 11);
+    proc_set_state(parent, PROC_STATE_ZOMBIE);
+    proc_free(parent);
+    return 0;
+}
+DEFINE_SELFTEST(proc_exit_sync_slot_reuse, selftest_proc_exit_sync_slot_reuse);
+
+/* An exiting child's fds close at exit, not at reap, so a parent reading the
+ * child's pipe sees EOF before it waits. Before, the zombie kept the write end
+ * open and "read to EOF, then wait" deadlocked.
+ */
+static i32 selftest_proc_exit_closes_pipe(void)
+{
+    struct proc *parent = alloc_running_proc();
+    SELFTEST_ASSERT(parent, 1);
+    struct proc *child = p2_child_of(parent);
+    SELFTEST_ASSERT(child, 2);
+
+    struct pipe *pipe = pipe_alloc();
+    SELFTEST_ASSERT(pipe, 3);
+    SELFTEST_ASSERT(
+        cap_open_pipe(parent, pipe, true, CAP_RIGHT_READ, -1, false) >= 0, 4);
+    SELFTEST_ASSERT(
+        cap_open_pipe(child, pipe, false, CAP_RIGHT_WRITE, -1, false) >= 0, 5);
+
+    proc_exit(child, 0);
+    SELFTEST_ASSERT(child->state == PROC_STATE_ZOMBIE, 6);
+    SELFTEST_ASSERT(__atomic_load_n(&pipe->writers, __ATOMIC_ACQUIRE) == 0, 7);
+    byte c;
+    SELFTEST_ASSERT(pipe_read(pipe, &c, 1) == 0, 8); /* EOF, no block */
+
+    u16 pid;
+    i32 code;
+    SELFTEST_ASSERT(proc_wait_child(parent, &pid, &code) == 0, 9);
+    proc_set_state(parent, PROC_STATE_ZOMBIE);
+    proc_free(parent); /* closes the read end and frees the pipe */
+    return 0;
+}
+DEFINE_SELFTEST(proc_exit_closes_pipe, selftest_proc_exit_closes_pipe);

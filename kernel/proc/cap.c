@@ -1308,7 +1308,7 @@ void cap_space_init(struct proc *p)
                             true);
 }
 
-void cap_space_teardown(struct proc *p)
+void cap_space_teardown(struct proc *p, bool proc_table_locked)
 {
     assert(p);
 
@@ -1319,7 +1319,8 @@ void cap_space_teardown(struct proc *p)
         struct cap_slot_view slot = cap_slot_read(p, i);
         if (!slot.valid || slot.type != CAP_TYPE_DELEGATE)
             continue;
-        (void) cap_revoke_delegate_impl(p, cap_make_handle(&slot), true);
+        (void) cap_revoke_delegate_impl(p, cap_make_handle(&slot),
+                                        proc_table_locked);
     }
 
     u64 flags = proc_fd_lock_irqsave(p);

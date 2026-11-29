@@ -58,8 +58,7 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size);
 bool mqueue_check_owner(i32 handle, struct proc *caller);
 
 /* Close and release a message queue handle. Always tears the queue down, waking
- * any blocked senders/receivers with -EBADF. Used by the pre-capability ABI and
- * by sync_handle_teardown_proc.
+ * any blocked senders/receivers with -EBADF. Used by the pre-capability ABI.
  */
 i32 mqueue_close(i32 handle);
 

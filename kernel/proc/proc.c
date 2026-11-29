@@ -23,7 +23,6 @@
 #include "../lockdep.h"
 #include "../sched/waitqueue.h"
 #include "../sync/futex.h"
-#include "../sync/sync_handle.h"
 #include "../timer/posix_timer.h"
 static struct proc proc_table[PROC_MAX];
 spinlock_t proc_table_lock = SPINLOCK_INITIALIZER;
@@ -145,7 +144,7 @@ static void proc_free_locked(struct proc *p)
 
     proc_free_user_pages(p);
 
-    cap_space_teardown(p);
+    cap_space_teardown(p, true);
 
     p->n_vmas = 0;
     p->generation++;
@@ -860,7 +859,7 @@ void proc_exit(struct proc *p, i32 exit_code)
          * caller (SIGKILL racing with sys_exit, or two threads calling exit
          * concurrently) cannot pass this guard and double-execute
          * futex_exit_robust_list / posix_timer_teardown_proc /
-         * sync_handle_teardown_proc.
+         * cap_space_teardown.
          */
         p->is_exiting = true;
         proc_table_unlock_irqrestore(flags);
@@ -874,16 +873,25 @@ void proc_exit(struct proc *p, i32 exit_code)
      */
     futex_exit_robust_list(p);
 
-    /* Tear down armed POSIX timers before detaching the task link. Prevents the
-     * timer expiry callback from signaling a dead process.
+    /* Disarm this process's POSIX timers before detaching the task link, so the
+     * expiry callback cannot signal a dead process.
      */
     posix_timer_teardown_proc(p);
 
-    /* Release sync handles owned by this process. */
-    sync_handle_teardown_proc(p);
-
     /* Reparent children before going zombie. */
     proc_reparent_children(p);
+
+    /* Drop every capability now rather than at reap. Each object's refcount
+     * then decides its lifetime: a sync object or timer whose capability was
+     * passed to another process stays, and the rest go. Before, exit freed this
+     * process's sync slots outright and the reap dropped their caps again,
+     * freeing whatever another process had since allocated in a reused slot.
+     * Closing fds here also gives a child's pipe its EOF before the parent
+     * waits for it. This takes the FD lock, so it runs before proc_table_lock;
+     * proc_free_locked repeats it for caps a still-running sibling thread opens
+     * meanwhile.
+     */
+    cap_space_teardown(p, false);
 
     /* Determine parent status, detach task link, and transition to ZOMBIE under
      * a single lock hold to avoid TOCTOU and data races.

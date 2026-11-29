@@ -160,9 +160,9 @@ struct proc {
 
     /* Single-shot guard for proc_exit so a race between sys_exit and a
      * SIGKILL-driven exit on the same proc cannot double-execute the teardown
-     * (futex_exit_robust_list, posix_timer_teardown_proc,
-     * sync_handle_teardown_proc). Set under proc_table_lock; cleared implicitly
-     * by proc_alloc's memset on slot reuse.
+     * (futex_exit_robust_list, posix_timer_teardown_proc, cap_space_teardown).
+     * Set under proc_table_lock; cleared implicitly by proc_alloc's memset on
+     * slot reuse.
      */
     bool is_exiting;
     i32 exit_code;

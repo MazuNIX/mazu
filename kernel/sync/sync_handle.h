@@ -118,7 +118,4 @@ void sync_rwlock_free_idx(i32 handle);
 void sync_rwlock_put_idx(i32 handle);
 bool sync_rwlock_inc_idx(i32 handle);
 
-/* Release all sync handles owned by a process.  Called during proc_exit. */
-void sync_handle_teardown_proc(struct proc *p);
-
 #endif /* MAZU_SYNC_HANDLE_H */

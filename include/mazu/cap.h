@@ -177,7 +177,11 @@ struct fd_pool_entry {
 
 void cap_init(void);
 void cap_space_init(struct proc *p);
-void cap_space_teardown(struct proc *p);
+
+/* Drop every capability of p. proc_table_locked says whether the caller holds
+ * proc_table_lock, which revoking delegates needs for its descendant scan.
+ */
+void cap_space_teardown(struct proc *p, bool proc_table_locked);
 
 u64 cap_make_handle(const struct cap_slot_view *slot);
 i64 cap_get_token(struct proc *p, i32 slot_idx, u8 expected_type);
