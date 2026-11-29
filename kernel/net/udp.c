@@ -93,9 +93,10 @@ struct result udp_handle_packet(struct netdev *recv_dev,
                                 struct send_buf sb,
                                 struct arena tmp)
 {
-    /* Look up the handler under udp_lock so that udp_unregister() guarantees no
-     * in-flight dispatch after it returns. The handler itself runs outside the
-     * lock — only the lookup is serialized.
+    /* Look up the handler under udp_lock; the handler itself runs outside the
+     * lock. Only the lookup is serialized: a dispatch that copied the handler
+     * can still run it after udp_unregister() returns, so a caller must not
+     * free handler state right after unregistering.
      */
     udp_handler_fn handler = NULL;
     u64 flags = spin_lock_irqsave(&udp_lock);
