@@ -461,14 +461,42 @@ struct proc *proc_find_controllable_locked(const struct proc *src,
         *err = -(i64) ESRCH;
         return NULL;
     }
+
+    /* A child sys_spawn is still building is not there yet. The child itself
+     * may already run before sys_spawn clears the flag, and may act on itself.
+     */
+    if (target != src &&
+        (target->state == PROC_STATE_EMBRYO || target->spawning)) {
+        *err = -(i64) ESRCH;
+        return NULL;
+    }
     /* A NULL src is the kernel, which may control any process. */
     if (src && !proc_is_ancestor_locked(src, target)) {
         *err = -(i64) EPERM;
         return NULL;
     }
+
     if (generation)
         *generation = target->generation;
     return target;
+}
+
+void proc_spawn_begin(struct proc *p)
+{
+    assert(p);
+    u64 flags = proc_table_lock_irqsave();
+    DEBUG_ASSERT(p->state == PROC_STATE_EMBRYO);
+    p->spawning = true;
+    proc_table_unlock_irqrestore(flags);
+}
+
+void proc_spawn_end(struct proc *p, u32 generation)
+{
+    assert(p);
+    u64 flags = proc_table_lock_irqsave();
+    if (p->generation == generation)
+        p->spawning = false;
+    proc_table_unlock_irqrestore(flags);
 }
 
 struct proc *proc_find(u16 pid)
@@ -576,17 +604,6 @@ static bool proc_child_wait_ready(struct proc *parent)
         find_zombie_child_locked(parent) || !has_any_child_locked(parent);
     proc_table_unlock_irqrestore(flags);
     return ready;
-}
-
-void proc_notify_parent(struct proc *child)
-{
-    assert(child);
-    u64 flags = proc_table_lock_irqsave();
-    sz wake_slot = proc_parent_slot_locked(child);
-    proc_table_unlock_irqrestore(flags);
-
-    if (wake_slot < PROC_MAX)
-        wake_up(&child_wqs[wake_slot], 1);
 }
 
 i32 proc_wait_child_commit(struct proc *parent,
@@ -748,21 +765,6 @@ void proc_free_user_pages(struct proc *p)
         }
     }
     p->n_user_pages = 0;
-}
-
-bool proc_is_missing_or_zombie(u16 pid)
-{
-    bool result = true;
-    u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_table[i].pid == pid) {
-            result = proc_table[i].state == PROC_STATE_ZOMBIE;
-            break;
-        }
-    }
-    proc_table_unlock_irqrestore(flags);
-    return result;
 }
 
 i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms)
@@ -940,8 +942,8 @@ static void proc_exit_impl(struct proc *p,
         u64 flags = proc_table_lock_irqsave();
         bool already_exiting =
             p->magic != PROC_MAGIC || p->state == PROC_STATE_ZOMBIE ||
-            p->state == PROC_STATE_FREE || p->is_exiting ||
-            (check_generation && p->generation != generation);
+            p->state == PROC_STATE_FREE || p->state == PROC_STATE_EMBRYO ||
+            p->is_exiting || (check_generation && p->generation != generation);
         if (already_exiting) {
             proc_table_unlock_irqrestore(flags);
             return;

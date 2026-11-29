@@ -165,6 +165,12 @@ struct proc {
      * slot reuse.
      */
     bool is_exiting;
+
+    /* Set by sys_spawn until the child's first task is created and enqueued.
+     * The child is RUNNING by then, but still under construction, so it does
+     * not take signals yet. Cleared under proc_table_lock.
+     */
+    bool spawning;
     i32 exit_code;
 
     /* Per-process syscall whitelist. 0 = unrestricted. Two u64 words cover
@@ -286,7 +292,8 @@ struct proc *proc_find_locked(u16 pid);
 /* Look pid up for src to control: signal it, change its scheduling, or hand it
  * a capability. src may control itself and its descendants, followed through
  * parent pid and generation; a NULL src is the kernel and may control any
- * process.
+ * process. A child sys_spawn is still building counts as missing until it is
+ * done, except to itself.
  *
  * Returns the process, with its generation in *generation if that is not NULL,
  * or NULL with *err set to ESRCH or EPERM. Caller holds proc_table_lock.
@@ -306,6 +313,36 @@ sz proc_collect_descendants_locked(struct proc *root,
                                    struct proc **out,
                                    u32 *out_generations,
                                    sz max);
+
+/* Whether p exists as a process: past EMBRYO and not yet a ZOMBIE. Caller holds
+ * proc_table_lock.
+ */
+static inline bool proc_is_built(const struct proc *p)
+{
+    return p->state != PROC_STATE_FREE && p->state != PROC_STATE_ZOMBIE &&
+           p->state != PROC_STATE_EMBRYO;
+}
+
+/* Whether p is built and sys_spawn is done with it, so other processes may act
+ * on it. Caller holds proc_table_lock.
+ */
+static inline bool proc_is_live(const struct proc *p)
+{
+    return proc_is_built(p) && !p->spawning;
+}
+
+/* Mark p, fresh from proc_alloc and still EMBRYO, as under construction. The
+ * flag is set under proc_table_lock, so a signaler that later sees p RUNNING
+ * also sees it spawning.
+ */
+void proc_spawn_begin(struct proc *p);
+
+/* p's first task is enqueued: let other processes signal it, hand it a
+ * capability, or change its scheduling. The child may already have run, exited,
+ * and been reaped, and its slot reused, so this clears the flag only while p is
+ * still the incarnation with this generation.
+ */
+void proc_spawn_end(struct proc *p, u32 generation);
 
 /* Whether child is parent's child: its recorded parent pid and generation both
  * match, so a reused pid alone does not count.
@@ -375,9 +412,6 @@ i32 proc_wait_child_commit(struct proc *parent,
 /* proc_wait_child_commit with nothing to deliver. */
 i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code);
 
-/* Wake the parent's child_wq (called when a child enters ZOMBIE). */
-void proc_notify_parent(struct proc *child);
-
 /* Load a flat binary into process memory at USER_CODE_BASE. */
 __must_check struct result proc_load_flat(struct proc *p,
                                           struct byte_view binary);
@@ -385,9 +419,6 @@ __must_check struct result proc_load_flat(struct proc *p,
 /* Load an ELF binary, mapping PT_LOAD segments at their vaddr. */
 __must_check struct result proc_load_elf(struct proc *p,
                                          struct byte_view binary);
-
-/* Return true if pid is absent from the process table or already ZOMBIE. */
-bool proc_is_missing_or_zombie(u16 pid);
 
 /* Reparent all live children of 'parent' to PID 1 (init). If PID 1 is missing,
  * zombie children are auto-reaped. Must be called before the parent transitions

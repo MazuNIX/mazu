@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <kernel/ipc/mqueue.h>
+#include <kernel/proc/pipe.h>
 #include <kernel/sync/sync_handle.h>
 #include <mazu/cap.h>
 #include <mazu/kvalloc.h>
@@ -2419,6 +2420,91 @@ static i32 selftest_kill_unrelated_eperm(void)
     return 0;
 }
 DEFINE_SELFTEST(kill_unrelated_eperm, selftest_kill_unrelated_eperm);
+
+/* A child that sys_spawn is still building cannot be signaled, ended, or handed
+ * a capability by another process: kill and cap_transfer report ESRCH. Direct
+ * delivery and proc_exit leave it alone while it is EMBRYO, and delivery until
+ * its first task exists. Its parent used to be able to tear it down mid-spawn.
+ */
+static i32 selftest_kill_embryo_child_esrch(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    struct proc *child = proc_alloc();
+    SELFTEST_ASSERT(child, 2);
+    proc_test_link(child, a);
+
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_KILL, child->pid, SIGKILL, 0) == -(i64) ESRCH, 3);
+    /* To an unrelated process it is just as missing, not forbidden. */
+    struct proc *b;
+    struct sched_task *tb;
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 18);
+    i64 unrelated_rc = control_call(tb, SYS_KILL, child->pid, 0, 0);
+    free_proc_and_task(b, tb);
+    SELFTEST_ASSERT(unrelated_rc == -(i64) ESRCH, 19);
+    /* A capability cannot land in it either. */
+    struct pipe *pipe = pipe_alloc();
+    SELFTEST_ASSERT(pipe, 14);
+    i32 fd = cap_open_pipe(a, pipe, true, CAP_RIGHT_READ | CAP_RIGHT_GRANT, -1,
+                           false);
+    SELFTEST_ASSERT(fd >= 0, 15);
+    pipe_close_write(pipe); /* only the read end is installed */
+    i64 token = cap_get_token(a, fd, CAP_TYPE_FD);
+    SELFTEST_ASSERT(cap_transfer(a, child->pid, (u64) token, CAP_RIGHT_READ) ==
+                        -(i64) ESRCH,
+                    16);
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_SIGQUEUE, child->pid, SIGKILL, 1) == -(i64) ESRCH,
+        4);
+    SELFTEST_ASSERT(signal_send(child, SIGKILL) == 0, 5);
+    SELFTEST_ASSERT(signal_send(child, SIGUSR1) == 0, 7);
+    SELFTEST_ASSERT(signal_queue_send(child, SIGUSR1, 9) == 0, 8);
+    SELFTEST_ASSERT(child->sig_state.proc_pending == 0, 9); /* nothing queued */
+    proc_exit(child, 0);
+    SELFTEST_ASSERT(child->state == PROC_STATE_EMBRYO && !child->is_exiting, 6);
+
+    /* RUNNING and still spawning, with no task yet: still missing. */
+    child->spawning = true;
+    proc_set_state(child, PROC_STATE_RUNNING);
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_KILL, child->pid, SIGKILL, 0) == -(i64) ESRCH, 10);
+    SELFTEST_ASSERT(cap_transfer(a, child->pid, (u64) token, CAP_RIGHT_READ) ==
+                        -(i64) ESRCH,
+                    17);
+
+    /* Before its first task exists, not even the kernel reaches it. */
+    SELFTEST_ASSERT(signal_send(child, SIGKILL) == 0, 20);
+    SELFTEST_ASSERT(signal_send(child, SIGUSR1) == 0, 21);
+    SELFTEST_ASSERT(child->sig_state.proc_pending == 0 &&
+                        child->state == PROC_STATE_RUNNING,
+                    22);
+
+    /* Once its task is attached, the kernel acting for the child itself, as its
+     * own timer would, reaches it.
+     */
+    struct sched_task *tchild = alloc_mock_task();
+    SELFTEST_ASSERT(tchild, 23);
+    tchild->proc = child;
+    u64 pflags = proc_table_lock_irqsave();
+    bool attached = proc_attach_task(child, tchild);
+    proc_table_unlock_irqrestore(pflags);
+    SELFTEST_ASSERT(attached, 24);
+    SELFTEST_ASSERT(signal_send(child, SIGUSR1) == 0, 11);
+    SELFTEST_ASSERT(child->sig_state.proc_pending & sig_bit(SIGUSR1), 12);
+
+    /* The child runs before sys_spawn clears the flag, and may probe itself. */
+    a->spawning = true;
+    i64 self_rc = control_call(ta, SYS_KILL, a->pid, 0, 0);
+    a->spawning = false;
+    SELFTEST_ASSERT(self_rc == 0, 13);
+
+    free_proc_and_task(child, tchild);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(kill_embryo_child_esrch, selftest_kill_embryo_child_esrch);
 
 /* sched_setscheduler and sched_setaffinity with a pid reach only the caller and
  * its descendants. Any process used to be able to drop any process's leader to

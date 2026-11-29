@@ -59,11 +59,10 @@ DEFINE_SELFTEST(cap_timer_token_drop, selftest_cap_timer_token_drop);
 
 static i32 selftest_cap_transfer_revokes_child_dups(void)
 {
-    struct proc *parent = proc_alloc();
-    struct proc *child = proc_alloc();
+    struct proc *parent = alloc_running_proc();
+    struct proc *child = alloc_child_of(parent);
     assert(parent);
     assert(child);
-    proc_test_link(child, parent);
 
     struct pipe *pipe = pipe_alloc();
     assert(pipe);
@@ -83,14 +82,13 @@ static i32 selftest_cap_transfer_revokes_child_dups(void)
     /* The child's copy lacks GRANT, so even its own child cannot get it, and
      * the parent is no descendant of the child at all.
      */
-    struct proc *grandchild = proc_alloc();
+    struct proc *grandchild = alloc_child_of(child);
     assert(grandchild);
-    proc_test_link(grandchild, child);
     assert(cap_transfer(child, grandchild->pid, (u64) child_token,
                         CAP_RIGHT_READ) == -(i64) EACCES);
     assert(cap_transfer(child, parent->pid, (u64) child_token,
                         CAP_RIGHT_READ) == -(i64) EPERM);
-    proc_free(grandchild);
+    proc_test_free(grandchild);
 
     assert(cap_dup_fd(child, 3, 4, true) == 4);
     assert(cap_fd_is_valid(child, 4));
@@ -99,8 +97,8 @@ static i32 selftest_cap_transfer_revokes_child_dups(void)
     assert(!cap_fd_is_valid(child, 3));
     assert(!cap_fd_is_valid(child, 4));
 
-    proc_free(parent);
-    proc_free(child);
+    proc_test_free(parent);
+    proc_test_free(child);
     return 0;
 }
 DEFINE_SELFTEST(cap_transfer_revokes_child_dups,
@@ -135,10 +133,9 @@ DEFINE_SELFTEST(cap_inherit_preserves_rights,
 static i32 selftest_cap_revoke_preserves_unrelated_aliases(void)
 {
     struct proc *parent = proc_alloc();
-    struct proc *child = proc_alloc();
+    struct proc *child = alloc_child_of(parent);
     assert(parent);
     assert(child);
-    proc_test_link(child, parent);
 
     struct pipe *pipe = pipe_alloc();
     assert(pipe);
@@ -167,7 +164,7 @@ static i32 selftest_cap_revoke_preserves_unrelated_aliases(void)
     assert(cap_fd_is_valid(child, 5));
 
     proc_free(parent);
-    proc_free(child);
+    proc_test_free(child);
     return 0;
 }
 DEFINE_SELFTEST(cap_revoke_preserves_unrelated_aliases,
@@ -200,12 +197,11 @@ DEFINE_SELFTEST(cap_inherit_clones_non_grant_fd,
 static i32 selftest_cap_revoke_delegate_revokes_spawned_child(void)
 {
     struct proc *donor = proc_alloc();
-    struct proc *parent = proc_alloc();
+    struct proc *parent = alloc_child_of(donor);
     struct proc *child = proc_alloc();
     assert(donor);
     assert(parent);
     assert(child);
-    proc_test_link(parent, donor);
 
     struct pipe *pipe = pipe_alloc();
     assert(pipe);
@@ -229,7 +225,7 @@ static i32 selftest_cap_revoke_delegate_revokes_spawned_child(void)
     assert(!cap_fd_is_valid(child, 3));
 
     proc_free(donor);
-    proc_free(parent);
+    proc_test_free(parent);
     proc_free(child);
     return 0;
 }
@@ -424,19 +420,11 @@ DEFINE_SELFTEST(cap_mqueue_token_drop, selftest_cap_mqueue_token_drop);
  * freed, then A's parent reaps A: B's mutex must survive. Before, exit freed
  * A's slot outright and the reap dropped A's cap again, freeing B's mutex.
  */
-static struct proc *p2_child_of(struct proc *parent)
-{
-    struct proc *c = alloc_running_proc();
-    if (c)
-        proc_test_link(c, parent);
-    return c;
-}
-
 static i32 selftest_proc_exit_sync_slot_reuse(void)
 {
     struct proc *parent = alloc_running_proc();
     SELFTEST_ASSERT(parent, 1);
-    struct proc *a = p2_child_of(parent);
+    struct proc *a = alloc_child_of(parent);
     SELFTEST_ASSERT(a, 2);
 
     i32 idx_a = sync_mutex_alloc(a);
@@ -477,7 +465,7 @@ static i32 selftest_proc_exit_closes_pipe(void)
 {
     struct proc *parent = alloc_running_proc();
     SELFTEST_ASSERT(parent, 1);
-    struct proc *child = p2_child_of(parent);
+    struct proc *child = alloc_child_of(parent);
     SELFTEST_ASSERT(child, 2);
 
     struct pipe *pipe = pipe_alloc();
@@ -574,7 +562,7 @@ static i32 selftest_cap_transfer_to_reaped_proc(void)
 {
     struct proc *src = alloc_running_proc();
     SELFTEST_ASSERT(src, 1);
-    struct proc *dst = p2_child_of(src);
+    struct proc *dst = alloc_child_of(src);
     SELFTEST_ASSERT(dst, 2);
     u16 dst_pid = dst->pid;
 

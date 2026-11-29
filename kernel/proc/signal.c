@@ -225,14 +225,21 @@ static struct sched_task *signal_pick_wake_target_locked(struct proc *p,
     return signal_thread_is_alive(leader) ? leader : NULL;
 }
 
-/* Whether p is live and, when check_generation, still that incarnation. Caller
+/* Whether p can take a signal now and, when check_generation, is still that
+ * incarnation. An EMBRYO process is still being built by sys_spawn and takes
+ * none. A process still spawning (RUNNING, flag not yet cleared) takes one only
+ * once its first task is attached: before that sys_spawn may still free it on a
+ * failed task create, and a fatal signal would tear it down under sys_spawn.
+ * After that, senders from other processes are already refused at lookup
+ * (proc_find_controllable_locked), and what is left is the kernel acting for
+ * the process itself, such as its own timer expiring in that window. Caller
  * holds proc_table_lock.
  */
 static bool signal_target_live_locked(const struct proc *p,
                                       bool check_generation,
                                       u32 generation)
 {
-    return p->state != PROC_STATE_FREE && p->state != PROC_STATE_ZOMBIE &&
+    return proc_is_built(p) && (!p->spawning || p->n_tasks > 0) &&
            (!check_generation || p->generation == generation);
 }
 

@@ -636,6 +636,7 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
         kvalloc_free(buf_ba);
         return -(i64) ENOMEM;
     }
+    proc_spawn_begin(child);
     child->parent_pid = parent->pid;
     child->parent_generation = parent->generation;
 
@@ -704,15 +705,21 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
      */
     proc_set_state(child, PROC_STATE_RUNNING);
 
+    /* Once enqueued the child may run, exit, and be reaped, and its slot be
+     * reused, so snapshot what is reported and checked afterward.
+     */
+    u32 child_generation = child->generation;
+    u16 child_pid = child->pid;
     struct result tr = sched_create_user_task(child, entry, child_prio);
     if (tr.is_error) {
         proc_set_state(child, PROC_STATE_ZOMBIE);
         proc_free(child);
         return -(i64) tr.code;
     }
+    proc_spawn_end(child, child_generation);
     pr_info(STR("sys_spawn: pid=%hu spawned \"%s\" as pid=%hu\n"),
-            (u32) parent->pid, path, (u32) child->pid);
-    return (i64) child->pid;
+            (u32) parent->pid, path, (u32) child_pid);
+    return (i64) child_pid;
 }
 
 /* Copy a picked child's exit code to the user status pointer. */
@@ -1065,6 +1072,26 @@ static i64 sys_sysconf(struct trap_frame *tf, struct sched_task *td __unused)
     return sys_sysconf_query((i64) tf->a0);
 }
 
+/* proc_find_controllable_locked for a syscall made by td, with td's process as
+ * the source. Every syscall comes from a user task, so a task without a process
+ * is one its process's exit detached mid-syscall, not the kernel: it gets EPERM
+ * rather than the kernel's license to act on anyone. td->proc is read under
+ * proc_table_lock, under which proc_exit detaches. Caller holds
+ * proc_table_lock.
+ */
+static struct proc *syscall_target_locked(const struct sched_task *td,
+                                          u16 pid,
+                                          u32 *generation,
+                                          i64 *err)
+{
+    const struct proc *self = td ? td->proc : NULL;
+    if (!self) {
+        *err = -(i64) EPERM;
+        return NULL;
+    }
+    return proc_find_controllable_locked(self, pid, generation, err);
+}
+
 /* sched_setaffinity(pid, affinity): set CPU affinity for a task. a0 = pid (0 =
  * self), a1 = affinity (-1 = any, >= 0 = pinned hart).
  * Returns 0 on success, -EINVAL for invalid hart/args, -ESRCH for bad pid.
@@ -1104,11 +1131,8 @@ static i64 sys_sched_setaffinity(struct trap_frame *tf, struct sched_task *td)
          * thread-group leader (POSIX sched_setaffinity semantics).
          */
         u64 pflags = proc_table_lock_irqsave();
-        /* A task proc_exit detached has no process and no authority. */
-        const struct proc *self = td ? td->proc : NULL;
-        i64 err = -(i64) EPERM;
-        struct proc *p =
-            self ? proc_find_controllable_locked(self, pid, NULL, &err) : NULL;
+        i64 err;
+        struct proc *p = syscall_target_locked(td, pid, NULL, &err);
         struct sched_task *leader = p ? proc_thread_group_leader(p) : NULL;
         if (!leader) {
             proc_table_unlock_irqrestore(pflags);
@@ -2836,10 +2860,7 @@ static i64 sys_sched_getparam(struct trap_frame *tf __unused,
 /* Find the target of a signal syscall and check the caller may signal it.
  * Returns NULL with *err set to ESRCH or EPERM. On success *generation is the
  * target's generation, so delivery can skip a process that reused the slot
- * meanwhile. Every syscall comes from a user task, so a task without a process
- * is one proc_exit detached mid-syscall, not the kernel: it gets EPERM rather
- * than the kernel's license to signal anyone. td->proc is read under
- * proc_table_lock, under which proc_exit detaches.
+ * meanwhile.
  */
 static struct proc *signal_target(struct sched_task *td,
                                   u16 pid,
@@ -2847,12 +2868,7 @@ static struct proc *signal_target(struct sched_task *td,
                                   i64 *err)
 {
     u64 flags = proc_table_lock_irqsave();
-    const struct proc *self = td ? td->proc : NULL;
-    struct proc *target = NULL;
-    if (self)
-        target = proc_find_controllable_locked(self, pid, generation, err);
-    else
-        *err = -(i64) EPERM;
+    struct proc *target = syscall_target_locked(td, pid, generation, err);
     proc_table_unlock_irqrestore(flags);
     return target;
 }
@@ -3782,13 +3798,8 @@ static i64 sys_sched_setscheduler_h(struct trap_frame *tf,
     }
     u64 pflags = proc_table_lock_irqsave();
 
-    /* Reread td->proc under the lock: proc_exit may have detached td since the
-     * check above, and a NULL source would mean the kernel.
-     */
-    const struct proc *self = td->proc;
-    i64 err = -(i64) EPERM;
-    struct proc *target_proc =
-        self ? proc_find_controllable_locked(self, pid, NULL, &err) : NULL;
+    i64 err;
+    struct proc *target_proc = syscall_target_locked(td, pid, NULL, &err);
     struct sched_task *target =
         target_proc ? proc_thread_group_leader(target_proc) : NULL;
     if (target) {
@@ -4132,8 +4143,8 @@ i64 syscall_dispatch(struct trap_frame *tf, struct sched_task *td)
      * allowed: it cannot widen anything, and the kernel's own thread-exit
      * trampoline and cancellation dispatch SYS_THREAD_EXIT through here.
      */
-    if (proc && nr != SYS_EXIT && nr != SYS_THREAD_EXIT &&
-        (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0) {
+    if (proc && (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0 &&
+        nr != SYS_EXIT && nr != SYS_THREAD_EXIT) {
         u32 word = (u32) (nr / 64);
         u64 bit = (u64) 1 << (nr % 64);
         if (!(proc->syscall_allow[word] & bit)) {

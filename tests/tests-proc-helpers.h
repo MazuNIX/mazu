@@ -32,6 +32,24 @@ static inline void proc_test_link(struct proc *child, const struct proc *parent)
     child->parent_generation = parent->generation;
 }
 
+/* Free a test process in any state proc_free does not take directly. */
+static inline void proc_test_free(struct proc *p)
+{
+    if (p->state == PROC_STATE_RUNNING || p->state == PROC_STATE_STOPPED)
+        proc_set_state(p, PROC_STATE_ZOMBIE);
+    proc_free(p);
+}
+
+/* A RUNNING process that is parent's child. */
+static inline struct proc *alloc_child_of(const struct proc *parent)
+{
+    struct proc *c = alloc_running_proc();
+
+    if (c)
+        proc_test_link(c, parent);
+    return c;
+}
+
 struct test_child_count {
     const struct proc *parent;
     sz count;
