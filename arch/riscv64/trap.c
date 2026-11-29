@@ -696,7 +696,8 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
          */
         struct proc *fault_proc = NULL;
         u32 fault_gen = 0;
-        if (td) {
+        if (td && trap_from_user(tf)) {
+            /* Only for a user fault: a kernel fault may hold this lock. */
             u64 pflags = proc_table_lock_irqsave();
             fault_proc = td->proc;
             fault_gen = fault_proc ? fault_proc->generation : 0;
