@@ -197,6 +197,10 @@ i32 cap_open_vfs(struct proc *p,
                  u32 open_flags,
                  i32 slot_hint,
                  bool exact_target);
+
+/* Mint an fd for one end of pipe. On success the fd owns that end; on failure
+ * the end has already been closed, so the caller must not close it again.
+ */
 i32 cap_open_pipe(struct proc *p,
                   struct pipe *pipe,
                   bool read_end,

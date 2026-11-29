@@ -8,6 +8,7 @@
 #include <mazu/uaccess.h>
 #include <mazu/vfs.h>
 #include "../kernel/sync/futex.h"
+#include "tests-common.h"
 #include "tests-proc-helpers.h"
 
 static bool syscall_test_vfs_available(void)
@@ -2012,3 +2013,58 @@ static i32 selftest_sigqueue_abi_numbering(void)
     return 0;
 }
 DEFINE_SELFTEST(sigqueue_abi_numbering, selftest_sigqueue_abi_numbering);
+
+/* sys_pipe must roll back cleanly when the fd table runs out: with no free slot
+ * the read end fails, and with one free slot the write end does. Each end must
+ * be closed exactly once, so the pipe is freed and no fd is left behind.
+ *
+ * Pipe headers are recycled last in, first out, and nothing else creates pipes
+ * while selftests run. So a header freed just before sys_pipe is the one it
+ * takes, and the next pipe_alloc returns that header again only if the rollback
+ * freed it. Global page counts would race with other harts.
+ */
+static i32 pipe_emfile_rollback_once(struct proc *p,
+                                     struct sched_task *td,
+                                     u32 spare)
+{
+    for (sz i = PROC_FD_STDERR + 1; i < PROC_FD_MAX - spare; i++)
+        SELFTEST_ASSERT(cap_dup_fd(p, PROC_FD_STDOUT, (i32) i, true) == (i32) i,
+                        1);
+
+    struct pipe *freed = pipe_alloc();
+    SELFTEST_ASSERT(freed, 2);
+    pipe_close_read(freed);
+    pipe_close_write(freed);
+
+    struct trap_frame tf = {0};
+    tf.a0 = USER_DATA_BASE;
+    SELFTEST_ASSERT(sys_pipe(&tf, td) == -(i64) EMFILE, 3);
+
+    struct pipe *again = pipe_alloc();
+    SELFTEST_ASSERT(again, 4);
+    pipe_close_read(again);
+    pipe_close_write(again);
+    SELFTEST_ASSERT(again == freed, 5);
+
+    /* The spare slot, if any, is free again for the next open. */
+    if (spare)
+        SELFTEST_ASSERT(
+            cap_dup_fd(p, PROC_FD_STDOUT, -1, false) == (i32) (PROC_FD_MAX - 1),
+            6);
+    return 0;
+}
+
+static i32 selftest_pipe_emfile_rollback(void)
+{
+    for (u32 spare = 0; spare <= 1; spare++) {
+        struct proc *p;
+        struct sched_task *td;
+        SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 10);
+        i32 rc = pipe_emfile_rollback_once(p, td, spare);
+        free_proc_and_task(p, td);
+        if (rc)
+            return rc + (i32) spare * 10;
+    }
+    return 0;
+}
+DEFINE_SELFTEST(pipe_emfile_rollback, selftest_pipe_emfile_rollback);

@@ -935,18 +935,19 @@ static i64 sys_pipe(struct trap_frame *tf, struct sched_task *td)
     if (!pipe)
         return -(i64) ENOMEM;
 
+    /* On failure cap_open_pipe has already closed the end it was given, so each
+     * path below closes only what it still owns.
+     */
     i32 rfd = cap_open_pipe(p, pipe, true, CAP_RIGHT_READ | CAP_RIGHT_GRANT, -1,
                             false);
     if (rfd < 0) {
-        pipe_close_read(pipe);
-        pipe_close_write(pipe);
+        pipe_close_write(pipe); /* the write end was never handed out */
         return rfd;
     }
     i32 wfd = cap_open_pipe(p, pipe, false, CAP_RIGHT_WRITE | CAP_RIGHT_GRANT,
                             -1, false);
     if (wfd < 0) {
-        proc_close_fd(p, rfd);
-        pipe_close_write(pipe);
+        proc_close_fd(p, rfd); /* closes the read end, freeing the pipe */
         return wfd;
     }
 
