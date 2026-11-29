@@ -537,7 +537,21 @@ static i32 selftest_proc_wait_last_child_wakes_all(void)
     wait_pair_echild = 0;
     for (i32 i = 0; i < 2; i++)
         SELFTEST_ASSERT(!sched_create_task(wait_pair_waiter, NULL).is_error, 3);
-    SELFTEST_KICK_AND_YIELD(50); /* let both block in proc_wait_child */
+
+    /* Exit the child only once both waiters are queued on the parent, so the
+     * test checks the wake rather than how soon a waiter got scheduled.
+     */
+    struct wait_queue_head *wq = &child_wqs[proc_slot(parent)];
+    sz queued = 0;
+    for (i32 i = 0; i < 200 && queued < 2; i++) {
+        SELFTEST_KICK_AND_YIELD(5);
+        u64 f = spin_lock_irqsave(&wq->lock);
+        queued = 0;
+        for (struct list_head *n = wq->head.next; n != &wq->head; n = n->next)
+            queued++;
+        spin_unlock_irqrestore(&wq->lock, f);
+    }
+    SELFTEST_ASSERT(queued == 2, 7);
     SELFTEST_ASSERT(wait_pair_done == 0, 4);
 
     proc_exit(child, 0);

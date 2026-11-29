@@ -448,6 +448,10 @@ static i32 selftest_pipe_close_race(void)
     sz after = kvalloc_stats_get().free_pages;
     __atomic_store_n(&pipe_race_stop, true, __ATOMIC_RELEASE);
     SELFTEST_ASSERT(!selftest_poll_flag(&pipe_race_exited, 40, 50), 5);
+    /* After a timeout the closer never took the last pipe's write end. */
+    if (__atomic_load_n(&pipe_race_ack, __ATOMIC_ACQUIRE) <
+        __atomic_load_n(&pipe_race_seq, __ATOMIC_ACQUIRE))
+        pipe_close_write(pipe_race_slot);
     SELFTEST_ASSERT(rc == 0, rc);
     SELFTEST_ASSERT(after == before, 6);
     return 0;

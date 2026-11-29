@@ -210,8 +210,15 @@ static i32 test_mq_close_wakes_blocked_sender(void)
     mq_close_send_done = false;
     mq_close_send_rc = 0;
     struct result r = sched_create_task(mq_close_blocked_sender, NULL);
-    SELFTEST_ASSERT(!r.is_error, 3);
-    SELFTEST_ASSERT(!selftest_poll_flag(&mq_close_send_started, 40, 50), 4);
+    if (r.is_error) {
+        mqueue_close(h);
+        return 3;
+    }
+    /* On a timeout below, closing the queue still releases the sender. */
+    if (selftest_poll_flag(&mq_close_send_started, 40, 50)) {
+        mqueue_close(h);
+        return 4;
+    }
 
     /* Close only once the sender is queued, or it could reach mqueue_send after
      * the close and get EBADF from the handle check instead.
@@ -224,7 +231,10 @@ static i32 test_mq_close_wakes_blocked_sender(void)
         if (!queued)
             sleep_ms(time_ms_new(10));
     }
-    SELFTEST_ASSERT(queued, 5);
+    if (!queued) {
+        mqueue_close(h);
+        return 5;
+    }
 
     SELFTEST_ASSERT(mqueue_close(h) == 0, 6);
     SELFTEST_ASSERT(!selftest_poll_flag(&mq_close_send_done, 40, 50), 7);

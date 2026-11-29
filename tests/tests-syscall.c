@@ -2348,6 +2348,7 @@ static i32 selftest_futex_rejects_foreign_address(void)
     const vaddr_t va_a = a->va_code_base + 160UL * PAGE_SIZE;
     const vaddr_t va_b = b->va_code_base + 160UL * PAGE_SIZE;
     i32 rc = 0;
+    bool waiter_spawned = false;
     if (proc_map_user_page(a, va_a, PT_FLAG_RW | PT_FLAG_USER).is_error)
         rc = 3;
     else if (proc_map_user_page(b, va_b, PT_FLAG_RW | PT_FLAG_USER).is_error)
@@ -2362,6 +2363,7 @@ static i32 selftest_futex_rejects_foreign_address(void)
         rc = 5;
         goto out;
     }
+    waiter_spawned = true;
     if (selftest_poll_flag(&futex_foreign_started, 40, 50)) {
         rc = 6;
         goto out;
@@ -2385,6 +2387,11 @@ static i32 selftest_futex_rejects_foreign_address(void)
         rc = 14;
 
 out:
+    /* Never leave the waiter blocked on a word whose page is about to go. */
+    for (i32 i = 0; waiter_spawned && i < 40 && !futex_foreign_woken; i++) {
+        (void) futex_wake(va_a, 1);
+        SELFTEST_KICK_AND_YIELD(20);
+    }
     free_proc_and_task(b, tb);
     free_proc_and_task(a, ta);
     return rc;

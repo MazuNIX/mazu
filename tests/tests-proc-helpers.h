@@ -35,7 +35,7 @@ static inline void proc_test_link(struct proc *child, const struct proc *parent)
 /* Free a test process in any state proc_free does not take directly. */
 static inline void proc_test_free(struct proc *p)
 {
-    if (p->state == PROC_STATE_RUNNING || p->state == PROC_STATE_STOPPED)
+    if (p->state != PROC_STATE_ZOMBIE && p->state != PROC_STATE_EMBRYO)
         proc_set_state(p, PROC_STATE_ZOMBIE);
     proc_free(p);
 }
