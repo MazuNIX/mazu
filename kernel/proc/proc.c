@@ -128,6 +128,37 @@ static u16 proc_alloc_pid_locked(void)
     return 0;
 }
 
+/* Open a write section on p's VMA table: take vma_lock with interrupts off and
+ * bump vma_seq, so a lock-free reader that overlaps the change retries.
+ */
+static u64 proc_vma_write_begin(struct proc *p)
+{
+    u64 flags = spin_lock_irqsave(&p->vma_lock);
+    seqcount_write_begin(&p->vma_seq);
+    return flags;
+}
+
+static void proc_vma_write_end(struct proc *p, u64 flags)
+{
+    seqcount_write_end(&p->vma_seq);
+    spin_unlock_irqrestore(&p->vma_lock, flags);
+}
+
+/* Store one VMA entry field by field. Readers load the same fields without the
+ * lock, so every access is atomic; vma_seq tells them when to retry.
+ */
+static void proc_vma_store(struct vma *v,
+                           vaddr_t base,
+                           sz len,
+                           u16 perms,
+                           bool active)
+{
+    __atomic_store_n(&v->base, base, __ATOMIC_RELAXED);
+    __atomic_store_n(&v->len, len, __ATOMIC_RELAXED);
+    __atomic_store_n(&v->perms, perms, __ATOMIC_RELAXED);
+    __atomic_store_n(&v->active, active, __ATOMIC_RELAXED);
+}
+
 static void proc_free_locked(struct proc *p)
 {
     MAGIC_CHECK(p, PROC_MAGIC);
@@ -138,7 +169,9 @@ static void proc_free_locked(struct proc *p)
 
     cap_space_teardown(p);
 
-    p->n_vmas = 0;
+    u64 vflags = proc_vma_write_begin(p);
+    __atomic_store_n(&p->n_vmas, 0, __ATOMIC_RELAXED);
+    proc_vma_write_end(p, vflags);
     p->generation++;
     p->magic = 0xDEADDEADU; /* poison for use-after-free detection */
     p->state = PROC_STATE_FREE;
@@ -184,6 +217,11 @@ struct proc *proc_alloc(void)
         if (proc_table[i].state == PROC_STATE_FREE) {
             struct proc *p = &proc_table[i];
             u32 gen = p->generation;
+
+            /* Keep vma_seq counting up across reuse, so a reader still on the
+             * old process never sees the count it started from again.
+             */
+            seqcount_t vma_seq = p->vma_seq;
             u16 pid = proc_alloc_pid_locked();
             if (pid == 0) {
                 proc_table_unlock_irqrestore(flags);
@@ -191,6 +229,7 @@ struct proc *proc_alloc(void)
             }
             memset(p, 0, sizeof(*p));
             p->generation = gen;
+            p->vma_seq = vma_seq;
             p->magic = PROC_MAGIC;
             p->pid = pid;
             p->state = PROC_STATE_EMBRYO;
@@ -774,37 +813,144 @@ i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms)
         return -(i32) EINVAL;
     if ((uptr) base + (uptr) len < (uptr) base)
         return -(i32) EINVAL;
-    if (p->n_vmas >= PROC_VMA_MAX)
-        return -(i32) ENOMEM;
-    struct vma *v = &p->vmas[p->n_vmas++];
-    v->base = base;
-    v->len = len;
-    v->perms = perms;
-    v->active = true;
-    return 0;
+    u64 flags = proc_vma_write_begin(p);
+    i32 rc = 0;
+    sz n = p->n_vmas;
+    if (n >= PROC_VMA_MAX) {
+        rc = -(i32) ENOMEM;
+    } else {
+        proc_vma_store(&p->vmas[n], base, len, perms, true);
+        __atomic_store_n(&p->n_vmas, n + 1, __ATOMIC_RELAXED);
+    }
+    proc_vma_write_end(p, flags);
+    return rc;
 }
 
 bool proc_remove_vma(struct proc *p, vaddr_t base, sz len)
 {
     assert(p);
-    for (sz i = 0; i < p->n_vmas; i++) {
+    u64 flags = proc_vma_write_begin(p);
+    bool removed = false;
+    sz n = p->n_vmas;
+    for (sz i = 0; i < n; i++) {
         struct vma *v = &p->vmas[i];
         if (!v->active || v->base != base || v->len != len)
             continue;
 
-        p->n_vmas--;
-        p->vmas[i] = p->vmas[p->n_vmas];
-        memset(&p->vmas[p->n_vmas], 0, sizeof(p->vmas[p->n_vmas]));
-        p->vma_cache_read = PROC_VMA_MAX;
-        p->vma_cache_write = PROC_VMA_MAX;
-        return true;
+        /* Swap-delete: move the last entry into slot i. */
+        const struct vma *last = &p->vmas[n - 1];
+        proc_vma_store(v, last->base, last->len, last->perms, last->active);
+        proc_vma_store(&p->vmas[n - 1], 0, 0, 0, false);
+        __atomic_store_n(&p->n_vmas, n - 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&p->vma_cache_read, PROC_VMA_MAX, __ATOMIC_RELAXED);
+        __atomic_store_n(&p->vma_cache_write, PROC_VMA_MAX, __ATOMIC_RELAXED);
+        removed = true;
+        break;
     }
-    return false;
+    proc_vma_write_end(p, flags);
+    return removed;
 }
 
 bool proc_vma_contains(struct proc *p, ptr addr, sz len)
 {
     return proc_vma_check_access(p, addr, len, 0);
+}
+
+/* Whether VMA i of p covers [uaddr, uend) with required_perms; *covers says
+ * whether it covers the range at all. Fields are read atomically, as writers
+ * change them under the seqcount.
+ */
+static bool proc_vma_entry_allows(const struct proc *p,
+                                  sz i,
+                                  uptr uaddr,
+                                  uptr uend,
+                                  u16 required_perms,
+                                  bool *covers)
+{
+    const struct vma *v = &p->vmas[i];
+    *covers = false;
+    if (!__atomic_load_n(&v->active, __ATOMIC_RELAXED))
+        return false;
+    uptr vbase = (uptr) __atomic_load_n(&v->base, __ATOMIC_RELAXED);
+    uptr vend = vbase + (uptr) __atomic_load_n(&v->len, __ATOMIC_RELAXED);
+    if (uaddr < vbase || uend > vend)
+        return false;
+    *covers = true;
+    u16 perms = __atomic_load_n(&v->perms, __ATOMIC_RELAXED);
+    return !required_perms || (perms & required_perms) == required_perms;
+}
+
+/* One pass over p's VMAs: the cached index first, then every entry.
+ *
+ * Returns the verdict and sets *hit to the covering index, or PROC_VMA_MAX;
+ * *empty says whether the table had no entries.
+ */
+static bool proc_vma_scan(const struct proc *p,
+                          uptr uaddr,
+                          uptr uend,
+                          u16 required_perms,
+                          u8 cache,
+                          u8 *hit,
+                          bool *empty)
+{
+    sz n = __atomic_load_n(&p->n_vmas, __ATOMIC_RELAXED);
+    if (n > PROC_VMA_MAX)
+        n = PROC_VMA_MAX; /* a torn read; the seq check discards the pass */
+    *empty = n == 0;
+    *hit = PROC_VMA_MAX;
+    bool covers;
+    if (cache < n) {
+        bool ok = proc_vma_entry_allows(p, cache, uaddr, uend, required_perms,
+                                        &covers);
+        if (covers) {
+            *hit = cache;
+            return ok;
+        }
+    }
+    for (sz i = 0; i < n; i++) {
+        bool ok =
+            proc_vma_entry_allows(p, i, uaddr, uend, required_perms, &covers);
+        if (covers) {
+            *hit = (u8) i;
+            return ok;
+        }
+    }
+    return false;
+}
+
+/* Run one consistent pass for [addr, addr+len); *empty reports an empty table
+ * read in that same pass.
+ */
+static bool proc_vma_check_snapshot(struct proc *p,
+                                    ptr addr,
+                                    sz len,
+                                    u16 required_perms,
+                                    bool *empty)
+{
+    uptr uaddr = (uptr) addr;
+    uptr uend = uaddr + (uptr) len;
+    *empty = false;
+    if (uend < uaddr)
+        return false; /* overflow */
+
+    u8 *cache = (required_perms & VMA_PERM_WRITE) ? &p->vma_cache_write
+                                                  : &p->vma_cache_read;
+    u32 seq;
+    bool ok;
+    u8 hit;
+    do {
+        seq = seqcount_read_begin(&p->vma_seq);
+        ok = proc_vma_scan(p, uaddr, uend, required_perms,
+                           __atomic_load_n(cache, __ATOMIC_RELAXED), &hit,
+                           empty);
+    } while (seqcount_read_retry(&p->vma_seq, seq));
+
+    /* Store only a change, so repeated hits do not keep dirtying the line other
+     * harts read.
+     */
+    if (ok && __atomic_load_n(cache, __ATOMIC_RELAXED) != hit)
+        __atomic_store_n(cache, hit, __ATOMIC_RELAXED);
+    return ok;
 }
 
 bool proc_vma_check_access(struct proc *p, ptr addr, sz len, u16 required_perms)
@@ -813,48 +959,17 @@ bool proc_vma_check_access(struct proc *p, ptr addr, sz len, u16 required_perms)
         return false;
     if (len == 0)
         return true; /* zero-length access is always valid */
+    bool empty;
+    return proc_vma_check_snapshot(p, addr, len, required_perms, &empty);
+}
 
-    uptr uaddr = (uptr) addr;
-    uptr uend = uaddr + (uptr) len;
-    if (uend < uaddr)
-        return false; /* overflow */
-
-    u8 *cache = NULL;
-    if (required_perms & VMA_PERM_WRITE)
-        cache = &p->vma_cache_write;
-    else
-        cache = &p->vma_cache_read;
-
-    if (*cache < p->n_vmas) {
-        struct vma *v = &p->vmas[*cache];
-        if (v->active) {
-            uptr vbase = (uptr) v->base;
-            uptr vend = vbase + (uptr) v->len;
-            if (uaddr >= vbase && uend <= vend) {
-                if (!required_perms ||
-                    (v->perms & required_perms) == required_perms)
-                    return true;
-                return false;
-            }
-        }
-    }
-
-    for (sz i = 0; i < p->n_vmas; i++) {
-        struct vma *v = &p->vmas[i];
-        if (!v->active)
-            continue;
-        uptr vbase = (uptr) v->base;
-        uptr vend = vbase + (uptr) v->len;
-        if (uaddr >= vbase && uend <= vend) {
-            if (required_perms && (v->perms & required_perms) != required_perms)
-                return false;
-            *cache = (u8) i;
-            return true;
-        }
-    }
-
-    *cache = PROC_VMA_MAX;
-    return false;
+bool proc_vma_check_user(struct proc *p, ptr addr, sz len, u16 required_perms)
+{
+    if (!p || len == 0)
+        return true;
+    bool empty;
+    bool ok = proc_vma_check_snapshot(p, addr, len, required_perms, &empty);
+    return ok || empty;
 }
 
 void proc_reparent_children(struct proc *parent)

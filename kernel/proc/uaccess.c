@@ -30,11 +30,7 @@ static bool user_addr_range_ok(ptr addr, sz len, u16 vma_perms)
         return false;
 
     struct sched_task *td = sched_current_task();
-    if (td && td->proc && td->proc->n_vmas > 0) {
-        if (!proc_vma_check_access(td->proc, addr, len, vma_perms))
-            return false;
-    }
-    return true;
+    return !td || proc_vma_check_user(td->proc, addr, len, vma_perms);
 }
 
 static inline bool user_addr_single_page(ptr addr, sz len, u64 *page_out)

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <mazu/ipi.h>
+#include <mazu/pcpu.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
@@ -586,3 +587,97 @@ static i32 selftest_proc_wait_commit_failure_keeps_zombie(void)
 }
 DEFINE_SELFTEST(proc_wait_commit_failure_keeps_zombie,
                 selftest_proc_wait_commit_failure_keeps_zombie);
+
+/* One hart keeps removing and re-adding two VMAs, a 1-page one and a 16-page
+ * one at a different base, so swap-delete keeps rewriting the same slot with
+ * one or the other. The other hart checks, the whole time, that a fixed VMA in
+ * slot 0 always passes, and that an address inside the 16-page span above the
+ * 1-page VMA's base, but in neither VMA, never does. Before the table had a
+ * seqcount, a check could pair one entry's base with the other's length and
+ * pass that address.
+ */
+#define VMA_RACE_ROUNDS 200000
+static struct proc *volatile vma_race_proc;
+static volatile bool vma_race_stop;
+static volatile bool vma_race_exited;
+static volatile bool vma_race_failed;
+static volatile u32 vma_race_rounds;
+
+static void vma_race_writer(void *ctx __unused)
+{
+    struct proc *p = vma_race_proc;
+    const vaddr_t small = p->va_code_base + 64UL * PAGE_SIZE;
+    const vaddr_t big = p->va_code_base + 256UL * PAGE_SIZE;
+    while (!__atomic_load_n(&vma_race_stop, __ATOMIC_ACQUIRE)) {
+        /* Each add refills the slot its remove just freed, so neither fails. */
+        (void) proc_remove_vma(p, small, PAGE_SIZE);
+        i32 rc = proc_add_vma(p, small, PAGE_SIZE, VMA_PERM_READ);
+        (void) proc_remove_vma(p, big, 16UL * PAGE_SIZE);
+        rc |= proc_add_vma(p, big, 16UL * PAGE_SIZE, VMA_PERM_READ);
+        if (rc != 0) {
+            __atomic_store_n(&vma_race_failed, true, __ATOMIC_RELEASE);
+            break;
+        }
+        __atomic_add_fetch(&vma_race_rounds, 1, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&vma_race_exited, true, __ATOMIC_RELEASE);
+}
+
+static i32 selftest_proc_vma_check_concurrent(void)
+{
+    if (nr_cpus_online < 2)
+        return 0; /* the race needs a second hart */
+
+    struct proc *p = alloc_running_proc();
+    SELFTEST_ASSERT(p, 1);
+    const vaddr_t fixed = p->va_code_base;
+    const vaddr_t small = p->va_code_base + 64UL * PAGE_SIZE;
+    const vaddr_t big = p->va_code_base + 256UL * PAGE_SIZE;
+    SELFTEST_ASSERT(proc_add_vma(p, fixed, PAGE_SIZE, VMA_PERM_READ) == 0, 2);
+    SELFTEST_ASSERT(proc_add_vma(p, small, PAGE_SIZE, VMA_PERM_READ) == 0, 3);
+    SELFTEST_ASSERT(proc_add_vma(p, big, 16UL * PAGE_SIZE, VMA_PERM_READ) == 0,
+                    4);
+    /* Inside [small, small + 16 pages) but in no VMA. */
+    const vaddr_t hole = small + 8UL * PAGE_SIZE;
+    SELFTEST_ASSERT(!proc_vma_check_access(p, hole, 8, VMA_PERM_READ), 5);
+
+    vma_race_proc = p;
+    vma_race_stop = false;
+    vma_race_exited = false;
+    vma_race_failed = false;
+    vma_race_rounds = 0;
+    SELFTEST_ASSERT(
+        !sched_create_task_pinned(vma_race_writer, NULL, SCHED_PRIO_NORMAL,
+                                  get_cpuid() == 0 ? 1 : 0)
+             .is_error,
+        6);
+
+    /* Wait for the writer to finish a round, so the checks below overlap it. */
+    volatile i32 started = 0;
+    for (i32 i = 0; i < 2000 && !started; i++) {
+        started = __atomic_load_n(&vma_race_rounds, __ATOMIC_ACQUIRE) > 0;
+        if (!started)
+            sleep_ms(time_ms_new(1));
+    }
+    u32 rounds_before = __atomic_load_n(&vma_race_rounds, __ATOMIC_ACQUIRE);
+
+    i32 rc = started ? 0 : 10;
+    for (u32 i = 0; i < VMA_RACE_ROUNDS && rc == 0; i++) {
+        if (!proc_vma_check_access(p, fixed, 8, VMA_PERM_READ))
+            rc = 7;
+        else if (proc_vma_check_access(p, hole, 8, VMA_PERM_READ))
+            rc = 8;
+    }
+
+    u32 rounds_during =
+        __atomic_load_n(&vma_race_rounds, __ATOMIC_ACQUIRE) - rounds_before;
+    __atomic_store_n(&vma_race_stop, true, __ATOMIC_RELEASE);
+    SELFTEST_ASSERT(!selftest_poll_flag(&vma_race_exited, 40, 50), 9);
+    if (rc == 0 && (vma_race_failed || rounds_during == 0))
+        rc = 11; /* the writer must run, and succeed, during the checks */
+    proc_set_state(p, PROC_STATE_ZOMBIE);
+    proc_free(p);
+    SELFTEST_ASSERT(rc == 0, rc);
+    return 0;
+}
+DEFINE_SELFTEST(proc_vma_check_concurrent, selftest_proc_vma_check_concurrent);

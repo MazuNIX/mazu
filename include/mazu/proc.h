@@ -16,6 +16,7 @@
 #include <mazu/cap.h>
 #include <mazu/error.h>
 #include <mazu/paging.h>
+#include <mazu/seqcount.h>
 #include <mazu/spinlock.h>
 #include <mazu/uaccess.h>
 #include <mazu/vfs.h>
@@ -145,6 +146,15 @@ struct proc {
 
     sz cwd_len;
     sz n_user_pages;
+
+    /* vmas[0..n_vmas) change only under vma_lock, inside a vma_seq write
+     * section. proc_vma_check_access reads them without the lock and retries
+     * when vma_seq moved under it; both sides access the fields atomically.
+     * vma_lock is a leaf: it may be taken under proc_table_lock, and nothing is
+     * taken while it is held, so it has no lockdep level.
+     */
+    spinlock_t vma_lock;
+    seqcount_t vma_seq;
     sz n_vmas;
     struct vma vmas[PROC_VMA_MAX];
     struct {
@@ -384,6 +394,12 @@ bool proc_vma_check_access(struct proc *p,
                            ptr addr,
                            sz len,
                            u16 required_perms);
+
+/* proc_vma_check_access for a user access check: a process with no VMAs yet
+ * (kernel-loaded and mock processes) passes, and that emptiness is read in the
+ * same snapshot as the VMAs themselves.
+ */
+bool proc_vma_check_user(struct proc *p, ptr addr, sz len, u16 required_perms);
 
 /* Transition a process to a new state with validity checking. DEBUG_ASSERT
  * fires on invalid transitions (e.g., FREE -> ZOMBIE).
