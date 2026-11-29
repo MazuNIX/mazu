@@ -37,6 +37,15 @@ and per-process `syscall_allow` bitmask whitelist (`EACCES`). Denied
 syscalls are logged to the kernel log ring buffer. Security counters
 are exposed via `/api/stats`.
 
+A process's allow-list is all zero, meaning unrestricted, unless its
+parent confined it. A spawned child inherits the parent's list before
+it can run, and `SPAWN_ATTR_SYSCALLS` in the spawn attributes narrows
+it further: the child's list is the parent's list intersected with the
+requested one, so a child never gains a syscall its parent lacks.
+`SYS_EXIT` and `SYS_THREAD_EXIT` pass the gate whatever the list says,
+since ending cannot widen anything and the kernel's own thread-exit
+path dispatches `SYS_THREAD_EXIT` through it.
+
 Syscalls that act on another process (`kill`, `sigqueue`,
 `sched_setscheduler` and `sched_setaffinity` with a pid, and
 `cap_transfer`) are allowed only

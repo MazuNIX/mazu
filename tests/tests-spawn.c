@@ -2,6 +2,7 @@
 #include <mazu/cap.h>
 #include <mazu/selftest.h>
 #include <mazu/spawn.h>
+#include <mazu/syscall.h>
 #include <mazu/vfs.h>
 #include "tests-common.h"
 
@@ -356,3 +357,56 @@ static i32 selftest_spawn_fa_open_grants_inherit(void)
 }
 DEFINE_SELFTEST(spawn_fa_open_grants_inherit,
                 selftest_spawn_fa_open_grants_inherit);
+
+/* Whether list allows syscall nr; an all-zero list allows everything. */
+static bool spawn_test_allows(const u64 list[2], u32 nr)
+{
+    if ((list[0] | list[1]) == 0)
+        return true;
+    return (list[nr / 64] & BIT(nr % 64)) != 0;
+}
+
+/* A spawned child never gains a syscall its parent was denied, and inherits the
+ * parent's list without SPAWN_ATTR_SYSCALLS.
+ */
+static i32 selftest_spawn_syscall_allow(void)
+{
+    const u64 unrestricted[2] = {0, 0};
+    const u64 confined[2] = {BIT(SYS_EXIT) | BIT(SYS_WRITE) | BIT(SYS_SPAWN),
+                             0};
+    struct spawn_attr wide = {.flags = SPAWN_ATTR_SYSCALLS,
+                              .syscall_allow = {~0ULL, ~0ULL}};
+    struct spawn_attr narrow = {.flags = SPAWN_ATTR_SYSCALLS,
+                                .syscall_allow = {BIT(SYS_WRITE), 0}};
+    u64 out[2];
+
+    spawn_syscall_allow(unrestricted, NULL, out);
+    SELFTEST_ASSERT(out[0] == 0 && out[1] == 0, 1);
+    spawn_syscall_allow(confined, NULL, out);
+    SELFTEST_ASSERT(out[0] == confined[0] && out[1] == confined[1], 2);
+
+    spawn_syscall_allow(unrestricted, &narrow, out);
+    SELFTEST_ASSERT(spawn_test_allows(out, SYS_WRITE), 3);
+    SELFTEST_ASSERT(!spawn_test_allows(out, SYS_SPAWN), 4);
+    SELFTEST_ASSERT(!spawn_test_allows(out, SYS_READ), 5);
+
+    /* Asking for everything still yields at most the parent's list, even for a
+     * parent without the exit calls, and never an all-zero list.
+     */
+    const u64 no_exit[2] = {BIT(SYS_WRITE), 0};
+    const u64 *parents[2] = {confined, no_exit};
+    for (sz k = 0; k < 2; k++) {
+        spawn_syscall_allow(parents[k], &wide, out);
+        SELFTEST_ASSERT((out[0] | out[1]) != 0, 7);
+        for (u32 nr = 0; nr < SYS_NR; nr++) {
+            if (!spawn_test_allows(parents[k], nr))
+                SELFTEST_ASSERT(!spawn_test_allows(out, nr), 6);
+        }
+    }
+    const struct spawn_attr none = {.flags = SPAWN_ATTR_SYSCALLS};
+    spawn_syscall_allow(no_exit, &none, out);
+    SELFTEST_ASSERT((out[0] | out[1]) != 0, 8); /* deny all, not unrestricted */
+    SELFTEST_ASSERT(!spawn_test_allows(out, SYS_WRITE), 9);
+    return 0;
+}
+DEFINE_SELFTEST(spawn_syscall_allow, selftest_spawn_syscall_allow);

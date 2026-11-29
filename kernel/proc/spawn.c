@@ -132,7 +132,7 @@ i32 spawn_apply_attr(u8 parent_prio,
         return 0;
 
     /* Reject unknown flags. */
-    if (attr->flags & ~(u32) SPAWN_ATTR_SETPRIO)
+    if (attr->flags & ~(SPAWN_ATTR_SETPRIO | SPAWN_ATTR_SYSCALLS))
         return -(i32) EINVAL;
 
     if (attr->flags & SPAWN_ATTR_SETPRIO) {
@@ -144,6 +144,26 @@ i32 spawn_apply_attr(u8 parent_prio,
     }
 
     return 0;
+}
+
+void spawn_syscall_allow(const u64 parent[2],
+                         const struct spawn_attr *attr,
+                         u64 out[2])
+{
+    out[0] = parent[0];
+    out[1] = parent[1];
+    if (!attr || !(attr->flags & SPAWN_ATTR_SYSCALLS))
+        return;
+
+    bool parent_unrestricted = (parent[0] | parent[1]) == 0;
+    for (sz i = 0; i < 2; i++)
+        out[i] = parent_unrestricted ? attr->syscall_allow[i]
+                                     : parent[i] & attr->syscall_allow[i];
+
+    /* SPAWN_SYSCALL_RESTRICTED is no syscall, so dispatch never allows it, and
+     * it keeps a restricted list from reading as all zero, unrestricted.
+     */
+    out[SPAWN_SYSCALL_RESTRICTED / 64] |= BIT(SPAWN_SYSCALL_RESTRICTED % 64);
 }
 
 #include __INC_TEST(spawn)

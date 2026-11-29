@@ -48,6 +48,8 @@
  * silently writes past the end during dispatch.
  */
 static_assert(SYS_NR <= 128, "syscall_allow[2] only covers nrs 0..127");
+static_assert(SYS_NR <= SPAWN_SYSCALL_RESTRICTED,
+              "the restricted-list marker must not be a syscall");
 
 static i64 cancel_thread_now(struct trap_frame *tf, struct sched_task *td);
 static i64 maybe_cancel_at_cancellation_point(struct trap_frame *tf,
@@ -567,10 +569,16 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
 
     /* Copy spawn attributes from user-space (if any) and pick the child's
      * priority before any file I/O, so a refused priority creates nothing.
+     * Callers built before SPAWN_ATTR_SYSCALLS pass only the fields before
+     * syscall_allow, so read the rest only when that flag asks for it.
      */
-    struct spawn_attr kattr;
+    struct spawn_attr kattr = {0};
     if (uattr_ptr) {
-        i64 attr_rc = copy_from_user(&kattr, uattr_ptr, sizeof(kattr));
+        const sz head = (sz) offsetof(struct spawn_attr, syscall_allow);
+        i64 attr_rc = copy_from_user(&kattr, uattr_ptr, head);
+        if (attr_rc == 0 && (kattr.flags & SPAWN_ATTR_SYSCALLS))
+            attr_rc = copy_from_user(kattr.syscall_allow, uattr_ptr + head,
+                                     sizeof(kattr.syscall_allow));
         if (attr_rc < 0)
             return attr_rc;
     }
@@ -580,6 +588,9 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
                          uattr_ptr ? &kattr : NULL, &child_prio);
     if (prio_rc < 0)
         return (i64) prio_rc;
+    u64 child_allow[2];
+    spawn_syscall_allow(parent->syscall_allow, uattr_ptr ? &kattr : NULL,
+                        child_allow);
 
     /* Validate: must be a regular file within size limit. */
     struct result_vfs_stat st = vfs_stat(path);
@@ -627,6 +638,12 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
     }
     child->parent_pid = parent->pid;
     child->parent_generation = parent->generation;
+
+    /* proc_alloc zeroed the list, which reads as unrestricted: set it before
+     * the child can run.
+     */
+    child->syscall_allow[0] = child_allow[0];
+    child->syscall_allow[1] = child_allow[1];
 
     /* Copy binary name into child proc. */
     sz namelen = pathlen < 31 ? pathlen : 31;
@@ -4111,9 +4128,12 @@ i64 syscall_dispatch(struct trap_frame *tf, struct sched_task *td)
     }
 
     /* Gate 3: per-process syscall allow-list (0 = unrestricted). Two u64 words
-     * cover syscall numbers 0..127.
+     * cover syscall numbers 0..127. Ending the process or thread is always
+     * allowed: it cannot widen anything, and the kernel's own thread-exit
+     * trampoline and cancellation dispatch SYS_THREAD_EXIT through here.
      */
-    if (proc && (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0) {
+    if (proc && nr != SYS_EXIT && nr != SYS_THREAD_EXIT &&
+        (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0) {
         u32 word = (u32) (nr / 64);
         u64 bit = (u64) 1 << (nr % 64);
         if (!(proc->syscall_allow[word] & bit)) {

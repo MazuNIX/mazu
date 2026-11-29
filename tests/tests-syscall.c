@@ -2,7 +2,9 @@
 #include <kernel/ipc/mqueue.h>
 #include <kernel/sync/sync_handle.h>
 #include <mazu/cap.h>
+#include <mazu/kvalloc.h>
 #include <mazu/posix_time.h>
+#include <mazu/ramfs.h>
 #include <mazu/selftest.h>
 #include <mazu/spawn.h>
 #include <mazu/syscall.h>
@@ -307,6 +309,30 @@ static i32 selftest_sys_spawn_prio_above_parent(void)
 }
 DEFINE_SELFTEST(sys_spawn_prio_above_parent,
                 selftest_sys_spawn_prio_above_parent);
+
+/* The allow-list gate always lets a process end: SYS_EXIT passes even when the
+ * list leaves it out, while other unlisted calls still get EACCES.
+ */
+static i32 selftest_syscall_allow_keeps_exit(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    u16 pid = p->pid;
+    p->syscall_allow[0] = BIT(SYS_YIELD);
+
+    struct trap_frame tf = {0};
+    tf.a7 = SYS_GETPID;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EACCES, 2);
+    tf.a7 = SYS_EXIT;
+    tf.a0 = 3;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == 0, 3);
+    SELFTEST_ASSERT(td->state == TD_STATE_TERMINATING, 4);
+    SELFTEST_ASSERT(proc_find(pid) == NULL, 5); /* orphan: reaped at exit */
+    free_mock_task(td);
+    return 0;
+}
+DEFINE_SELFTEST(syscall_allow_keeps_exit, selftest_syscall_allow_keeps_exit);
 
 static i32 selftest_syscall_enosys(void)
 {
@@ -2372,6 +2398,21 @@ static i32 selftest_kill_unrelated_eperm(void)
     SELFTEST_ASSERT(control_call(ta, SYS_KILL, 0xfffe, 0, 0) == -(i64) ESRCH,
                     12);
 
+    /* A thread its exiting process already detached has no process; it must not
+     * pass for the kernel, which may signal anyone.
+     */
+    struct sched_task *detached = alloc_mock_task();
+    SELFTEST_ASSERT(detached, 13);
+    detached->proc = NULL;
+    i64 kill_rc = control_call(detached, SYS_KILL, b->pid, SIGKILL, 0);
+    i64 queue_rc = control_call(detached, SYS_SIGQUEUE, b->pid, SIGUSR1, 7);
+    i64 aff_rc = control_call(detached, SYS_SCHED_SETAFFINITY, b->pid, 0, 0);
+    free_mock_task(detached);
+    SELFTEST_ASSERT(kill_rc == -(i64) EPERM, 14);
+    SELFTEST_ASSERT(queue_rc == -(i64) EPERM, 15);
+    SELFTEST_ASSERT(aff_rc == -(i64) EPERM, 16);
+    SELFTEST_ASSERT(b->state == PROC_STATE_RUNNING, 17);
+
     free_proc_and_task(c, tc);
     free_proc_and_task(b, tb);
     free_proc_and_task(a, ta);
@@ -2419,21 +2460,6 @@ static i32 selftest_setscheduler_unrelated_eperm(void)
                     10);
     SELFTEST_ASSERT(tc->td_affinity == 0, 11);
 
-    /* A thread its exiting process already detached has no process; it must not
-     * pass for the kernel, which may signal anyone.
-     */
-    struct sched_task *detached = alloc_mock_task();
-    SELFTEST_ASSERT(detached, 13);
-    detached->proc = NULL;
-    i64 kill_rc = control_call(detached, SYS_KILL, b->pid, SIGKILL, 0);
-    i64 queue_rc = control_call(detached, SYS_SIGQUEUE, b->pid, SIGUSR1, 7);
-    i64 aff_rc = control_call(detached, SYS_SCHED_SETAFFINITY, b->pid, 0, 0);
-    free_mock_task(detached);
-    SELFTEST_ASSERT(kill_rc == -(i64) EPERM, 14);
-    SELFTEST_ASSERT(queue_rc == -(i64) EPERM, 15);
-    SELFTEST_ASSERT(aff_rc == -(i64) EPERM, 16);
-    SELFTEST_ASSERT(b->state == PROC_STATE_RUNNING, 17);
-
     free_proc_and_task(c, tc);
     free_proc_and_task(b, tb);
     free_proc_and_task(a, ta);
@@ -2441,3 +2467,133 @@ static i32 selftest_setscheduler_unrelated_eperm(void)
 }
 DEFINE_SELFTEST(setscheduler_unrelated_eperm,
                 selftest_setscheduler_unrelated_eperm);
+
+/* A confined parent's spawned child carries the parent's syscall allow-list
+ * from the start, so it is denied every syscall the parent is denied, and
+ * SPAWN_ATTR_SYSCALLS narrows it further. proc_alloc's zeroed list used to
+ * leave every child unrestricted. A flat binary that exits at once: li a7,
+ * SYS_EXIT; li a0, 0; ecall. The rootfs is not extracted yet when selftests
+ * run, so the test writes its own.
+ */
+static const u32 spawn_exit_image[] = {
+    0x00000893U | ((u32) SYS_EXIT << 20), /* addi a7, zero, SYS_EXIT */
+    0x00000513U,                          /* addi a0, zero, 0 */
+    0x00000073U,                          /* ecall */
+};
+
+static bool spawn_test_write_exit_binary(struct str path)
+{
+    if (vfs_create(path).is_error)
+        return false;
+    struct result_vfs_file fr = vfs_open(path);
+    if (fr.is_error)
+        return false;
+    struct vfs_file f = result_vfs_file_checked(fr);
+    struct result_sz wr = vfs_write(
+        &f, byte_view_new((byte *) spawn_exit_image, sizeof(spawn_exit_image)),
+        0);
+    vfs_close(&f);
+    return !wr.is_error &&
+           result_sz_checked(wr) == (sz) sizeof(spawn_exit_image);
+}
+
+static i32 sys_spawn_inherits_syscall_allow_body(void);
+
+/* Selftests run before vfs_init mounts the root, so give the test its own ramfs
+ * at "/" and take it down again afterwards.
+ */
+static i32 selftest_sys_spawn_inherits_syscall_allow(void)
+{
+    struct alloc a = {
+        .a_ptr = NULL,
+        .alloc = kvalloc_alloc_wrapper,
+        .free = kvalloc_free_wrapper,
+    };
+    struct ram_fs *rfs = ram_fs_new(a);
+    SELFTEST_ASSERT(rfs, 13);
+    SELFTEST_ASSERT(!vfs_mount(STR("/"), ramfs_vfs_ops(), rfs).is_error, 14);
+    i32 rc = sys_spawn_inherits_syscall_allow_body();
+    (void) vfs_unmount(STR("/"));
+    return rc;
+}
+
+static i32 sys_spawn_inherits_syscall_allow_body(void)
+{
+    const char path[] = "/spawn_exit_test";
+    struct str kpath = str_new((char *) path, sizeof(path) - 1);
+    SELFTEST_ASSERT(spawn_test_write_exit_binary(kpath), 12);
+
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    td->td_base_prio = SCHED_PRIO_NORMAL;
+    p->syscall_allow[0] =
+        BIT(SYS_EXIT) | BIT(SYS_WRITE) | BIT(SYS_SPAWN) | BIT(SYS_WAIT);
+    p->syscall_allow[SYS_THREAD_EXIT / 64] |= BIT(SYS_THREAD_EXIT % 64);
+
+    const vaddr_t va = p->va_code_base + (170UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 2);
+    SELFTEST_ASSERT(copy_to_user(va, path, sizeof(path) - 1) == 0, 3);
+    struct spawn_attr attr = {.flags = SPAWN_ATTR_SYSCALLS,
+                              .syscall_allow = {BIT(SYS_WRITE), 0}};
+    SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 4);
+
+    for (i32 round = 0; round < 2; round++) {
+        struct trap_frame tf = {0};
+        tf.a0 = va;
+        tf.a1 = sizeof(path) - 1;
+        tf.a4 = round ? va + 64 : 0;
+        i64 pid = sys_spawn(&tf, td);
+        SELFTEST_ASSERT(pid > 0, 5);
+
+        /* The child is a zombie or still running; its list stays until the reap
+         * below either way.
+         */
+        u64 flags = proc_table_lock_irqsave();
+        struct proc *child = proc_find_locked((u16) pid);
+        u64 allow[2] = {0, 0};
+        if (child) {
+            allow[0] = child->syscall_allow[0];
+            allow[1] = child->syscall_allow[1];
+        }
+        proc_table_unlock_irqrestore(flags);
+        SELFTEST_ASSERT(child, 6);
+        SELFTEST_ASSERT((allow[0] | allow[1]) != 0, 7);
+        for (u32 nr = 0; nr < SYS_NR; nr++) {
+            u64 bit = BIT(nr % 64);
+            if (!(p->syscall_allow[nr / 64] & bit))
+                SELFTEST_ASSERT(!(allow[nr / 64] & bit), 8);
+        }
+        if (round)
+            SELFTEST_ASSERT(!(allow[0] & BIT(SYS_SPAWN)), 9);
+
+        u16 wpid = 0;
+        i32 code = 0;
+        SELFTEST_ASSERT(proc_wait_child(p, &wpid, &code) == 0, 10);
+        SELFTEST_ASSERT(wpid == (u16) pid, 11);
+    }
+
+    /* An attribute in the older 8-byte layout, ending at the last byte of the
+     * mapped page, is still read without touching the unmapped page after it.
+     */
+    struct spawn_attr old_attr = {.flags = SPAWN_ATTR_SETPRIO,
+                                  .sched_priority = SCHED_PRIO_NORMAL};
+    const sz head = (sz) offsetof(struct spawn_attr, syscall_allow);
+    const vaddr_t tail = va + PAGE_SIZE - (vaddr_t) head;
+    SELFTEST_ASSERT(copy_to_user(tail, &old_attr, head) == 0, 15);
+    struct trap_frame tf = {0};
+    tf.a0 = va;
+    tf.a1 = sizeof(path) - 1;
+    tf.a4 = tail;
+    i64 pid = sys_spawn(&tf, td);
+    SELFTEST_ASSERT(pid > 0, 16);
+    u16 wpid = 0;
+    i32 code = 0;
+    SELFTEST_ASSERT(proc_wait_child(p, &wpid, &code) == 0, 17);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_spawn_inherits_syscall_allow,
+                selftest_sys_spawn_inherits_syscall_allow);
