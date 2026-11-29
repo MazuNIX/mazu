@@ -11,6 +11,7 @@
 #include <mazu/cap.h>
 #include <mazu/critical.h>
 #include <mazu/eventlog.h>
+#include <mazu/ipi.h>
 #include <mazu/kvalloc.h>
 #include <mazu/paging.h>
 #include <mazu/print.h>
@@ -1111,19 +1112,37 @@ static void proc_exit_impl(struct proc *p,
     sz parent_slot = PROC_MAX;
     u64 flags = proc_table_lock_irqsave();
 
-    /* Snapshot every attached task BEFORE detaching so the TD_STATE_TERMINATING
-     * transition can run outside the proc table lock. Detach order: clear
-     * tasks[] under lock, then walk the snapshot to terminate each. The
-     * terminating call must run without proc_table_lock because the scheduler's
-     * cleanup path may also reach for that lock indirectly.
+    /* Settle every other thread of p before detaching it, while proc_table_lock
+     * keeps it attached: once detached, a thread's trap path ends it on its way
+     * back to U-mode and the scheduler frees it, so p's exit must not touch it
+     * after the detach. A thread that already exited but was never joined is
+     * claimed here (EXITED -> REAPED, the same claim the join syscall makes)
+     * and reaped after the unlock; nobody else frees it then. For the others
+     * only the hart to IPI is noted, so one running user code traps soon.
+     * Detachment is the order to end: the TERMINATING a store here would set
+     * can be overwritten by the thread's own state writes.
      */
-    struct sched_task *terminating[PROC_THREAD_MAX];
-    u8 n_terminating = 0;
+    struct sched_task *self = sched_current_task();
+    struct sched_task *reap[PROC_THREAD_MAX];
+    u32 kick_cpus[PROC_THREAD_MAX];
+    u8 n_reap = 0;
+    u8 n_kick = 0;
     for (u8 i = 0; i < PROC_THREAD_MAX; i++) {
         struct sched_task *t = p->tasks[i];
         if (!t)
             continue;
-        terminating[n_terminating++] = t;
+        if (t != self) {
+            u8 prev = (u8) TD_JOIN_EXITED;
+            if (__atomic_compare_exchange_n(
+                    (u8 *) &t->td_join_state, &prev, (u8) TD_JOIN_REAPED, false,
+                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                reap[n_reap++] = t;
+            } else if (__atomic_load_n(&t->td_on_cpu, __ATOMIC_ACQUIRE)) {
+                u32 cpu = __atomic_load_n(&t->td_last_cpu, __ATOMIC_RELAXED);
+                if (cpu < MAX_CPUS)
+                    kick_cpus[n_kick++] = cpu;
+            }
+        }
         proc_detach_task(p, t);
     }
     for (sz i = 0; i < PROC_MAX; i++) {
@@ -1143,39 +1162,15 @@ static void proc_exit_impl(struct proc *p,
         proc_free_locked(p); /* orphan: auto-reap immediately */
     proc_table_unlock_irqrestore(flags);
 
-    /* Terminate every thread that was attached. The leader's caller usually
-     * transitions itself separately (sys_exit / signal_deliver SIG_DFL kill
-     * path); secondary threads need their state flipped here so the scheduler
-     * stops dispatching them.
-     *
-     * EXITED-but-unreaped joinable threads need explicit reaping:
-     * sched_destroy_dead_task previously skipped kvalloc_free pending a future
-     * SYS_THREAD_JOIN, but with the proc gone no join will arrive. The same
-     * atomic EXITED -> REAPED claim used by the join syscall guarantees no race
-     * against a concurrent sys_thread_join, eliminating any double-free window.
-     */
-    struct sched_task *self = sched_current_task();
-    for (u8 i = 0; i < n_terminating; i++) {
-        struct sched_task *t = terminating[i];
-        if (t == self)
-            continue;
-        u8 prev = (u8) TD_JOIN_EXITED;
-        u8 next = (u8) TD_JOIN_REAPED;
-        if (__atomic_compare_exchange_n((u8 *) &t->td_join_state, &prev, next,
-                                        false, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_RELAXED)) {
-            sched_reap_user_thread(t);
-            continue;
-        }
-        if (t->state != TD_STATE_TERMINATING)
-            sched_set_task_state(t, TD_STATE_TERMINATING);
-    }
+    for (u8 i = 0; i < n_reap; i++)
+        sched_reap_user_thread(reap[i]);
+    for (u8 i = 0; i < n_kick; i++)
+        ipi_send(kick_cpus[i], IPI_SCHED);
 
     /* p->thread_event_wq is on the proc slot, which has been freed and may
      * already have been recycled by another CPU when auto_reaped is true. Skip
-     * the wake in that case: all of this proc's threads are in the
-     * terminating[] snapshot we just walked, so there's no remaining in-process
-     * joiner that could be waiting on this wq.
+     * the wake in that case: every thread of this proc was detached above, so
+     * no in-process joiner can be waiting on this wq.
      */
     if (!auto_reaped)
         wake_up(&p->thread_event_wq, I32_MAX);

@@ -52,6 +52,12 @@ static struct str scause_str(u64 cause);
 #define KERNEL_TEXT_START 0x80200000UL
 #define KERNEL_ADDR_END 0xFFFFFFFFFFFFFFFFUL
 
+/* Whether the trap that produced f came from U-mode. */
+static inline bool trap_from_user(const struct trap_frame *f)
+{
+    return !(f->sstatus & SSTATUS_SPP);
+}
+
 static bool is_kernel_addr(u64 addr)
 {
     /* Ensure addr is within kernel DRAM and leaves room for fp-relative reads
@@ -108,7 +114,7 @@ void trap_dump_diagnostic(const struct trap_frame *tf,
     /* Only walk the frame-pointer chain for S-mode faults. For U-mode faults
      * tf->s0 is user-controlled and could point anywhere.
      */
-    if (tf->sstatus & SSTATUS_SPP)
+    if (!trap_from_user(tf))
         backtrace_from_fp(tf->s0, tf->sepc, 16);
 
     printk(KERN_ERR, STR("--- end diagnostic dump ---\n"));
@@ -578,7 +584,7 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
     u64 scause = tf->scause;
     /* One read: a sibling's proc_exit can clear td->proc on another hart. */
     struct proc *entry_proc =
-        td ? __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE) : NULL;
+        td ? __atomic_load_n(&td->proc, __ATOMIC_RELAXED) : NULL;
     u16 pid = entry_proc ? entry_proc->pid : 0;
     u16 tid = td ? td->id : 0;
 
@@ -658,9 +664,8 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
         if (uaccess_handle_page_fault(fault_tf))
             goto schedule_decision;
 
-        if (scause == SCAUSE_INST_PAGE_FAULT && td &&
-            !(tf->sstatus & SSTATUS_SPP) && td->proc &&
-            signal_handle_trampoline_fault(td, active_tf))
+        if (scause == SCAUSE_INST_PAGE_FAULT && td && trap_from_user(tf) &&
+            td->proc && signal_handle_trampoline_fault(td, active_tf))
             goto schedule_decision;
 
         /* Thread-exit trampoline: a user thread that returns from its entry
@@ -674,8 +679,8 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
          */
         struct proc *tramp_proc =
             td ? __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE) : NULL;
-        if (scause == SCAUSE_INST_PAGE_FAULT && td &&
-            !(tf->sstatus & SSTATUS_SPP) && tramp_proc &&
+        if (scause == SCAUSE_INST_PAGE_FAULT && td && trap_from_user(tf) &&
+            tramp_proc &&
             active_tf->sepc == (u64) thread_exit_trampoline_pc(tramp_proc) &&
             active_tf->s11 == THREAD_EXIT_TRAMPOLINE_MAGIC) {
             active_tf->a7 = SYS_THREAD_EXIT;
@@ -688,13 +693,13 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
          * panicking the whole kernel.
          */
         struct proc *fault_proc = td ? td->proc : NULL;
-        if (td && !(tf->sstatus & SSTATUS_SPP) && fault_proc) {
+        if (td && trap_from_user(tf) && fault_proc) {
             klog_fault_event("user_page_fault", pc->cpuid, pid, tid, scause,
                              tf->sepc, tf->stval, tf->sstatus);
             trap_dump_diagnostic(active_tf, pc->cpuid, pid, tid);
             proc_exit(fault_proc, -1);
             sched_set_task_state(td, TD_STATE_TERMINATING);
-        } else if (td && !(tf->sstatus & SSTATUS_SPP) && td->td_user) {
+        } else if (td && trap_from_user(tf) && td->td_user) {
             /* A thread its exiting process detached faulted on pages that exit
              * already unmapped: the process is gone, so end the thread.
              */
@@ -749,12 +754,18 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
      * that the handler is invoked in the correct task context.
      */
     if (td && td->proc && td->state != TD_STATE_TERMINATING &&
-        !(active_tf->sstatus & SSTATUS_SPP) && signal_needs_trap_exit(td)) {
+        trap_from_user(active_tf) && signal_needs_trap_exit(td)) {
         signal_deliver(td, active_tf);
     }
 
 /* Scheduler decision */
 schedule_decision:
+    /* A user thread its exiting process detached may have had the TERMINATING
+     * that exit stored overwritten by its own state writes since. Returning to
+     * U-mode outside a syscall is where that is safe to act on.
+     */
+    (void) sched_end_if_detached(td, trap_from_user(active_tf));
+
     /* Unconditionally consume need_resched so the flag never leaks to the next
      * task. If the current task is still RUNNING and the flag was set, demote
      * it to READY so sched_schedule() picks a replacement.
@@ -806,7 +817,7 @@ schedule_decision:
      * trap_schedule() from there. td's frame is already in td->td_tf, so
      * nothing on its stack is needed again.
      */
-    if (!(tf->sstatus & SSTATUS_SPP))
+    if (trap_from_user(tf))
         return NULL;
     return trap_schedule();
 }

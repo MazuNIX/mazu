@@ -1901,6 +1901,19 @@ void sched_note_wakeup(struct sched_task *task)
     task->td_wakeup_ticks = time_rdtime();
 }
 
+bool sched_end_if_detached(struct sched_task *td, bool to_user)
+{
+    /* A user thread without a process was detached by its process's exit, which
+     * sets the TERMINATING the thread's own state writes can overwrite.
+     */
+    if (!td || !to_user || td->td_in_syscall || !td->td_user ||
+        __atomic_load_n(&td->proc, __ATOMIC_RELAXED))
+        return false;
+    if (td->state != TD_STATE_TERMINATING)
+        sched_set_task_state(td, TD_STATE_TERMINATING);
+    return true;
+}
+
 void sched_wake_ready(struct sched_task *task)
 {
     if (!task)

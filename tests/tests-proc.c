@@ -681,3 +681,55 @@ static i32 selftest_proc_vma_check_concurrent(void)
     return 0;
 }
 DEFINE_SELFTEST(proc_vma_check_concurrent, selftest_proc_vma_check_concurrent);
+
+/* proc_exit detaches every attached thread, and the trap path's check ends a
+ * detached user thread on its way back to U-mode even when the thread's own
+ * state writes have overwritten the TERMINATING proc_exit set, but not inside a
+ * syscall or on a return to S-mode. Before, a sibling that blocked or slept
+ * after proc_exit's store could resume as RUNNING and go back to user code.
+ */
+static i32 selftest_proc_exit_ends_detached_threads(void)
+{
+    struct proc *p;
+    struct sched_task *t1;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &t1), 1);
+    struct sched_task *t2 = alloc_mock_task();
+    SELFTEST_ASSERT(t2, 2);
+    t2->proc = p;
+    u8 slot;
+    SELFTEST_ASSERT(proc_reserve_thread_slot(p, &slot), 13);
+    u64 f = proc_table_lock_irqsave();
+    bool ok = proc_attach_task_slot(p, t2, slot);
+    proc_table_unlock_irqrestore(f);
+    SELFTEST_ASSERT(ok, 3);
+    t1->state = TD_STATE_RUNNING;
+    t2->state = TD_STATE_BLOCKED;
+    t1->td_user = true;
+    t2->td_user = true;
+
+    proc_exit(p, 0); /* auto-reaped: no live parent */
+    SELFTEST_ASSERT(!t1->proc && !t2->proc, 4);
+
+    /* t2 woke and its own wake path overwrote TERMINATING. */
+    t2->state = TD_STATE_RUNNING;
+    t2->td_in_syscall = true;
+    SELFTEST_ASSERT(!sched_end_if_detached(t2, true), 5);
+    t2->td_in_syscall = false;
+    SELFTEST_ASSERT(!sched_end_if_detached(t2, false), 6);
+    SELFTEST_ASSERT(t2->state == TD_STATE_RUNNING, 7);
+    SELFTEST_ASSERT(sched_end_if_detached(t2, true), 8);
+    SELFTEST_ASSERT(t2->state == TD_STATE_TERMINATING, 9);
+
+    struct sched_task *clean = alloc_mock_task();
+    SELFTEST_ASSERT(clean, 10);
+    clean->state = TD_STATE_RUNNING;
+    SELFTEST_ASSERT(!sched_end_if_detached(clean, true), 11);
+    SELFTEST_ASSERT(clean->state == TD_STATE_RUNNING, 12);
+
+    free_mock_task(clean);
+    free_mock_task(t2);
+    free_mock_task(t1);
+    return 0;
+}
+DEFINE_SELFTEST(proc_exit_ends_detached_threads,
+                selftest_proc_exit_ends_detached_threads);

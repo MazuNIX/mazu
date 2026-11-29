@@ -417,6 +417,13 @@ struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
  */
 struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio);
 
+/* On the way back to U-mode (from_user and not inside a syscall), end td if it
+ * is a user thread its process's exit has detached.
+ *
+ * Returns whether td is now TERMINATING.
+ */
+bool sched_end_if_detached(struct sched_task *td, bool to_user);
+
 /* Create an additional user thread inside an existing process for
  * pthread_create. The caller passes the user-mode entry point and a single
  * argument (the POSIX pthread_create arg, placed in a0 on first dispatch).
