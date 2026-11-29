@@ -1278,6 +1278,16 @@ struct result sched_create_task_prio(sched_callback_func_t callback,
     return sched_create_impl_ex(callback, context, prio, -1, false);
 }
 
+struct result sched_create_task_pinned(sched_callback_func_t callback,
+                                       void *context,
+                                       u8 prio,
+                                       u32 cpu)
+{
+    if (cpu >= MAX_CPUS || !pcpu_array[cpu].online)
+        return result_error(EINVAL);
+    return sched_create_impl_ex(callback, context, prio, (i32) cpu, false);
+}
+
 struct result sched_create_task(sched_callback_func_t callback, void *context)
 {
     return sched_create_task_prio(callback, context, SCHED_PRIO_NORMAL);

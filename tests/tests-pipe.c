@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include <kernel/proc/pipe.h>
+#include <mazu/ipi.h>
+#include <mazu/kvalloc.h>
+#include <mazu/pcpu.h>
+#include <mazu/sched.h>
 #include <mazu/selftest.h>
+#include <mazu/time.h>
 
 #include "tests-common.h"
 
@@ -354,3 +359,140 @@ static i32 selftest_pipe_footprint(void)
     return 0;
 }
 DEFINE_SELFTEST(pipe_footprint, selftest_pipe_footprint);
+
+/* Close the two ends of one pipe from two harts at once, many times. The reader
+ * close wakes the writer waitqueue; before the wake moved under p->lock, the
+ * writer close on the other hart could free the pipe between that close's
+ * unlock and its wake. Debug builds poison freed headers, so a late wake spins
+ * on a poisoned lock or follows poisoned list pointers.
+ */
+#define PIPE_CLOSE_RACE_ITERS 10000
+static struct pipe *volatile pipe_race_slot;
+static volatile i32 pipe_race_seq;
+static volatile i32 pipe_race_ack;
+static volatile bool pipe_race_stop;
+static volatile bool pipe_race_exited;
+
+/* Spin until *v reaches target, yielding now and then so a peer on the same
+ * hart still runs.
+ *
+ * Returns false after about two seconds.
+ */
+static bool pipe_race_wait(volatile i32 *v, i32 target)
+{
+    u64 deadline = time_rdtime() + time_ms_to_ticks(2000);
+    for (u32 spins = 0; __atomic_load_n(v, __ATOMIC_ACQUIRE) < target;
+         spins++) {
+        if ((spins & 0xff) == 0xff)
+            sched_yield_trap();
+        if (time_rdtime() > deadline)
+            return false;
+    }
+    return true;
+}
+
+static void pipe_race_closer(void *ctx __unused)
+{
+    i32 done = 0;
+    while (!__atomic_load_n(&pipe_race_stop, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&pipe_race_seq, __ATOMIC_ACQUIRE) <= done)
+            continue;
+        pipe_close_write(pipe_race_slot);
+        __atomic_store_n(&pipe_race_ack, ++done, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&pipe_race_exited, true, __ATOMIC_RELEASE);
+}
+
+static i32 selftest_pipe_close_race(void)
+{
+    if (nr_cpus_online < 2)
+        return 0; /* the race needs a second hart */
+
+    /* Warm the header cache so the page count below compares like with like. */
+    struct pipe *warm = pipe_alloc();
+    SELFTEST_ASSERT(warm, 1);
+    pipe_close_read(warm);
+    pipe_close_write(warm);
+
+    pipe_race_slot = NULL;
+    pipe_race_seq = 0;
+    pipe_race_ack = 0;
+    pipe_race_stop = false;
+    pipe_race_exited = false;
+
+    /* Pin the closer away from this hart, at NORMAL: it busy-waits, and the
+     * selftest main task runs at IDLE.
+     */
+    struct result r = sched_create_task_pinned(
+        pipe_race_closer, NULL, SCHED_PRIO_NORMAL, get_cpuid() == 0 ? 1 : 0);
+    SELFTEST_ASSERT(!r.is_error, 2);
+    /* Count pages while the closer is alive, so its stack is in both counts. */
+    sz before = kvalloc_stats_get().free_pages;
+
+    i32 rc = 0;
+    for (i32 i = 0; i < PIPE_CLOSE_RACE_ITERS; i++) {
+        struct pipe *p = pipe_alloc();
+        if (!p) {
+            rc = 3;
+            break;
+        }
+        pipe_race_slot = p;
+        __atomic_store_n(&pipe_race_seq, i + 1, __ATOMIC_RELEASE);
+        pipe_close_read(p);
+        if (!pipe_race_wait(&pipe_race_ack, i + 1)) {
+            rc = 4;
+            break;
+        }
+    }
+
+    sz after = kvalloc_stats_get().free_pages;
+    __atomic_store_n(&pipe_race_stop, true, __ATOMIC_RELEASE);
+    SELFTEST_ASSERT(!selftest_poll_flag(&pipe_race_exited, 40, 50), 5);
+    SELFTEST_ASSERT(rc == 0, rc);
+    SELFTEST_ASSERT(after == before, 6);
+    return 0;
+}
+DEFINE_SELFTEST(pipe_close_race, selftest_pipe_close_race);
+
+/* The last writer's close wakes a reader blocked on another hart with EOF. */
+static struct pipe *volatile pipe_eof_wake_pipe;
+static volatile bool pipe_eof_wake_started;
+static volatile bool pipe_eof_wake_done;
+static volatile i64 pipe_eof_wake_rc;
+
+static void pipe_eof_wake_reader(void *ctx __unused)
+{
+    byte c;
+    __atomic_store_n(&pipe_eof_wake_started, true, __ATOMIC_RELEASE);
+    pipe_eof_wake_rc = pipe_read(pipe_eof_wake_pipe, &c, 1);
+    __atomic_store_n(&pipe_eof_wake_done, true, __ATOMIC_RELEASE);
+}
+
+static i32 selftest_pipe_close_wakes_blocked_reader(void)
+{
+    if (nr_cpus_online < 2)
+        return 0;
+
+    struct pipe *p = pipe_alloc();
+    SELFTEST_ASSERT(p, 1);
+    pipe_eof_wake_pipe = p;
+    pipe_eof_wake_started = false;
+    pipe_eof_wake_done = false;
+    pipe_eof_wake_rc = -1;
+
+    struct result r =
+        sched_create_task_pinned(pipe_eof_wake_reader, NULL, SCHED_PRIO_NORMAL,
+                                 get_cpuid() == 0 ? 1 : 0);
+    SELFTEST_ASSERT(!r.is_error, 2);
+    SELFTEST_ASSERT(!selftest_poll_flag(&pipe_eof_wake_started, 40, 50), 3);
+    sleep_ms(time_ms_new(20)); /* let it block in pipe_read */
+    SELFTEST_ASSERT(!pipe_eof_wake_done, 4);
+
+    pipe_close_write(p);
+    SELFTEST_ASSERT(!selftest_poll_flag(&pipe_eof_wake_done, 40, 50), 5);
+    SELFTEST_ASSERT(pipe_eof_wake_rc == 0, 6);
+    pipe_close_read(p);
+    return 0;
+}
+DEFINE_SELFTEST(pipe_close_wakes_blocked_reader,
+                selftest_pipe_close_wakes_blocked_reader);

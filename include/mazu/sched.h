@@ -382,6 +382,14 @@ struct result sched_create_task_prio(sched_callback_func_t callback,
                                      void *context,
                                      u8 prio);
 
+/* Like sched_create_task_prio, but pinned to hart cpu, which must be online;
+ * EINVAL otherwise. Neither placement nor load balancing moves it.
+ */
+struct result sched_create_task_pinned(sched_callback_func_t callback,
+                                       void *context,
+                                       u8 prio,
+                                       u32 cpu);
+
 /* Create a new task at SCHED_PRIO_NORMAL (default). */
 struct result sched_create_task(sched_callback_func_t callback, void *context);
 

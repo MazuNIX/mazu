@@ -4,8 +4,9 @@
  *
  * Each pipe has a read end and a write end, tracked by per-end refcounts
  * (readers/writers). Blocking uses embedded wait queues. Lock ordering: fd_lock
- * first, then pipe->lock (never reversed). pipe->lock -> wake_up(wq) is safe
- * (wq->lock is not lockdep-tracked).
+ * first, then pipe->lock (never reversed). pipe->lock has no lockdep level and
+ * is never taken under a wq->lock, so wake_up (WAITQ) under pipe->lock is safe;
+ * pipe_close_end relies on it.
  */
 
 #ifndef MAZU_PIPE_H
