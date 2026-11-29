@@ -181,6 +181,12 @@ struct proc {
      * not take signals yet. Cleared under proc_table_lock.
      */
     bool spawning;
+
+    /* Set while a waiter delivers this zombie's status, so other waiters on the
+     * parent skip it. Cleared if the delivery fails; proc_alloc clears it on
+     * slot reuse. Under proc_table_lock.
+     */
+    bool wait_claimed;
     i32 exit_code;
 
     /* Per-process syscall whitelist. 0 = unrestricted. Two u64 words cover

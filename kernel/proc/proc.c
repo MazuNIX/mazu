@@ -624,6 +624,7 @@ static struct proc *find_zombie_child_locked(struct proc *parent)
 {
     for (sz i = 0; i < PROC_MAX; i++) {
         if (proc_table[i].state == PROC_STATE_ZOMBIE &&
+            !proc_table[i].wait_claimed &&
             proc_child_matches_parent(&proc_table[i], parent))
             return &proc_table[i];
     }
@@ -666,6 +667,12 @@ i32 proc_wait_child_commit(struct proc *parent,
         u16 pid = z ? z->pid : 0;
         u32 generation = z ? z->generation : 0;
         i32 code = z ? z->exit_code : 0;
+
+        /* Claim z while its status is delivered, so another waiter on the same
+         * parent neither delivers it too nor reaps it in between.
+         */
+        if (z)
+            z->wait_claimed = true;
         bool has_any = has_any_child_locked(parent);
         proc_table_unlock_irqrestore(flags);
 
@@ -686,9 +693,14 @@ i32 proc_wait_child_commit(struct proc *parent,
         if (commit) {
             i32 rc = commit(pid, code, ctx);
             if (rc < 0) {
-                /* The exit woke only this waiter; pass the wakeup on so a
+                /* Release the claim, and pass the exit's single wakeup on so a
                  * sibling waiter can reap the zombie that is left.
                  */
+                flags = proc_table_lock_irqsave();
+                if (z->state == PROC_STATE_ZOMBIE &&
+                    z->generation == generation)
+                    z->wait_claimed = false;
+                proc_table_unlock_irqrestore(flags);
                 wake_up(&child_wqs[proc_slot(parent)], 1);
                 return rc;
             }

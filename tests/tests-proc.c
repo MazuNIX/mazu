@@ -733,3 +733,53 @@ static i32 selftest_proc_exit_ends_detached_threads(void)
 }
 DEFINE_SELFTEST(proc_exit_ends_detached_threads,
                 selftest_proc_exit_ends_detached_threads);
+
+/* While one waiter delivers a zombie's status, the zombie is claimed: another
+ * waiter looking for a zombie child of the same parent does not see it. A
+ * failed delivery releases the claim. Two waiters used to be able to pick the
+ * same zombie, and the one that lost the reap returned another child, or
+ * ECHILD, after copying out this one's status.
+ */
+static struct proc *wait_claim_parent;
+static i32 wait_claim_seen;
+
+static i32 wait_claim_probe(u16 pid __unused, i32 code __unused, void *ctx)
+{
+    u64 f = proc_table_lock_irqsave();
+    wait_claim_seen = find_zombie_child_locked(wait_claim_parent) ? 1 : 0;
+    proc_table_unlock_irqrestore(f);
+    return *(i32 *) ctx;
+}
+
+static i32 selftest_proc_wait_claims_zombie(void)
+{
+    struct proc *parent = alloc_running_proc();
+    SELFTEST_ASSERT(parent, 1);
+    struct proc *child = alloc_child_of(parent);
+    SELFTEST_ASSERT(child, 2);
+    proc_set_state(child, PROC_STATE_ZOMBIE);
+    wait_claim_parent = parent;
+
+    i32 fail = -(i32) EFAULT;
+    u16 pid;
+    i32 code;
+    wait_claim_seen = -1;
+    SELFTEST_ASSERT(proc_wait_child_commit(parent, wait_claim_probe, &fail,
+                                           &pid, &code) == -(i32) EFAULT,
+                    3);
+    SELFTEST_ASSERT(wait_claim_seen == 0, 4); /* hidden while claimed */
+    u64 f = proc_table_lock_irqsave();
+    bool visible = find_zombie_child_locked(parent) == child;
+    proc_table_unlock_irqrestore(f);
+    SELFTEST_ASSERT(visible, 5); /* released after the failed delivery */
+
+    i32 ok = 0;
+    SELFTEST_ASSERT(
+        proc_wait_child_commit(parent, wait_claim_probe, &ok, &pid, &code) == 0,
+        6);
+    SELFTEST_ASSERT(test_count_children(parent) == 0, 7);
+
+    proc_test_free(parent);
+    return 0;
+}
+DEFINE_SELFTEST(proc_wait_claims_zombie, selftest_proc_wait_claims_zombie);

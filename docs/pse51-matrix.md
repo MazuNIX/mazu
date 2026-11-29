@@ -208,7 +208,7 @@ so that "missing from PSE51 matrix" does not imply "missing from Mazu".
 | `chdir` / `getcwd` | `SYS_CHDIR` / `_GETCWD` | out-of-profile |
 | `pipe` | `SYS_PIPE` | out-of-profile |
 | `posix_spawn` family | `SYS_SPAWN` | out-of-profile; the child defaults to NORMAL capped at the caller's base priority, and `SPAWN_ATTR_SETPRIO` above it is EPERM; the child inherits the caller's syscall allow-list, which `SPAWN_ATTR_SYSCALLS` can only narrow |
-| `waitpid` | `SYS_WAIT` | out-of-profile; the status is copied out before the child is reaped, so an unwritable status pointer returns EFAULT (checked before ECHILD) and a retry still collects it; a waiter that loses the reap race to a sibling thread may have written that child's status before it waits again |
+| `waitpid` | `SYS_WAIT` | out-of-profile; the status is copied out before the child is reaped, so an unwritable status pointer returns EFAULT (checked before ECHILD) and a retry still collects it; a zombie is claimed while one waiter delivers its status, so no two waiters report the same child |
 | `getpid` / `getppid` | `SYS_GETPID` / `_GETPPID` | out-of-profile |
 | `_exit` | `SYS_EXIT` | out-of-profile |
 | capability transfer (Mazu-native) | `SYS_CAP_TRANSFER` | out-of-profile; the target must be a descendant of the caller (followed by parent pid and generation), otherwise EPERM; the caller itself is EINVAL, and a missing pid or a child `SYS_SPAWN` is still building ESRCH |
