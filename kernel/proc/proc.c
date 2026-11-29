@@ -554,37 +554,76 @@ void proc_notify_parent(struct proc *child)
         wake_up(&child_wqs[wake_slot], 1);
 }
 
-i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code)
+i32 proc_wait_child_commit(struct proc *parent,
+                           proc_wait_commit_fn commit,
+                           void *ctx,
+                           u16 *out_pid,
+                           i32 *out_code)
 {
     assert(parent);
 
     for (;;) {
         u64 flags = proc_table_lock_irqsave();
         struct proc *z = find_zombie_child_locked(parent);
-        if (z) {
-            *out_pid = z->pid;
-            *out_code = z->exit_code;
-            proc_free_locked(z);
-        }
+        u16 pid = z ? z->pid : 0;
+        u32 generation = z ? z->generation : 0;
+        i32 code = z ? z->exit_code : 0;
         bool has_any = has_any_child_locked(parent);
         proc_table_unlock_irqrestore(flags);
 
-        if (z) {
-            /* A child's exit wakes one waiter. Reaping the last child changes
-             * every other waiter's answer to ECHILD, so wake them all.
-             */
-            if (!has_any)
-                wake_up(&child_wqs[proc_slot(parent)], I32_MAX);
-            return 0;
-        }
-        if (!has_any)
+        if (!z && !has_any)
             return -(i32) ECHILD;
+        if (!z) {
+            /* Wait for a child to become a zombie or for the last one to go,
+             * then look again.
+             */
+            wait_event(child_wqs[proc_slot(parent)],
+                       proc_child_wait_ready(parent));
+            continue;
+        }
 
-        /* Wait for a child to become a zombie or for the last one to go, then
-         * look again: another thread may reap the zombie that woke this one.
+        /* Deliver before reaping: a delivery that fails keeps the zombie, so
+         * its status is not lost.
          */
-        wait_event(child_wqs[proc_slot(parent)], proc_child_wait_ready(parent));
+        if (commit) {
+            i32 rc = commit(pid, code, ctx);
+            if (rc < 0) {
+                /* The exit woke only this waiter; pass the wakeup on so a
+                 * sibling waiter can reap the zombie that is left.
+                 */
+                wake_up(&child_wqs[proc_slot(parent)], 1);
+                return rc;
+            }
+        }
+
+        /* Reap it if it is still this zombie; another thread may have reaped it
+         * meanwhile, and then this one looks again.
+         */
+        flags = proc_table_lock_irqsave();
+        bool reaped = z->state == PROC_STATE_ZOMBIE && z->pid == pid &&
+                      z->generation == generation &&
+                      proc_child_matches_parent(z, parent);
+        if (reaped)
+            proc_free_locked(z);
+        has_any = has_any_child_locked(parent);
+        proc_table_unlock_irqrestore(flags);
+        if (!reaped)
+            continue;
+
+        /* A child's exit wakes one waiter. Reaping the last child changes every
+         * other waiter's answer to ECHILD, so wake them all.
+         */
+        if (!has_any)
+            wake_up(&child_wqs[proc_slot(parent)], I32_MAX);
+        *out_pid = pid;
+        *out_code = code;
+        return 0;
     }
+}
+
+i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code)
+{
+    return proc_wait_child_commit(parent, NULL, NULL, out_pid, out_code);
 }
 
 struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)

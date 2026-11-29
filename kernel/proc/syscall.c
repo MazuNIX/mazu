@@ -698,23 +698,30 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
     return (i64) child->pid;
 }
 
+/* Copy a picked child's exit code to the user status pointer. */
+static i32 sys_wait_copy_status(u16 pid __unused, i32 code, void *ctx)
+{
+    return (i32) copy_to_user(*(ptr *) ctx, &code, sizeof(code));
+}
+
 static i64 sys_wait(struct trap_frame *tf, struct sched_task *td)
 {
     ptr ustatus = (ptr) tf->a0;
     struct proc *p = td->proc;
 
+    /* The status is copied before the child is reaped, so a bad pointer, found
+     * now or after a sibling unmaps it during the wait, leaves the zombie for a
+     * retry. Failing early just skips the wait.
+     */
+    if (ustatus && !user_addr_writable(ustatus, sizeof(i32)))
+        return -(i64) EFAULT;
+
     u16 child_pid;
     i32 exit_code;
-    i32 rc = proc_wait_child(p, &child_pid, &exit_code);
+    i32 rc = proc_wait_child_commit(p, ustatus ? sys_wait_copy_status : NULL,
+                                    &ustatus, &child_pid, &exit_code);
     if (rc < 0)
         return (i64) rc;
-
-    /* Copy exit code to user-space if pointer is non-NULL. */
-    if (ustatus) {
-        i64 err = copy_to_user(ustatus, &exit_code, sizeof(exit_code));
-        if (err < 0)
-            return err;
-    }
     return (i64) child_pid;
 }
 
@@ -2504,6 +2511,21 @@ out:
     return rc;
 }
 
+/* Whether a received message of up to len bytes and its priority can be copied
+ * out to u_buf and u_prio (which may be 0). Dequeueing is final, so both
+ * receive syscalls check this before they dequeue or block. A sibling thread
+ * can still unmap the range while the receive blocks; the message is then lost,
+ * which only that process sees.
+ */
+static bool mq_receive_outputs_ok(ptr u_buf, sz len, ptr u_prio)
+{
+    /* Priority first, so the payload page is the one left in the per-hart
+     * validation cache for the copy that follows.
+     */
+    return (!u_prio || user_addr_writable(u_prio, sizeof(u32))) &&
+           user_addr_writable(u_buf, len);
+}
+
 /* Shared receive body for sys_mq_{receive,timedreceive}. timed selects
  * mqueue_timedreceive (which honors timeout); plain selects mqueue_receive
  * (blocks indefinitely). On entry, ref is the pinned mqueue cap; the caller
@@ -2539,6 +2561,8 @@ static i64 mq_receive_common(struct trap_frame *tf,
 
     if (thread_cancel_enabled_pending(td))
         return cancel_thread_now(tf, td);
+    if (!mq_receive_outputs_ok(u_buf, dequeue_size, u_prio))
+        return -(i64) EFAULT;
 
     u8 kbuf[MQ_MAX_MSG_SIZE];
     u32 prio = 0;
@@ -2610,6 +2634,10 @@ static i64 sys_mq_timedreceive(struct trap_frame *tf, struct sched_task *td)
 
     sz dequeue_size =
         msgsize > MQ_MAX_MSG_SIZE ? (sz) MQ_MAX_MSG_SIZE : msgsize;
+    if (!mq_receive_outputs_ok((ptr) tf->a1, dequeue_size, (ptr) tf->a3)) {
+        cap_put_ref(&ref);
+        return -(i64) EFAULT;
+    }
     u8 kbuf[MQ_MAX_MSG_SIZE];
     u32 prio = 0;
     i32 ret =

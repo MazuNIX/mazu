@@ -556,3 +556,41 @@ static i32 selftest_proc_wait_last_child_wakes_all(void)
 }
 DEFINE_SELFTEST(proc_wait_last_child_wakes_all,
                 selftest_proc_wait_last_child_wakes_all);
+
+/* A wait whose delivery fails, as when a sibling unmaps the status page during
+ * the wait, keeps the zombie; the next wait still reaps it with its status.
+ */
+static i32 wait_commit_fail(u16 pid __unused, i32 code __unused, void *ctx)
+{
+    (*(i32 *) ctx)++;
+    return -(i32) EFAULT;
+}
+
+static i32 selftest_proc_wait_commit_failure_keeps_zombie(void)
+{
+    struct proc *parent = alloc_running_proc();
+    SELFTEST_ASSERT(parent, 1);
+    struct proc *child = alloc_running_proc();
+    SELFTEST_ASSERT(child, 2);
+    child->parent_pid = parent->pid;
+    child->parent_generation = parent->generation;
+    child->exit_code = 5;
+    u16 child_pid = child->pid;
+    proc_set_state(child, PROC_STATE_ZOMBIE);
+
+    i32 calls = 0;
+    u16 pid = 0;
+    i32 code = 0;
+    SELFTEST_ASSERT(proc_wait_child_commit(parent, wait_commit_fail, &calls,
+                                           &pid, &code) == -(i32) EFAULT,
+                    3);
+    SELFTEST_ASSERT(calls == 1 && child->state == PROC_STATE_ZOMBIE, 4);
+    SELFTEST_ASSERT(proc_wait_child(parent, &pid, &code) == 0, 5);
+    SELFTEST_ASSERT(pid == child_pid && code == 5, 6);
+
+    proc_set_state(parent, PROC_STATE_ZOMBIE);
+    proc_free(parent);
+    return 0;
+}
+DEFINE_SELFTEST(proc_wait_commit_failure_keeps_zombie,
+                selftest_proc_wait_commit_failure_keeps_zombie);

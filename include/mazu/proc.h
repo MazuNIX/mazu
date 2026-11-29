@@ -340,11 +340,26 @@ bool proc_vma_check_access(struct proc *p,
  */
 void proc_set_state(struct proc *p, enum proc_state new_state);
 
+/* Delivers a picked zombie's pid and exit code before it is reaped, outside
+ * proc_table_lock, so it may copy to user space. A negative errno keeps the
+ * zombie for a later wait and is returned from proc_wait_child_commit.
+ */
+typedef i32 (*proc_wait_commit_fn)(u16 pid, i32 code, void *ctx);
+
 /* Block the calling task until a child of 'parent' enters ZOMBIE state. On
  * success, *out_pid receives the child's PID and *out_code receives the child's
- * exit code. The zombie is reaped (transitioned to FREE).
- * Returns 0 on success, -ECHILD if the process has no children.
+ * exit code. The zombie is reaped (transitioned to FREE) only after commit, if
+ * not NULL, accepts it.
+ * Returns 0 on success, -ECHILD if the process has no children, or commit's
+ * error.
  */
+i32 proc_wait_child_commit(struct proc *parent,
+                           proc_wait_commit_fn commit,
+                           void *ctx,
+                           u16 *out_pid,
+                           i32 *out_code);
+
+/* proc_wait_child_commit with nothing to deliver. */
 i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code);
 
 /* Wake the parent's child_wq (called when a child enters ZOMBIE). */

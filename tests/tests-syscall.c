@@ -2110,3 +2110,109 @@ static i32 selftest_pipe_emfile_rollback(void)
     return 0;
 }
 DEFINE_SELFTEST(pipe_emfile_rollback, selftest_pipe_emfile_rollback);
+
+/* A wait whose status pointer is bad fails with EFAULT before it reaps, so the
+ * retried wait still returns the child and its status, exactly once. The zombie
+ * used to be freed first and the status lost.
+ */
+static i32 selftest_sys_wait_bad_status_keeps_zombie(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    struct proc *child = alloc_running_proc();
+    SELFTEST_ASSERT(child, 2);
+    child->parent_pid = p->pid;
+    child->parent_generation = p->generation;
+    child->exit_code = 9;
+    u16 child_pid = child->pid;
+    proc_set_state(child, PROC_STATE_ZOMBIE);
+
+    const vaddr_t va = USER_DATA_BASE + (151UL * PAGE_SIZE);
+    const vaddr_t unmapped = USER_DATA_BASE + (199UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 3);
+
+    struct trap_frame tf = {0};
+    tf.a0 = unmapped;
+    SELFTEST_ASSERT(sys_wait(&tf, td) == -(i64) EFAULT, 4);
+    SELFTEST_ASSERT(child->state == PROC_STATE_ZOMBIE, 5);
+
+    tf.a0 = va;
+    SELFTEST_ASSERT(sys_wait(&tf, td) == (i64) child_pid, 6);
+    i32 status = 0;
+    SELFTEST_ASSERT(copy_from_user(&status, va, sizeof(status)) == 0, 7);
+    SELFTEST_ASSERT(status == 9, 8);
+    SELFTEST_ASSERT(sys_wait(&tf, td) == -(i64) ECHILD, 9);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_wait_bad_status_keeps_zombie,
+                selftest_sys_wait_bad_status_keeps_zombie);
+
+/* mq_receive and mq_timedreceive with a bad payload or priority pointer fail
+ * with EFAULT and leave the message queued. They used to dequeue first.
+ */
+static i32 selftest_sys_mq_receive_bad_output_keeps_message(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    const vaddr_t va = USER_DATA_BASE + (152UL * PAGE_SIZE);
+    const vaddr_t unmapped = USER_DATA_BASE + (198UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 2);
+
+    struct trap_frame tf = {0};
+    tf.a0 = 1; /* max_msgs */
+    tf.a1 = 1; /* max_msg_size */
+    i64 handle = sys_mq_open(&tf, td);
+    SELFTEST_ASSERT(handle >= 0, 3);
+
+    u8 msg = 0x3c;
+    SELFTEST_ASSERT(copy_to_user(va, &msg, sizeof(msg)) == 0, 4);
+    struct timespec ts = {.tv_sec = I32_MAX, .tv_nsec = 0};
+    SELFTEST_ASSERT(copy_to_user(va + 32, &ts, sizeof(ts)) == 0, 5);
+    tf = (struct trap_frame) {0};
+    tf.a7 = SYS_MQ_SEND;
+    tf.a0 = (u64) handle;
+    tf.a1 = va;
+    tf.a2 = 1;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == 0, 6);
+
+    /* {syscall, payload, priority} for each refused receive. */
+    const u64 cases[4][3] = {
+        {SYS_MQ_RECEIVE, unmapped, 0},
+        {SYS_MQ_RECEIVE, va, unmapped},
+        {SYS_MQ_TIMEDRECEIVE, unmapped, 0},
+        {SYS_MQ_TIMEDRECEIVE, va, unmapped},
+    };
+    for (i32 i = 0; i < 4; i++) {
+        tf = (struct trap_frame) {0};
+        tf.a7 = cases[i][0];
+        tf.a0 = (u64) handle;
+        tf.a1 = cases[i][1];
+        tf.a2 = 1;
+        tf.a3 = cases[i][2];
+        tf.a4 = va + 32;
+        SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EFAULT, 10 + i);
+    }
+
+    /* The message is still there for a good receive. */
+    u8 out = 0;
+    SELFTEST_ASSERT(copy_to_user(va, &out, sizeof(out)) == 0, 7);
+    tf = (struct trap_frame) {0};
+    tf.a7 = SYS_MQ_RECEIVE;
+    tf.a0 = (u64) handle;
+    tf.a1 = va;
+    tf.a2 = 1;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == 1, 8);
+    SELFTEST_ASSERT(copy_from_user(&out, va, sizeof(out)) == 0 && out == msg,
+                    9);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_mq_receive_bad_output_keeps_message,
+                selftest_sys_mq_receive_bad_output_keeps_message);

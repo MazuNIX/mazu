@@ -157,8 +157,8 @@ sync handle table (`kernel/sync/sync_handle.c`).
 | `mq_open` | `SYS_MQ_OPEN` | implemented-with-mazu-abi | Anonymous queues only: ABI takes `(max_msgs, max_msg_size)` and returns a handle. There is no name and no `mq_unlink`. Inherited across `SYS_SPAWN`. |
 | `mq_close` | `SYS_MQ_CLOSE` | implemented | |
 | `mq_send` | `SYS_MQ_SEND` | implemented | Blocks on full queue until space becomes available, the queue is torn down, or the wait is interrupted. Zero-length messages are accepted (POSIX-correct); priorities are bounded to `[0, MQ_PRIO_MAX)` (`MQ_PRIO_MAX = 32`); out-of-range priorities return EINVAL; bad mqd_t returns EBADF. |
-| `mq_receive` | `SYS_MQ_RECEIVE` | implemented | Strict POSIX `buf_size >= mq_msgsize` check at syscall entry; too-small buffer returns EMSGSIZE before any message is dequeued; bad mqd_t returns EBADF. |
-| `mq_timedreceive` | `SYS_MQ_TIMEDRECEIVE` | implemented | Absolute `struct timespec *` on CLOCK_REALTIME; converted in-kernel. Registers with the realtime-clock restart list. NULL abstime is rejected with EINVAL. Same EBADF / EMSGSIZE contract as `mq_receive`. |
+| `mq_receive` | `SYS_MQ_RECEIVE` | implemented | Strict POSIX `buf_size >= mq_msgsize` check at syscall entry; too-small buffer returns EMSGSIZE before any message is dequeued; bad mqd_t returns EBADF; an unwritable payload (checked for mq_msgsize bytes) or priority pointer returns EFAULT before any message is dequeued. |
+| `mq_timedreceive` | `SYS_MQ_TIMEDRECEIVE` | implemented | Absolute `struct timespec *` on CLOCK_REALTIME; converted in-kernel. Registers with the realtime-clock restart list. NULL abstime is rejected with EINVAL. Same EBADF / EMSGSIZE / EFAULT contract as `mq_receive`. |
 | `mq_timedsend` | `SYS_MQ_TIMEDSEND` | implemented | Absolute `struct timespec *` on CLOCK_REALTIME; converted in-kernel. Registers with the realtime-clock restart list. NULL abstime is rejected with EINVAL. Same priority / EBADF contract as `mq_send`. |
 | `mq_notify` | (none) | not-applicable | Out of scope for the bounded RT model. |
 | `mq_unlink` | (none) | not-applicable | Anonymous queues (no namespace). |
@@ -208,7 +208,7 @@ so that "missing from PSE51 matrix" does not imply "missing from Mazu".
 | `chdir` / `getcwd` | `SYS_CHDIR` / `_GETCWD` | out-of-profile |
 | `pipe` | `SYS_PIPE` | out-of-profile |
 | `posix_spawn` family | `SYS_SPAWN` | out-of-profile; the child defaults to NORMAL capped at the caller's base priority, and `SPAWN_ATTR_SETPRIO` above it is EPERM |
-| `waitpid` | `SYS_WAIT` | out-of-profile |
+| `waitpid` | `SYS_WAIT` | out-of-profile; the status is copied out before the child is reaped, so an unwritable status pointer returns EFAULT (checked before ECHILD) and a retry still collects it; a waiter that loses the reap race to a sibling thread may have written that child's status before it waits again |
 | `getpid` / `getppid` | `SYS_GETPID` / `_GETPPID` | out-of-profile |
 | `_exit` | `SYS_EXIT` | out-of-profile |
 
