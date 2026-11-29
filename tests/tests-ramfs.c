@@ -3,6 +3,8 @@
 #include <mazu/ramfs.h>
 #include <mazu/selftest.h>
 
+#include "tests-common.h"
+
 #define RAM_FS_TEST_SIZE (4 * BIT(20)) /* 4MiB */
 
 static u8 kvalloc_sentinel; /* non-NULL a_ptr for alloc_new assertion */
@@ -122,23 +124,30 @@ static void test_path_name_to_str(struct arena arn)
     path_name_res = path_name_parse(STR("/"), &arn);
     assert(!path_name_res.is_error);
     path_name = result_path_name_checked(path_name_res);
-    assert(str_is_equal(path_name_to_str(path_name, &arn), STR("/")));
+    assert(str_is_equal(
+        option_path_str_checked(path_name_to_str(path_name, &arn)), STR("/")));
 
     path_name_res = path_name_parse(STR("/foo/bar"), &arn);
     assert(!path_name_res.is_error);
     path_name = result_path_name_checked(path_name_res);
-    assert(str_is_equal(path_name_to_str(path_name, &arn), STR("/foo/bar")));
+    assert(
+        str_is_equal(option_path_str_checked(path_name_to_str(path_name, &arn)),
+                     STR("/foo/bar")));
 
     path_name_res = path_name_parse(STR("/foo//bar"), &arn);
     assert(!path_name_res.is_error);
     path_name = result_path_name_checked(path_name_res);
-    assert(str_is_equal(path_name_to_str(path_name, &arn), STR("/foo/bar")));
+    assert(
+        str_is_equal(option_path_str_checked(path_name_to_str(path_name, &arn)),
+                     STR("/foo/bar")));
 
     path_name_res = path_name_parse(STR("/./blah/../..//.../"), &arn);
     assert(!path_name_res.is_error);
     path_name = result_path_name_checked(path_name_res);
-    assert(str_is_equal(path_name_to_str(path_name, &arn), STR("/./blah/../../"
-                                                               "...")));
+    assert(
+        str_is_equal(option_path_str_checked(path_name_to_str(path_name, &arn)),
+                     STR("/./blah/../../"
+                         "...")));
 }
 
 static void test_ram_fs_node_lookup(struct arena arn)
@@ -654,3 +663,86 @@ static i32 test_ramfs(void)
     return 0;
 }
 DEFINE_SELFTEST(ramfs, test_ramfs);
+
+/* Paths from the web server reach the fs-wide 16 KiB scratch arena unchecked.
+ * One long name, a long run of short components, and a deep recursive create
+ * must each fail with an error, never exhaust the arena, and leave the file
+ * system usable.
+ */
+static bool ramfs_test_not_found(struct result_ram_fs_node res)
+{
+    return res.is_error && (res.code == ENOENT || res.code == ENAMETOOLONG);
+}
+
+/* Free the name of every node under dir; each was allocated from data_alloc, a
+ * kvalloc page apiece here.
+ */
+static void ramfs_test_free_names(struct alloc a, struct ram_fs_node *dir)
+{
+    for (struct ram_fs_node *n = dir->first; n;) {
+        struct ram_fs_node *next = n->next;
+        ramfs_test_free_names(a, n);
+        alloc_free(a, (void *) n->name.dat, n->name.len);
+        n = next;
+    }
+}
+
+/* Free a ram_fs that holds only directories: their names, its scratch, its node
+ * pool (about 1 MiB), and itself. Left allocated, that memory is gone for every
+ * later selftest, which have failed task creation for want of it.
+ */
+static void ramfs_test_free_dirs_only(struct ram_fs *rfs)
+{
+    struct alloc a = rfs->data_alloc;
+    ramfs_test_free_names(a, rfs->root);
+    alloc_free(a, rfs->scratch.beg, rfs->scratch.end - rfs->scratch.beg);
+    alloc_free(a, rfs->node_alloc.mem.dat, rfs->node_alloc.mem.len);
+    alloc_free(a, rfs, sizeof(*rfs));
+}
+
+static i32 test_ramfs_long_path_body(struct ram_fs *rfs)
+{
+    static char path[2001];
+    path[0] = '/';
+    for (sz i = 1; i < 2000; i++)
+        path[i] = 'a';
+    SELFTEST_ASSERT(
+        ramfs_test_not_found(ram_fs_open(rfs->root, str_new(path, 2000))), 2);
+
+    for (sz i = 1; i < 2000; i++)
+        path[i] = (i % 2) ? 'a' : '/'; /* "/a/a/a/..." */
+    SELFTEST_ASSERT(
+        ramfs_test_not_found(ram_fs_open(rfs->root, str_new(path, 2000))), 3);
+
+    struct result_ram_fs_node deep =
+        ram_fs_create_dir(rfs->root, str_new(path, 1999), true);
+    SELFTEST_ASSERT(deep.is_error && deep.code == ENAMETOOLONG, 4);
+
+    /* 100 components fit the first parse, but each recursion level parses its
+     * parent again in the same scratch, so the arena runs out part way.
+     */
+    struct result_ram_fs_node part =
+        ram_fs_create_dir(rfs->root, str_new(path, 199), true);
+    SELFTEST_ASSERT(part.is_error && part.code == ENAMETOOLONG, 7);
+
+    /* Repeated and trailing slashes count as no component. */
+    SELFTEST_ASSERT(!ram_fs_create_dir(rfs->root, STR("/s///"), false).is_error,
+                    8);
+    SELFTEST_ASSERT(!ram_fs_open(rfs->root, STR("//s//")).is_error, 9);
+
+    struct result_ram_fs_node made =
+        ram_fs_create_dir(rfs->root, STR("/a/b/c/d/e/f"), true);
+    SELFTEST_ASSERT(!made.is_error, 5);
+    SELFTEST_ASSERT(!ram_fs_open(rfs->root, STR("/a/b/c/d/e/f")).is_error, 6);
+    return 0;
+}
+
+static i32 test_ramfs_long_path(void)
+{
+    struct ram_fs *rfs = ram_fs_new(test_helper_create_alloc(NULL));
+    SELFTEST_ASSERT(rfs, 1);
+    i32 rc = test_ramfs_long_path_body(rfs);
+    ramfs_test_free_dirs_only(rfs);
+    return rc;
+}
+DEFINE_SELFTEST(ramfs_long_path, test_ramfs_long_path);

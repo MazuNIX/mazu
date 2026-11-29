@@ -26,6 +26,7 @@ struct path_name {
 };
 
 struct_result(path_name, struct path_name);
+struct_option(path_str, struct str);
 
 /* Parse a path name into a 'struct path_name'. Uses 'arn' to allocate memory
  * for the fields in the returned 'struct path_name'.
@@ -59,6 +60,25 @@ static struct result_path_name path_name_parse(struct str name,
     struct path_name path;
     path.is_absolute = true;
 
+    /* Count the components (non-empty runs between '/'), so the array is sized
+     * for this path rather than the worst case.
+     */
+    sz max_n_components = 0;
+    for (sz i = 0; i < name.len; i++) {
+        if (name.dat[i] != '/' && (i == 0 || name.dat[i - 1] == '/'))
+            max_n_components++;
+    }
+
+    /* The arena is shared scratch, and its allocator crashes when exhausted: a
+     * path whose copy plus component array would not fit is too long.
+     */
+    if (max_n_components == 0)
+        max_n_components = 1; /* the path '/' still gets a valid array */
+    sz copy_size = ALIGN_UP((sz) name.len, alignof(void *));
+    if (!arena_fits(arn, copy_size + max_n_components * sizeof(struct str),
+                    alignof(void *)))
+        return result_path_name_error(ENAMETOOLONG);
+
     /* 'struct path_name' needs to maintain a copy of the name string so that
      * the string slices in 'components' can point to it.
      */
@@ -66,18 +86,6 @@ static struct result_path_name path_name_parse(struct str name,
     str_buf_append(&src_buf, name);
     path.src = str_from_buf(src_buf);
 
-    /* A path of length N can at most have C = N / 2 + 1 components.
-     *
-     * A path with two components (C = 2) of minimum length one contains at
-     * least one '/' character, so N = 3 and C = N/2 + 1 = 2 gives the correct
-     * count. Adding one minimum-length component requires one more '/', so N' =
-     * N + 2 and
-     *
-     *   C' = N'/2 + 1 = (N + 2)/2 + 1 = N/2 + 1 + 1 = C + 1
-     *
-     * which is correct.
-     */
-    sz max_n_components = name.len / 2 + 1;
     path.components = arena_alloc_aligned_array(arn, max_n_components,
                                                 sizeof(*path.components),
                                                 alignof(*path.components));
@@ -88,11 +96,6 @@ static struct result_path_name path_name_parse(struct str name,
     struct str src = path.src;
 
     while (src.len) {
-        /* There can't be any more components than 'max_n_components' (see
-         * above).
-         */
-        assert(path.n_components < max_n_components);
-
         opt_idx = str_find_char(src, '/');
 
         if (opt_idx.is_none) {
@@ -116,16 +119,26 @@ static struct result_path_name path_name_parse(struct str name,
             src.dat += next_len + 1;
         }
 
+        /* The count above saw every non-empty run, so there is room. */
+        assert(path.n_components < max_n_components);
         path.components[path.n_components++] = curr;
     }
 
     return result_path_name_ok(path);
 }
 
-static struct str path_name_to_str(struct path_name path_name,
-                                   struct arena *arn)
+/* Join path_name back into a string. The components are slices of src, so the
+ * result is never longer than src plus a leading '/'.
+ *
+ * Returns none if arn has no room for it.
+ */
+static struct option_path_str path_name_to_str(struct path_name path_name,
+                                               struct arena *arn)
 {
-    struct str_buf sbuf = str_buf_from_arena(arn, PATH_NAME_MAX_LEN);
+    sz cap = path_name.src.len + 1;
+    if (!arena_fits(arn, cap, alignof(void *)))
+        return option_path_str_none();
+    struct str_buf sbuf = str_buf_from_arena(arn, cap);
     if (path_name.is_absolute)
         str_buf_append_char(&sbuf, '/');
     for (sz i = 0; i < path_name.n_components; i++) {
@@ -133,7 +146,7 @@ static struct str path_name_to_str(struct path_name path_name,
             str_buf_append_char(&sbuf, '/');
         str_buf_append(&sbuf, path_name.components[i]);
     }
-    return str_from_buf(sbuf);
+    return option_path_str_ok(str_from_buf(sbuf));
 }
 
 /* Node lookup
@@ -267,9 +280,12 @@ static struct result_ram_fs_node ram_fs_create_common(
             return result_ram_fs_node_error(ENOENT);
         }
 
-        struct str parent_path = path_name_to_str(path, &scratch);
-        struct result_ram_fs_node parent_res = ram_fs_create_common(
-            root, parent_path, RAM_FS_TYPE_DIR, true, scratch);
+        struct option_path_str parent_path = path_name_to_str(path, &scratch);
+        if (parent_path.is_none)
+            return result_ram_fs_node_error(ENAMETOOLONG);
+        struct result_ram_fs_node parent_res =
+            ram_fs_create_common(root, option_path_str_checked(parent_path),
+                                 RAM_FS_TYPE_DIR, true, scratch);
         if (parent_res.is_error)
             return parent_res;
         parent = result_ram_fs_node_checked(parent_res);

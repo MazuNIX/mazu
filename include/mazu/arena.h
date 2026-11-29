@@ -26,6 +26,18 @@ static inline struct arena arena_new(struct byte_array ba)
     return (struct arena) {.beg = ba.dat, .end = ba.dat + ba.len};
 }
 
+/* Whether arena_alloc_aligned(arn, n_bytes, align) would succeed. Callers that
+ * size an allocation from untrusted input check this first, since the allocator
+ * itself crashes when the arena is exhausted.
+ */
+static inline bool arena_fits(const struct arena *arn, sz n_bytes, sz align)
+{
+    assert(arn);
+    sz padding = (sz) (-(uptr) arn->beg & ((uptr) align - 1));
+    sz available = arn->end - arn->beg - padding;
+    return available >= 0 && n_bytes <= available;
+}
+
 static inline void *arena_alloc_aligned(struct arena *arn, sz n_bytes, sz align)
 {
     assert(arn);

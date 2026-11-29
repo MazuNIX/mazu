@@ -388,6 +388,25 @@ test_negative_http() {
     check_raw_status "URI too long" "414" \
         "GET ${long_path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
 
+    # 4b. A path under the 2048-byte limit still reaches the ramfs lookup, whose
+    # scratch arena it once exhausted, halting the kernel. Expect 404 or 414,
+    # then a normal page from the same server.
+    local mid_path code retries=5
+    mid_path=$(python3 -c "print('/' + 'A' * 1900)")
+    while [ "$retries" -gt 0 ]; do
+        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 \
+            "$BASE_URL${mid_path}" 2>/dev/null) || true
+        [ "$code" != "000" ] && break
+        retries=$((retries - 1))
+        sleep 1
+        slirp_probe
+    done
+    case "$code" in
+        404 | 414) pass ;;
+        *) fail "1900-byte path" "expected 404 or 414, got $code" ;;
+    esac
+    check_status "server alive after long path" "$BASE_URL/index.html" "200"
+
     # 5. Oversized request header (> WEB_MAX_REQUEST_HEADER = 8192) -> 431
     local big_hdr
     big_hdr=$(python3 -c "print('X-Pad: ' + 'B' * 8200)")
