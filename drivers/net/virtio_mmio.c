@@ -22,6 +22,7 @@
 #include <mazu/byte.h>
 #include <mazu/irqdesc.h>
 #include <mazu/kvalloc.h>
+#include <mazu/net/ethernet.h>
 #include <mazu/net/mac_addr.h>
 #include <mazu/net/netdev.h>
 #include <mazu/net/send_buf.h>
@@ -42,6 +43,11 @@ static_assert((VIRTQ_SIZE & (VIRTQ_SIZE - 1)) == 0,
 
 #define VIRTQ_RX_BUF_SIZE 2048
 #define VIRTQ_TX_BUF_SIZE 2048
+
+/* Standard Ethernet payload size. The TX buffer could carry larger frames, but
+ * the MTU also bounds TCP segments, which must fit the TCP send arena.
+ */
+#define VIRTIO_NET_MTU 1500
 #define VIRTQ_RX 0
 #define VIRTQ_TX 1
 
@@ -565,7 +571,9 @@ static struct result vmio_probe_slot(u64 base, u32 irq)
     netdev->ip_addr = IPV4_ADDR_ANY;
     netdev->link_type = NETDEV_LINK_TYPE_ETHERNET;
     netdev->send_frame = virtio_mmio_send_frame;
-    netdev->mtu = VIRTQ_TX_BUF_SIZE - dev->hdr_size;
+    /* netdev_register_device() subtracts the Ethernet header from this. */
+    netdev->mtu = MIN(VIRTQ_TX_BUF_SIZE - dev->hdr_size,
+                      VIRTIO_NET_MTU + sizeof(struct ethernet_frame_header));
     netdev->private_data = dev;
 
     res = netdev_register_device(netdev);

@@ -445,6 +445,14 @@ static sz recv_buf_read(struct recv_buf *buf, struct byte_buf *dest)
 #define TCP_SBQ_NUM 1024
 #define TCP_SB_MAX_LEN 2048
 
+/* A segment's buffer holds the largest payload (the MSS is clamped to
+ * TCP_OPT_MSS_VALUE), every header prepended below it (Ethernet, IPv4 with
+ * options, TCP with options), and the alignment padding of each prepended part.
+ */
+static_assert(TCP_SB_MAX_LEN >= TCP_OPT_MSS_VALUE + 14 + 60 + 60 +
+                                    SEND_BUF_NUM_PARTS * alignof(void *),
+              "TCP send arena too small for a full segment");
+
 static struct pool global_tcp_sbq_alloc;
 static struct pool global_tcp_sb_alloc;
 
@@ -2575,6 +2583,15 @@ static struct tsopt tcp_handle_options(struct tcp_conn *conn,
     bool allow_syn_options =
         (flags & TCP_HDR_FLAG_SYN) && tcp_conn_accepts_syn_options(conn);
 
+    /* A listener hands its MSS and window scale to each child, so a SYN that
+     * omits these options must not inherit the previous peer's values.
+     */
+    if (allow_syn_options && conn->state == TCP_CONN_STATE_LISTEN) {
+        conn->mss = TCP_CONN_DEFAULT_MSS;
+        conn->send_window_scale = 0;
+        conn->use_window_scale = false;
+    }
+
     sz i = 0;
     while (i < opts.len) {
         switch (opts.dat[i]) {
@@ -2594,7 +2611,12 @@ static struct tsopt tcp_handle_options(struct tcp_conn *conn,
              */
             if (allow_syn_options) {
                 u16 mss = ((u16) opts.dat[i + 2] << 8) | (u16) opts.dat[i + 3];
-                conn->mss = mss == 0 ? TCP_CONN_DEFAULT_MSS : mss;
+
+                /* Clamp only from above: RFC 9293 forbids sending more than the
+                 * peer's MSS, so a small value is kept as is.
+                 */
+                conn->mss = mss == 0 ? TCP_CONN_DEFAULT_MSS
+                                     : MIN(mss, TCP_OPT_MSS_VALUE);
             }
             i += TCP_OPT_MSS_LENGTH;
             break;
@@ -3081,6 +3103,20 @@ static inline sz tcp_send_window_avail(struct tcp_conn *conn)
     return eff_window - in_flight;
 }
 
+/* Largest payload one data segment may carry. The options it sends (timestamps
+ * only) come out of both limits: the route's IP payload room less the TCP
+ * header, and the peer's MSS, which counts data bytes only (RFC 6691). At least
+ * one byte, so a tiny MSS still makes progress.
+ */
+static sz tcp_conn_max_payload(const struct tcp_conn *conn, sz ip_mtu)
+{
+    sz opt = conn->use_time_stamps ? sizeof(struct tcp_option_ts) : 0;
+    sz hdr = sizeof(struct tcp_header) + opt;
+    sz by_mtu = ip_mtu > hdr ? ip_mtu - hdr : 0;
+    sz by_mss = (sz) conn->mss > opt ? (sz) conn->mss - opt : 1;
+    return MAX(MIN(by_mtu, by_mss), 1);
+}
+
 static struct result_sz tcp_conn_send_locked(struct tcp_conn *conn,
                                              struct byte_view payload,
                                              bool *peer_closed_conn,
@@ -3091,9 +3127,7 @@ static struct result_sz tcp_conn_send_locked(struct tcp_conn *conn,
     assert(peer_closed_conn);
 
     *peer_closed_conn = tcp_conn_closed_by_peer(conn->state);
-    sz len = MAX(0, ip_mtu - sizeof(struct tcp_header));
-    len = MIN(len, conn->mss);
-    len = MIN(len, payload.len);
+    sz len = MIN(tcp_conn_max_payload(conn, ip_mtu), payload.len);
     if (len == 0)
         return result_sz_ok(0);
 

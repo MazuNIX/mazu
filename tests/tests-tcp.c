@@ -2,6 +2,8 @@
 #include <mazu/net/tcp.h>
 #include <mazu/selftest.h>
 
+#include "tests-common.h"
+
 /* Claim a free connection slot for testing. Caller must hold tcp_pool_lock.
  * Returns NULL if the pool is full.
  */
@@ -679,3 +681,54 @@ fail:
     return 1;
 }
 DEFINE_SELFTEST(tcp_net_ops, test_tcp_net_ops);
+
+/* A peer's SYN may announce any MSS up to 65535. With timestamps on, the
+ * largest data segment, plus every header and the prepend padding, must still
+ * fit one send-buffer arena, even on a route whose MTU exceeds 1500.
+ */
+static i32 tcp_send_max_segment_body(struct tcp_conn *conn)
+{
+    u8 syn_mss_max[] = {TCP_OPT_MSS_KIND, TCP_OPT_MSS_LENGTH, 0xff, 0xff};
+    u8 syn_mss_small[] = {TCP_OPT_MSS_KIND, TCP_OPT_MSS_LENGTH, 0, 100};
+    const sz ip_hdr = 20, eth_hdr = 14; /* IPv4 without options, Ethernet II */
+
+    conn->state = TCP_CONN_STATE_SYN_SENT;
+    conn->mss = TCP_CONN_DEFAULT_MSS;
+    (void) tcp_handle_options(conn, TCP_HDR_FLAG_SYN,
+                              byte_view_new(syn_mss_max, sizeof(syn_mss_max)));
+    SELFTEST_ASSERT(conn->mss == TCP_OPT_MSS_VALUE, 1);
+
+    conn->use_time_stamps = true;
+    const sz wide_mtu = 2022 - ip_hdr; /* what the old virtio MTU gave TCP */
+    sz payload = tcp_conn_max_payload(conn, wide_mtu);
+    sz frame = payload + sizeof(struct tcp_header) +
+               sizeof(struct tcp_option_ts) + ip_hdr + eth_hdr +
+               SEND_BUF_NUM_PARTS * alignof(void *);
+    SELFTEST_ASSERT(payload == TCP_OPT_MSS_VALUE - sizeof(struct tcp_option_ts),
+                    2);
+    SELFTEST_ASSERT(frame <= TCP_SB_MAX_LEN, 3);
+
+    /* On a 1500-byte route the options come out of the payload. */
+    SELFTEST_ASSERT(tcp_conn_max_payload(conn, 1500 - ip_hdr) ==
+                        1500 - ip_hdr - sizeof(struct tcp_header) -
+                            sizeof(struct tcp_option_ts),
+                    4);
+
+    /* A small announced MSS is kept, and the options come out of it: never send
+     * more data than the peer allows.
+     */
+    (void) tcp_handle_options(
+        conn, TCP_HDR_FLAG_SYN,
+        byte_view_new(syn_mss_small, sizeof(syn_mss_small)));
+    SELFTEST_ASSERT(conn->mss == 100, 5);
+    SELFTEST_ASSERT(tcp_conn_max_payload(conn, wide_mtu) ==
+                        100 - sizeof(struct tcp_option_ts),
+                    6);
+    return 0;
+}
+
+static i32 test_tcp_send_max_segment_fits(void)
+{
+    return test_with_conn_slot(tcp_send_max_segment_body);
+}
+DEFINE_SELFTEST(tcp_send_max_segment_fits, test_tcp_send_max_segment_fits);
