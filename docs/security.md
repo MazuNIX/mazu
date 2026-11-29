@@ -52,7 +52,9 @@ Syscalls that act on another process (`kill`, `sigqueue`,
 when the target is the caller itself or one of its descendants,
 followed through parent pid and generation so a reused pid does not
 count. Anything else returns `EPERM`, as does a calling thread that
-its exiting process has already detached.
+its exiting process has already detached. A missing pid, or a child
+that is still being spawned, returns `ESRCH`, and `cap_transfer`
+into the caller itself returns `EINVAL`.
 
 ## Memory safety hardenings
 
