@@ -39,14 +39,6 @@ static sz proc_slot(struct proc *p)
     return (sz) (p - proc_table);
 }
 
-static bool proc_child_matches_parent(const struct proc *child,
-                                      const struct proc *parent)
-{
-    return child && parent && child != parent &&
-           child->parent_pid == parent->pid &&
-           child->parent_generation == parent->generation;
-}
-
 static vaddr_t proc_thread_stack_top(const struct proc *p, u8 slot)
 {
     return (vaddr_t) (p->va_stack_top -
@@ -407,9 +399,24 @@ void proc_close_fd(struct proc *p, i32 fd)
 void proc_free(struct proc *p)
 {
     assert(p);
+    sz parent_slot = PROC_MAX;
     u64 flags = proc_table_lock_irqsave();
+    for (sz i = 0; i < PROC_MAX; i++) {
+        if (proc_table[i].state != PROC_STATE_FREE &&
+            proc_child_matches_parent(p, &proc_table[i])) {
+            parent_slot = i;
+            break;
+        }
+    }
     proc_free_locked(p);
     proc_table_unlock_irqrestore(flags);
+
+    /* A child freed without being reaped, such as one a failed spawn drops, may
+     * have been the parent's last: wake every waiter to look again, or they
+     * sleep on a parent with no children.
+     */
+    if (parent_slot < PROC_MAX)
+        wake_up(&child_wqs[parent_slot], I32_MAX);
 }
 
 struct proc *proc_find_locked(u16 pid)
@@ -493,14 +500,17 @@ void proc_for_each(proc_iter_cb_t cb, void *ctx)
     proc_table_unlock_irqrestore(flags);
 }
 
-static bool has_zombie_child_locked(struct proc *parent)
+/* The first zombie that is parent's child by pid and generation, or NULL. After
+ * pid reuse a pid match alone can be another parent's child.
+ */
+static struct proc *find_zombie_child_locked(struct proc *parent)
 {
     for (sz i = 0; i < PROC_MAX; i++) {
         if (proc_table[i].state == PROC_STATE_ZOMBIE &&
             proc_child_matches_parent(&proc_table[i], parent))
-            return true;
+            return &proc_table[i];
     }
-    return false;
+    return NULL;
 }
 
 /* Check if parent has any non-FREE child (any state including ZOMBIE). */
@@ -520,7 +530,7 @@ static bool proc_child_wait_ready(struct proc *parent)
 {
     u64 flags = proc_table_lock_irqsave();
     bool ready =
-        has_zombie_child_locked(parent) || !has_any_child_locked(parent);
+        find_zombie_child_locked(parent) || !has_any_child_locked(parent);
     proc_table_unlock_irqrestore(flags);
     return ready;
 }
@@ -548,31 +558,33 @@ i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code)
 {
     assert(parent);
 
-    /* Fast path: check for existing zombie or no children at all. */
-    u64 flags = proc_table_lock_irqsave();
-    bool has_zombie = has_zombie_child_locked(parent);
-    bool has_any = has_any_child_locked(parent);
-    proc_table_unlock_irqrestore(flags);
-    if (!has_zombie && !has_any)
-        return -(i32) ECHILD;
+    for (;;) {
+        u64 flags = proc_table_lock_irqsave();
+        struct proc *z = find_zombie_child_locked(parent);
+        if (z) {
+            *out_pid = z->pid;
+            *out_code = z->exit_code;
+            proc_free_locked(z);
+        }
+        bool has_any = has_any_child_locked(parent);
+        proc_table_unlock_irqrestore(flags);
 
-    /* Block until a child becomes zombie. */
-    wait_event(child_wqs[proc_slot(parent)], proc_child_wait_ready(parent));
-
-    /* Find and reap the first zombie child. */
-    flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state == PROC_STATE_ZOMBIE &&
-            proc_table[i].parent_pid == parent->pid) {
-            *out_pid = proc_table[i].pid;
-            *out_code = proc_table[i].exit_code;
-            proc_free_locked(&proc_table[i]);
-            proc_table_unlock_irqrestore(flags);
+        if (z) {
+            /* A child's exit wakes one waiter. Reaping the last child changes
+             * every other waiter's answer to ECHILD, so wake them all.
+             */
+            if (!has_any)
+                wake_up(&child_wqs[proc_slot(parent)], I32_MAX);
             return 0;
         }
+        if (!has_any)
+            return -(i32) ECHILD;
+
+        /* Wait for a child to become a zombie or for the last one to go, then
+         * look again: another thread may reap the zombie that woke this one.
+         */
+        wait_event(child_wqs[proc_slot(parent)], proc_child_wait_ready(parent));
     }
-    proc_table_unlock_irqrestore(flags);
-    return -(i32) ECHILD;
 }
 
 struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)
@@ -819,7 +831,7 @@ void proc_reparent_children(struct proc *parent)
      * Done outside proc_table_lock for lock ordering.
      */
     if (need_wake_init && init_slot < PROC_MAX)
-        wake_up(&child_wqs[init_slot], 1);
+        wake_up(&child_wqs[init_slot], I32_MAX);
 }
 
 void proc_exit(struct proc *p, i32 exit_code)
@@ -961,20 +973,6 @@ void proc_exit(struct proc *p, i32 exit_code)
     /* Wake parent outside the lock to respect lock ordering. */
     if (parent_slot < PROC_MAX)
         wake_up(&child_wqs[parent_slot], 1);
-}
-
-sz proc_count_children(u16 parent_pid)
-{
-    sz count = 0;
-    u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_table[i].pid != parent_pid &&
-            proc_table[i].parent_pid == parent_pid)
-            count++;
-    }
-    proc_table_unlock_irqrestore(flags);
-    return count;
 }
 
 #include __INC_TEST(proc)

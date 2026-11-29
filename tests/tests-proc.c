@@ -1,7 +1,12 @@
 /* SPDX-License-Identifier: MIT */
+#include <mazu/ipi.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
+#include <mazu/time.h>
+
+#include "tests-common.h"
+#include "tests-proc-helpers.h"
 
 static i32 selftest_proc_alloc_free(void)
 {
@@ -55,6 +60,47 @@ static i32 selftest_proc_pid_wrap_collision(void)
     return 0;
 }
 DEFINE_SELFTEST(proc_pid_wrap_collision, selftest_proc_pid_wrap_collision);
+
+/* After pid reuse a zombie can carry this parent's pid but another generation:
+ * it belongs to another owner of that pid. Waiting must reap only the child
+ * whose generation matches, even when the stale zombie sits in a lower table
+ * slot. The reap loop used to match on pid alone.
+ */
+static i32 selftest_proc_wait_matches_generation(void)
+{
+    struct proc *parent = alloc_running_proc();
+    SELFTEST_ASSERT(parent, 1);
+
+    struct proc *stale = alloc_running_proc();
+    SELFTEST_ASSERT(stale, 2);
+    stale->parent_pid = parent->pid;
+    stale->parent_generation = parent->generation + 1;
+    proc_set_state(stale, PROC_STATE_ZOMBIE);
+
+    struct proc *child = alloc_running_proc();
+    SELFTEST_ASSERT(child, 3);
+    SELFTEST_ASSERT(proc_slot(stale) < proc_slot(child), 4);
+    child->parent_pid = parent->pid;
+    child->parent_generation = parent->generation;
+    child->exit_code = 42;
+    u16 child_pid = child->pid;
+    proc_set_state(child, PROC_STATE_ZOMBIE);
+    SELFTEST_ASSERT(test_count_children(parent) == 1, 5);
+
+    u16 pid = 0;
+    i32 code = 0;
+    SELFTEST_ASSERT(proc_wait_child(parent, &pid, &code) == 0, 6);
+    SELFTEST_ASSERT(pid == child_pid && code == 42, 7);
+    SELFTEST_ASSERT(stale->state == PROC_STATE_ZOMBIE, 8);
+    SELFTEST_ASSERT(test_count_children(parent) == 0, 9);
+
+    proc_free(stale);
+    proc_set_state(parent, PROC_STATE_ZOMBIE);
+    proc_free(parent);
+    return 0;
+}
+DEFINE_SELFTEST(proc_wait_matches_generation,
+                selftest_proc_wait_matches_generation);
 
 static i32 selftest_proc_vma_tracking(void)
 {
@@ -162,15 +208,15 @@ static i32 selftest_proc_reparent_orphan(void)
     c2->parent_generation = parent->generation;
     proc_set_state(c2, PROC_STATE_RUNNING);
 
-    assert(proc_count_children(parent->pid) == 2);
+    assert(test_count_children(parent) == 2);
 
     /* Parent exits; children should be reparented to PID 1. */
     proc_reparent_children(parent);
 
     assert(c1->parent_pid == 1);
     assert(c2->parent_pid == 1);
-    assert(proc_count_children(init->pid) == 2);
-    assert(proc_count_children(parent->pid) == 0);
+    assert(test_count_children(init) == 2);
+    assert(test_count_children(parent) == 0);
 
     /* Cleanup. */
     proc_set_state(c1, PROC_STATE_ZOMBIE);
@@ -209,7 +255,7 @@ static i32 selftest_proc_reparent_zombie(void)
     /* Parent exits; zombie child should be reparented to init. */
     proc_reparent_children(parent);
     assert(child->parent_pid == 1);
-    assert(proc_count_children(init->pid) == 1);
+    assert(test_count_children(init) == 1);
 
     /* Verify child is still findable as zombie under init. */
     struct proc *found = proc_find(child_pid);
@@ -350,47 +396,6 @@ static i32 selftest_proc_slot_reuse(void)
 }
 DEFINE_SELFTEST(proc_slot_reuse, selftest_proc_slot_reuse);
 
-/* Test proc_count_children counts correctly. */
-static i32 selftest_proc_count_children(void)
-{
-    struct proc *parent = proc_alloc();
-    assert(parent);
-    proc_set_state(parent, PROC_STATE_RUNNING);
-
-    assert(proc_count_children(parent->pid) == 0);
-
-    struct proc *c1 = proc_alloc();
-    assert(c1);
-    c1->parent_pid = parent->pid;
-    c1->parent_generation = parent->generation;
-    proc_set_state(c1, PROC_STATE_RUNNING);
-    assert(proc_count_children(parent->pid) == 1);
-
-    struct proc *c2 = proc_alloc();
-    assert(c2);
-    c2->parent_pid = parent->pid;
-    c2->parent_generation = parent->generation;
-    proc_set_state(c2, PROC_STATE_RUNNING);
-    assert(proc_count_children(parent->pid) == 2);
-
-    /* Zombie still counts. */
-    proc_set_state(c1, PROC_STATE_ZOMBIE);
-    assert(proc_count_children(parent->pid) == 2);
-
-    /* Free removes from count. */
-    proc_free(c1);
-    assert(proc_count_children(parent->pid) == 1);
-
-    proc_set_state(c2, PROC_STATE_ZOMBIE);
-    proc_free(c2);
-    assert(proc_count_children(parent->pid) == 0);
-
-    proc_set_state(parent, PROC_STATE_ZOMBIE);
-    proc_free(parent);
-    return 0;
-}
-DEFINE_SELFTEST(proc_count_children, selftest_proc_count_children);
-
 /* Verify the bounded per-process task list: a fresh proc has zero tasks and no
  * leader, attach + detach round-trip preserves invariants, the list rejects
  * overflow, and the leader accessor matches. Today PROC_THREAD_MAX is 1; the
@@ -501,3 +506,53 @@ static i32 selftest_proc_task_list(void)
     return 0;
 }
 DEFINE_SELFTEST(proc_task_list, selftest_proc_task_list);
+
+/* Two threads wait on a parent with one child. The child's exit wakes one of
+ * them, which reaps it; the other must then return ECHILD instead of sleeping
+ * forever, since nothing else would wake it.
+ */
+static struct proc *volatile wait_pair_parent;
+static volatile i32 wait_pair_done;
+static volatile i32 wait_pair_ok;
+static volatile i32 wait_pair_echild;
+
+static void wait_pair_waiter(void *ctx __unused)
+{
+    u16 pid;
+    i32 code;
+    i32 rc = proc_wait_child(wait_pair_parent, &pid, &code);
+    if (rc == 0)
+        __atomic_add_fetch(&wait_pair_ok, 1, __ATOMIC_RELAXED);
+    else if (rc == -(i32) ECHILD)
+        __atomic_add_fetch(&wait_pair_echild, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&wait_pair_done, 1, __ATOMIC_RELEASE);
+}
+
+static i32 selftest_proc_wait_last_child_wakes_all(void)
+{
+    struct proc *parent = alloc_running_proc();
+    SELFTEST_ASSERT(parent, 1);
+    struct proc *child = alloc_running_proc();
+    SELFTEST_ASSERT(child, 2);
+    child->parent_pid = parent->pid;
+    child->parent_generation = parent->generation;
+
+    wait_pair_parent = parent;
+    wait_pair_done = 0;
+    wait_pair_ok = 0;
+    wait_pair_echild = 0;
+    for (i32 i = 0; i < 2; i++)
+        SELFTEST_ASSERT(!sched_create_task(wait_pair_waiter, NULL).is_error, 3);
+    SELFTEST_KICK_AND_YIELD(50); /* let both block in proc_wait_child */
+    SELFTEST_ASSERT(wait_pair_done == 0, 4);
+
+    proc_exit(child, 0);
+    SELFTEST_ASSERT(!selftest_poll_count(&wait_pair_done, 2, 40, 50), 5);
+    SELFTEST_ASSERT(wait_pair_ok == 1 && wait_pair_echild == 1, 6);
+
+    proc_set_state(parent, PROC_STATE_ZOMBIE);
+    proc_free(parent);
+    return 0;
+}
+DEFINE_SELFTEST(proc_wait_last_child_wakes_all,
+                selftest_proc_wait_last_child_wakes_all);

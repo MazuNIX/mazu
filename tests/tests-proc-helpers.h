@@ -25,6 +25,30 @@ static inline struct proc *alloc_running_proc(void)
     return p;
 }
 
+struct test_child_count {
+    const struct proc *parent;
+    sz count;
+};
+
+static inline void test_count_child_cb(struct proc *p, void *ctx)
+{
+    struct test_child_count *c = ctx;
+
+    if (proc_child_matches_parent(p, c->parent))
+        c->count++;
+}
+
+/* Count parent's children in any state but FREE, matched by pid and generation
+ * like proc_child_matches_parent.
+ */
+static inline sz test_count_children(const struct proc *parent)
+{
+    struct test_child_count c = {.parent = parent, .count = 0};
+
+    proc_for_each(test_count_child_cb, &c);
+    return c.count;
+}
+
 static inline struct sched_task *alloc_mock_task(void)
 {
     struct option_byte_array td_mem =

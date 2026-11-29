@@ -294,13 +294,13 @@ static i32 selftest_sys_spawn_prio_above_parent(void)
     tf.a1 = sizeof(path) - 1;
     tf.a4 = va + 64;
     SELFTEST_ASSERT(sys_spawn(&tf, td) == -(i64) EPERM, 5);
-    SELFTEST_ASSERT(proc_count_children(p->pid) == 0, 6);
+    SELFTEST_ASSERT(test_count_children(p) == 0, 6);
 
     attr.sched_priority = SCHED_PRIO_NORMAL;
     SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 7);
     i64 rc = sys_spawn(&tf, td);
     SELFTEST_ASSERT(rc != -(i64) EPERM && rc < 0, 8);
-    SELFTEST_ASSERT(proc_count_children(p->pid) == 0, 9);
+    SELFTEST_ASSERT(test_count_children(p) == 0, 9);
 
     free_proc_and_task(p, td);
     return 0;

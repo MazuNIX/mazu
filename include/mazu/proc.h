@@ -294,6 +294,17 @@ sz proc_collect_descendants_locked(struct proc *root,
                                    u32 *out_generations,
                                    sz max);
 
+/* Whether child is parent's child: its recorded parent pid and generation both
+ * match, so a reused pid alone does not count.
+ */
+static inline bool proc_child_matches_parent(const struct proc *child,
+                                             const struct proc *parent)
+{
+    return child && parent && child != parent &&
+           child->parent_pid == parent->pid &&
+           child->parent_generation == parent->generation;
+}
+
 /* Iterate all active processes, calling cb for each. */
 typedef void (*proc_iter_cb_t)(struct proc *p, void *ctx);
 void proc_for_each(proc_iter_cb_t cb, void *ctx);
@@ -360,10 +371,5 @@ void proc_reparent_children(struct proc *parent);
  * auto-reap if orphaned. Idempotent: a second concurrent caller is a no-op.
  */
 void proc_exit(struct proc *p, i32 exit_code);
-
-/* Count the number of children (any state != FREE) of a given parent PID.
- * Acquires proc_table_lock internally.
- */
-sz proc_count_children(u16 parent_pid);
 
 #endif /* MAZU_PROC_H */
