@@ -418,7 +418,7 @@ static i32 selftest_futex_lock_pi_self_deadlock(void)
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
 
-    const vaddr_t va = USER_DATA_BASE + (142UL * PAGE_SIZE);
+    const vaddr_t va = p->va_code_base + (142UL * PAGE_SIZE);
     assert(proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error ==
            false);
 
@@ -2216,3 +2216,114 @@ static i32 selftest_sys_mq_receive_bad_output_keeps_message(void)
 }
 DEFINE_SELFTEST(sys_mq_receive_bad_output_keeps_message,
                 selftest_sys_mq_receive_bad_output_keeps_message);
+
+/* A futex word must lie in the caller's own VA slot. A thread of process A
+ * waits on a word in A's slot; process B's FUTEX_WAKE on that address, and both
+ * requeue ops with it as the target, fail with EFAULT and leave the waiter
+ * blocked. B's own futexes still work, and A's own wake releases the waiter.
+ * Each process has its own VA slot, so a foreign address used to reach the
+ * other process's waiters.
+ */
+static volatile ptr futex_foreign_word;
+static volatile bool futex_foreign_started;
+static volatile bool futex_foreign_woken;
+
+static void futex_foreign_waiter(void *ctx __unused)
+{
+    __atomic_store_n(&futex_foreign_started, true, __ATOMIC_RELEASE);
+    (void) futex_wait(futex_foreign_word, 0);
+    __atomic_store_n(&futex_foreign_woken, true, __ATOMIC_RELEASE);
+}
+
+static i64 futex_call(struct sched_task *td, i32 op, ptr a0, u64 a3)
+{
+    struct trap_frame tf = {0};
+    tf.a7 = SYS_FUTEX;
+    tf.a0 = a0;
+    tf.a1 = (u64) op;
+    tf.a2 = op == FUTEX_WAKE ? 1 : 0; /* wake count, or expected *a0 */
+    tf.a3 = a3;
+    tf.a4 = 1;
+    return syscall_dispatch(&tf, td);
+}
+
+/* The checks B makes while A's waiter is blocked.
+ *
+ * Returns 0 or the failing assertion's code, so the caller can still release
+ * the waiter and free both processes on failure.
+ */
+static i32 futex_foreign_checks(struct sched_task *tb,
+                                vaddr_t va_a,
+                                vaddr_t va_b)
+{
+    SELFTEST_ASSERT(futex_call(tb, FUTEX_WAKE, va_a, 0) == -(i64) EFAULT, 7);
+    SELFTEST_ASSERT(
+        futex_call(tb, FUTEX_CMP_REQUEUE, va_b, va_a) == -(i64) EFAULT, 8);
+    SELFTEST_ASSERT(
+        futex_call(tb, FUTEX_CMP_REQUEUE_PI, va_b, va_a) == -(i64) EFAULT, 9);
+    SELFTEST_KICK_AND_YIELD(20);
+    SELFTEST_ASSERT(!futex_foreign_woken, 10);
+
+    /* B's own word still works: a requeue within B's slot is accepted. */
+    SELFTEST_ASSERT(futex_call(tb, FUTEX_CMP_REQUEUE, va_b, va_b + 4) == 0, 11);
+    SELFTEST_ASSERT(futex_call(tb, FUTEX_WAKE, va_b, 0) == 0, 12);
+    return 0;
+}
+
+static i32 selftest_futex_rejects_foreign_address(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    if (!alloc_proc_and_task(&b, &tb)) {
+        free_proc_and_task(a, ta);
+        return 2;
+    }
+    const vaddr_t va_a = a->va_code_base + 160UL * PAGE_SIZE;
+    const vaddr_t va_b = b->va_code_base + 160UL * PAGE_SIZE;
+    i32 rc = 0;
+    if (proc_map_user_page(a, va_a, PT_FLAG_RW | PT_FLAG_USER).is_error)
+        rc = 3;
+    else if (proc_map_user_page(b, va_b, PT_FLAG_RW | PT_FLAG_USER).is_error)
+        rc = 4;
+    if (rc != 0)
+        goto out;
+
+    futex_foreign_word = va_a;
+    futex_foreign_started = false;
+    futex_foreign_woken = false;
+    if (sched_create_task(futex_foreign_waiter, NULL).is_error) {
+        rc = 5;
+        goto out;
+    }
+    if (selftest_poll_flag(&futex_foreign_started, 40, 50)) {
+        rc = 6;
+        goto out;
+    }
+    SELFTEST_KICK_AND_YIELD(20); /* let it block in futex_wait */
+
+    rc = futex_foreign_checks(tb, va_a, va_b);
+
+    /* A's own wake releases its waiter. Retry until it lands, since the waiter
+     * may not have queued itself yet on a loaded hart.
+     */
+    i64 woke = 0;
+    for (i32 i = 0; i < 40 && woke == 0 && !futex_foreign_woken; i++) {
+        woke = futex_call(ta, FUTEX_WAKE, va_a, 0);
+        if (woke == 0)
+            SELFTEST_KICK_AND_YIELD(50);
+    }
+    if (rc == 0 && woke != 1)
+        rc = 13;
+    if (selftest_poll_flag(&futex_foreign_woken, 40, 50) && rc == 0)
+        rc = 14;
+
+out:
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return rc;
+}
+DEFINE_SELFTEST(futex_rejects_foreign_address,
+                selftest_futex_rejects_foreign_address);

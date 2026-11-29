@@ -211,6 +211,7 @@ so that "missing from PSE51 matrix" does not imply "missing from Mazu".
 | `waitpid` | `SYS_WAIT` | out-of-profile; the status is copied out before the child is reaped, so an unwritable status pointer returns EFAULT (checked before ECHILD) and a retry still collects it; a waiter that loses the reap race to a sibling thread may have written that child's status before it waits again |
 | `getpid` / `getppid` | `SYS_GETPID` / `_GETPPID` | out-of-profile |
 | `_exit` | `SYS_EXIT` | out-of-profile |
+| futex (`FUTEX_WAIT` / `_WAKE` / `_CMP_REQUEUE` / `_CMP_REQUEUE_PI` / `_LOCK_PI` / `_UNLOCK_PI`) | `SYS_FUTEX` | out-of-profile; a misaligned word is EINVAL, and a word (or requeue target) outside the caller's own VA slot is EFAULT |
 
 ## Feature-test reporting (`sysconf`)
 

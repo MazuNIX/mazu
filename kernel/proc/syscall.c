@@ -857,24 +857,45 @@ static i64 sys_chdir(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-static inline bool futex_addr_valid(ptr uaddr)
+/* Check a futex word the caller p names: EINVAL if misaligned, EFAULT if it is
+ * outside p's own VA slot. A futex is keyed by its virtual address and the
+ * slots never overlap, so an address in another slot would reach another
+ * process's waiters. The slot is fixed for the life of p, so this needs no
+ * lock, and it holds before p registers any VMA. Whether the word is mapped is
+ * left to the access that reads it.
+ */
+static i64 futex_check_addr(struct proc *p, ptr uaddr)
 {
-    if ((u64) uaddr % sizeof(u32) != 0)
-        return false;
     uptr ua = (uptr) uaddr;
-    return ua >= (uptr) USER_CODE_BASE &&
-           ua <= (uptr) USER_STACK_TOP - sizeof(u32);
+    if (ua % sizeof(u32) != 0)
+        return -(i64) EINVAL;
+    if (ua < (uptr) p->va_code_base ||
+        ua > (uptr) p->va_stack_top - sizeof(u32))
+        return -(i64) EFAULT;
+    return 0;
 }
 
 static i64 sys_futex(struct trap_frame *tf, struct sched_task *td)
 {
-    (void) td;
     ptr uaddr = (ptr) tf->a0;
     i32 op = (i32) tf->a1;
     u32 val = (u32) tf->a2;
 
-    if (!futex_addr_valid(uaddr))
-        return -(i64) EINVAL;
+    /* Read td->proc once: a sibling's exit can detach td mid-syscall, and a
+     * NULL proc would widen the check to the whole user window.
+     */
+    struct proc *p = __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE);
+    if (!p)
+        return -(i64) EPERM;
+    i64 rc = futex_check_addr(p, uaddr);
+    if (rc < 0)
+        return rc;
+    /* Both requeue ops name a second word, the requeue target. */
+    if (op == FUTEX_CMP_REQUEUE || op == FUTEX_CMP_REQUEUE_PI) {
+        rc = futex_check_addr(p, (ptr) tf->a3);
+        if (rc < 0)
+            return rc;
+    }
 
     switch (op) {
     case FUTEX_WAIT:
@@ -885,15 +906,11 @@ static i64 sys_futex(struct trap_frame *tf, struct sched_task *td)
     case FUTEX_CMP_REQUEUE: {
         ptr uaddr2 = (ptr) tf->a3;
         u32 nr_requeue = (u32) tf->a4;
-        if (!futex_addr_valid(uaddr2))
-            return -(i64) EINVAL;
         return futex_cmp_requeue(uaddr, val, uaddr2, 1, nr_requeue);
     }
     case FUTEX_CMP_REQUEUE_PI: {
         ptr uaddr2 = (ptr) tf->a3;
         u32 nr_requeue = (u32) tf->a4;
-        if (!futex_addr_valid(uaddr2))
-            return -(i64) EINVAL;
         return futex_cmp_requeue_pi(uaddr, val, uaddr2, 1, nr_requeue);
     }
     case FUTEX_LOCK_PI:
