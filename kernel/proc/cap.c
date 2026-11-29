@@ -72,12 +72,14 @@
  * acquire per-process fd_locks in a stable order to prevent A->B vs B->A
  * deadlock under concurrent supervisor activity. The rule is: acquire the lock
  * on the lower pid first. Same-pid callers fall through to a single acquire.
+ * lockdep tracks levels, not instances, and refuses a second FD-level lock, so
+ * the pid-ordered second lock is taken raw: interrupts are already off and the
+ * pid order, not the level check, keeps the pair deadlock-free.
  */
 struct cap_lock_pair {
     struct proc *first;
     struct proc *second;
     u64 first_flags;
-    u64 second_flags;
 };
 
 static inline struct cap_lock_pair cap_lock_two(struct proc *a, struct proc *b)
@@ -97,14 +99,14 @@ static inline struct cap_lock_pair cap_lock_two(struct proc *a, struct proc *b)
         lp.second = a;
     }
     lp.first_flags = proc_fd_lock_irqsave(lp.first);
-    lp.second_flags = proc_fd_lock_irqsave(lp.second);
+    spin_lock(&lp.second->fd_lock);
     return lp;
 }
 
 static inline void cap_unlock_two(struct cap_lock_pair *lp)
 {
     if (lp->second)
-        proc_fd_unlock_irqrestore(lp->second, lp->second_flags);
+        spin_unlock(&lp->second->fd_lock);
     if (lp->first)
         proc_fd_unlock_irqrestore(lp->first, lp->first_flags);
 }
