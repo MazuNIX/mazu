@@ -551,16 +551,17 @@ static i32 selftest_proc_wait_last_child_wakes_all(void)
             queued++;
         spin_unlock_irqrestore(&wq->lock, f);
     }
-    SELFTEST_ASSERT(queued == 2, 7);
-    SELFTEST_ASSERT(wait_pair_done == 0, 4);
+    i32 rc = queued != 2 ? 7 : wait_pair_done != 0 ? 4 : 0;
 
+    /* Exit the child even on a failure above, so both waiters return. */
     proc_exit(child, 0);
-    SELFTEST_ASSERT(!selftest_poll_count(&wait_pair_done, 2, 40, 50), 5);
-    SELFTEST_ASSERT(wait_pair_ok == 1 && wait_pair_echild == 1, 6);
+    if (selftest_poll_count(&wait_pair_done, 2, 40, 50))
+        return rc ? rc : 5; /* a waiter is still blocked on parent */
+    if (rc == 0 && !(wait_pair_ok == 1 && wait_pair_echild == 1))
+        rc = 6;
 
-    proc_set_state(parent, PROC_STATE_ZOMBIE);
-    proc_free(parent);
-    return 0;
+    proc_test_free(parent);
+    return rc;
 }
 DEFINE_SELFTEST(proc_wait_last_child_wakes_all,
                 selftest_proc_wait_last_child_wakes_all);
