@@ -333,12 +333,12 @@ static inline bool proc_is_built(const struct proc *p)
            p->state != PROC_STATE_EMBRYO;
 }
 
-/* Whether p is built and sys_spawn is done with it, so other processes may act
- * on it. Caller holds proc_table_lock.
+/* Whether p is built, sys_spawn is done with it, and its exit has not begun, so
+ * acting on it has an effect. Caller holds proc_table_lock.
  */
 static inline bool proc_is_live(const struct proc *p)
 {
-    return proc_is_built(p) && !p->spawning;
+    return proc_is_built(p) && !p->spawning && !p->is_exiting;
 }
 
 /* Mark p, fresh from proc_alloc and still EMBRYO, as under construction. The
