@@ -18,8 +18,7 @@
 #include <mazu/list.h>
 
 /* Callout flags. */
-#define CALLOUT_FLAG_ARMED BIT(0)   /* callout is in a per-CPU list */
-#define CALLOUT_FLAG_RUNNING BIT(1) /* callback is executing (cancel_sync) */
+#define CALLOUT_FLAG_ARMED BIT(0) /* callout is in a per-CPU list */
 
 /* Callback signature: runs in ISR context, must be O(1) and non-blocking. */
 typedef void (*callout_fn_t)(void *arg);
@@ -28,8 +27,9 @@ struct callout {
     u64 deadline;          /* absolute rdtime tick */
     callout_fn_t func;     /* callback function */
     void *arg;             /* callback argument */
-    volatile u32 flags;    /* CALLOUT_FLAG_ARMED | CALLOUT_FLAG_RUNNING */
+    volatile u32 flags;    /* CALLOUT_FLAG_ARMED */
     u32 cpu;               /* owning hart (for cross-hart cancel) */
+    u32 running;           /* runs collected and not yet finished */
     struct list_head node; /* per-CPU sorted list linkage */
 };
 
@@ -60,7 +60,9 @@ void callout_set_usec(struct callout *c,
 void callout_cancel(struct callout *c);
 
 /* Cancel + spin-wait for any in-flight callback to complete. Use before freeing
- * memory that embeds a callout struct.
+ * memory that embeds a callout struct. Never call it from a callout callback on
+ * a callout of the same batch: that callout cannot finish until the caller
+ * returns, so this asserts instead of spinning forever.
  */
 void callout_cancel_sync(struct callout *c);
 

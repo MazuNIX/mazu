@@ -36,6 +36,20 @@ static u64 callout_missed[MAX_CPUS];
 static u64 callout_max_late_ticks[MAX_CPUS];
 static u64 callout_late_hist[MAX_CPUS][6]; /* jitter histogram per-CPU */
 
+/* Batch-collect pattern: collect up to CALLOUT_BATCH expired callouts under the
+ * lock, then invoke all callbacks outside the lock. Reduces lock
+ * acquire/release from N to ceil(N/CALLOUT_BATCH) for N expired callouts. The
+ * outer loop drains all expired callouts regardless of how many expire
+ * simultaneously - no callback ever executes under lock.
+ */
+#define CALLOUT_BATCH 8
+
+/* The callouts this hart has collected into its current batch and not yet
+ * finished, so callout_cancel_sync can tell that it is waiting on its own hart.
+ * Written only by the owning hart with interrupts off.
+ */
+static struct callout *callout_inflight[MAX_CPUS][CALLOUT_BATCH];
+
 /* Internal helpers
  *
  * Update the timer_deadline in the local pcpu and recompute the merged
@@ -97,6 +111,7 @@ void callout_init(struct callout *c)
     c->arg = NULL;
     c->flags = 0;
     c->cpu = 0;
+    c->running = 0;
     list_init(&c->node);
 }
 
@@ -187,7 +202,10 @@ void callout_cancel(struct callout *c)
      * with the new CPU.
      */
     for (;;) {
-        if (!(__atomic_load_n(&c->flags, __ATOMIC_RELAXED) &
+        /* Acquire: pairs with the release clear in callout_process, so a
+         * cancel_sync that returns here sees the run it must wait for.
+         */
+        if (!(__atomic_load_n(&c->flags, __ATOMIC_ACQUIRE) &
               CALLOUT_FLAG_ARMED))
             return; /* already fired or canceled */
 
@@ -252,23 +270,23 @@ void callout_cancel_sync(struct callout *c)
          * __ATOMIC_RELEASE in callout_process. The callback may be waiting on a
          * TLB shootdown that needs this hart's acknowledgment.
          */
-        if (!(__atomic_load_n(&c->flags, __ATOMIC_ACQUIRE) &
-              CALLOUT_FLAG_RUNNING))
+        if (__atomic_load_n(&c->running, __ATOMIC_ACQUIRE) == 0)
             break;
 
-        while (__atomic_load_n(&c->flags, __ATOMIC_ACQUIRE) &
-               CALLOUT_FLAG_RUNNING)
+        /* A callout in this hart's own batch finishes only after the caller
+         * returns, so waiting for it would spin forever with interrupts off.
+         * Callbacks must use callout_cancel and tolerate a late run instead.
+         */
+        u64 flags = intr_disable();
+        u32 cpu = get_cpuid();
+        for (u32 i = 0; i < CALLOUT_BATCH; i++)
+            assert(callout_inflight[cpu][i] != c);
+        intr_restore(flags);
+
+        while (__atomic_load_n(&c->running, __ATOMIC_ACQUIRE) != 0)
             paging_tlb_poll();
     }
 }
-
-/* Batch-collect pattern: collect up to CALLOUT_BATCH expired callouts under the
- * lock, then invoke all callbacks outside the lock. Reduces lock
- * acquire/release from N to ceil(N/CALLOUT_BATCH) for N expired callouts. The
- * outer loop drains all expired callouts regardless of how many expire
- * simultaneously - no callback ever executes under lock.
- */
-#define CALLOUT_BATCH 8
 
 void callout_process(void)
 {
@@ -304,8 +322,17 @@ void callout_process(void)
             batch[n].deadline = c->deadline;
             batch[n].func = c->func;
             batch[n].arg = c->arg;
-            c->flags &= ~(u32) CALLOUT_FLAG_ARMED;
-            c->flags |= CALLOUT_FLAG_RUNNING;
+
+            /* A count, not a flag: a callout re-armed while its callback runs
+             * can be collected again on another hart, and callout_cancel_sync
+             * must wait for both runs. Count the run before clearing ARMED, and
+             * clear it with release, so a canceller that sees ARMED clear
+             * without taking this lock also sees the run.
+             */
+            __atomic_fetch_add(&c->running, 1, __ATOMIC_RELAXED);
+            __atomic_fetch_and(&c->flags, ~(u32) CALLOUT_FLAG_ARMED,
+                               __ATOMIC_RELEASE);
+            callout_inflight[cpu][n] = c;
             DEBUG_ASSERT(c->cpu == cpu);
             n++;
         }
@@ -343,12 +370,11 @@ void callout_process(void)
             batch[i].func(batch[i].arg);
             callout_dispatched[cpu]++;
 
-            /* Atomic release-clear: cancel_sync spins on RUNNING and concurrent
-             * set_ticks may set ARMED. A plain RMW would race with those flag
-             * updates.
+            /* Release: callout_cancel_sync waits for the count to reach zero
+             * and then may free the memory the callback used.
              */
-            __atomic_fetch_and(&batch[i].c->flags, ~(u32) CALLOUT_FLAG_RUNNING,
-                               __ATOMIC_RELEASE);
+            callout_inflight[cpu][i] = NULL;
+            __atomic_fetch_sub(&batch[i].c->running, 1, __ATOMIC_RELEASE);
         }
 
         /* Loop back to check for more expired callouts. Callbacks may have

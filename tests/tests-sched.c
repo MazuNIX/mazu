@@ -854,3 +854,93 @@ static i32 test_sched_wake_before_yield(void)
     return 0;
 }
 DEFINE_SELFTEST(sched_wake_before_yield, test_sched_wake_before_yield);
+
+/* K3: a timer callback that wakes a sleeping task must not wait for that task's
+ * sleep callout when the callout sits later in the same batch on the same hart.
+ * The test arms a waker callout due now and the sleeper's own callout due one
+ * tick later on this hart, then runs the batch itself with interrupts off: the
+ * waker reaches sched_wake_sleeping while the sleep callout is already counted
+ * as running behind it.
+ */
+#define K3_ROUNDS 20
+
+static struct sched_task *volatile k3_sleeper;
+static volatile i32 k3_wakes;
+
+static void k3_sleeper_fn(void *ctx __unused)
+{
+    k3_sleeper = get_curthread();
+    for (i32 r = 0; r < K3_ROUNDS; r++) {
+        sleep_ms(time_ms_new(60000));
+        __atomic_add_fetch(&k3_wakes, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static volatile bool k3_same_batch;
+
+static void k3_wake_cb(void *arg)
+{
+    struct sched_task *td = arg;
+    /* Running before its callback has run: collected into this batch. */
+    k3_same_batch =
+        __atomic_load_n(&td->td_sleep_callout.running, __ATOMIC_ACQUIRE) != 0;
+    sched_wake_sleeping(td);
+}
+
+static bool k3_sleeper_parked(struct sched_task *td, i32 wakes)
+{
+    return __atomic_load_n(&k3_wakes, __ATOMIC_ACQUIRE) == wakes &&
+           __atomic_load_n(&td->state, __ATOMIC_ACQUIRE) == TD_STATE_SLEEPING &&
+           callout_pending(&td->td_sleep_callout);
+}
+
+static i32 test_sched_wake_sleeping_same_batch(void)
+{
+    k3_sleeper = NULL;
+    k3_wakes = 0;
+    SELFTEST_ASSERT(
+        !sched_create_impl(k3_sleeper_fn, NULL, SCHED_PRIO_NORMAL, -1).is_error,
+        1);
+
+    for (i32 r = 0; r < K3_ROUNDS; r++) {
+        i32 waited = 0;
+        while (!k3_sleeper || !k3_sleeper_parked(k3_sleeper, r)) {
+            SELFTEST_ASSERT(waited++ < 3000, 2);
+            sleep_ms(time_ms_new(1));
+        }
+        struct sched_task *td = k3_sleeper;
+
+        struct callout waker;
+        callout_init(&waker);
+        u64 flags = intr_disable();
+
+        /* Run whatever has already expired here, so both callouts below land in
+         * one batch rather than behind a full one.
+         */
+        callout_process();
+        k3_same_batch = false;
+
+        /* Re-arm the sleep callout under sched_lock, as sleep_ms does. */
+        spin_lock(&sched_lock);
+        callout_cancel(&td->td_sleep_callout);
+        callout_set_ticks(&waker, 0, k3_wake_cb, td);
+        callout_set_ticks(&td->td_sleep_callout, 1, sleep_callout_cb, td);
+        u64 due = td->td_sleep_callout.deadline;
+        spin_unlock(&sched_lock);
+        while (time_rdtime() <= due) {
+        }
+        callout_process();
+        intr_restore(flags);
+
+        SELFTEST_ASSERT(!callout_pending(&waker), 3);
+        SELFTEST_ASSERT(k3_same_batch, 5);
+        waited = 0;
+        while (__atomic_load_n(&k3_wakes, __ATOMIC_ACQUIRE) <= r) {
+            SELFTEST_ASSERT(waited++ < 3000, 4);
+            sleep_ms(time_ms_new(1));
+        }
+    }
+    return 0;
+}
+DEFINE_SELFTEST(sched_wake_sleeping_same_batch,
+                test_sched_wake_sleeping_same_batch);

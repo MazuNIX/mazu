@@ -232,7 +232,8 @@ struct sched_task {
                                                    queued on, or NULL
                                                    */
 
-    struct callout td_sleep_callout;   /* drives timed wakeups back to READY */
+    struct callout td_sleep_callout; /* drives timed wakeups back to READY */
+    u64 td_sleep_until; /* rdtime the current sleep ends, under sched_lock */
     struct callout td_quantum_callout; /* drives hard-RT quantum expiry */
     u64 td_wakeup_ticks; /* rdtime when the task most recently became READY */
 

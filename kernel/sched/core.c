@@ -1570,7 +1570,11 @@ static void sleep_callout_cb(void *arg)
      * has been unlinked.
      */
     spin_lock(&sched_lock);
-    if (td->state != TD_STATE_SLEEPING) {
+
+    /* A run left over from an earlier sleep finds the task READY, or sleeping
+     * again until a later deadline; only the current sleep's run wakes it.
+     */
+    if (td->state != TD_STATE_SLEEPING || time_rdtime() < td->td_sleep_until) {
         spin_unlock(&sched_lock);
         return;
     }
@@ -1600,14 +1604,16 @@ void sched_wake_sleeping(struct sched_task *td)
     list_del_init(&td->sleep_list);
     sched_set_task_state(td, TD_STATE_READY);
     sched_note_wakeup(td);
-    spin_unlock(&sched_lock);
 
-    /* Synchronous cancel: the sleep callout may be mid-flight on another hart.
-     * We already transitioned td to READY under sched_lock so the callback's
-     * state check will no-op, but we must wait for it to finish before the
-     * caller can safely re-sleep the task or reuse the callout.
+    /* Cancel under sched_lock, which sleep_ms also holds while it arms the next
+     * sleep, so this can only cancel the sleep it just ended. A plain cancel: a
+     * timer callback can call this while the sleep callout waits later in the
+     * same batch on this hart, where waiting for it would never end. A run
+     * already under way finds the task READY, or asleep again until a later
+     * td_sleep_until, and does nothing.
      */
-    callout_cancel_sync(&td->td_sleep_callout);
+    callout_cancel(&td->td_sleep_callout);
+    spin_unlock(&sched_lock);
     sched_enqueue_ready(td);
 }
 
@@ -1652,17 +1658,21 @@ void sleep_ms(struct time_ms duration)
     if (duration.ms == 0) {
         sched_set_task_state(td, TD_STATE_YIELDING);
     } else {
-        sched_set_task_state(td, TD_STATE_SLEEPING);
-
-        /* Add to global_sleep_list for sched_for_each_task iteration (tracking
-         * only - wake decision comes from the callout).
+        /* The state, the deadline sleep_callout_cb checks, the
+         * global_sleep_list entry (tracking for sched_for_each_task), and the
+         * callout change together under sched_lock. A late run of an earlier
+         * sleep's callout then sees either the old sleep or the whole new one,
+         * and sched_wake_sleeping cancels only the sleep it ends. The callout
+         * deadline is computed after td_sleep_until, so it is never earlier.
          */
+        u64 ticks = time_ms_to_ticks(duration.ms);
+        u64 now = time_rdtime();
         u64 flags = spin_lock_irqsave(&sched_lock);
+        td->td_sleep_until = ticks > U64_MAX - now ? U64_MAX : now + ticks;
+        sched_set_task_state(td, TD_STATE_SLEEPING);
         list_add_tail(&global_sleep_list, &td->sleep_list);
+        callout_set_ticks(&td->td_sleep_callout, ticks, sleep_callout_cb, td);
         spin_unlock_irqrestore(&sched_lock, flags);
-
-        callout_set_ticks(&td->td_sleep_callout, time_ms_to_ticks(duration.ms),
-                          sleep_callout_cb, td);
     }
 
     enable_interrupts();
