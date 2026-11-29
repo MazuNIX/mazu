@@ -410,7 +410,7 @@ static i32 selftest_robust_pending_without_head(void)
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
 
-    const vaddr_t va = USER_DATA_BASE + (137UL * PAGE_SIZE);
+    const vaddr_t va = p->va_code_base + (137UL * PAGE_SIZE);
     assert(proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error ==
            false);
 
@@ -438,6 +438,44 @@ static i32 selftest_robust_pending_without_head(void)
 }
 DEFINE_SELFTEST(robust_pending_without_head,
                 selftest_robust_pending_without_head);
+
+/* The exit-time robust walk of process A acts only on A's own memory. A pending
+ * entry naming a futex word in process B's slot leaves that word alone: the
+ * walk used to validate against the current task, so when another process's
+ * SIGKILL ran A's exit, it could write FUTEX_OWNER_DIED into that process's
+ * memory and wake its waiters.
+ */
+static i32 selftest_robust_walk_stays_in_own_slot(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 2);
+    const vaddr_t va_b = b->va_code_base + 137UL * PAGE_SIZE;
+    SELFTEST_ASSERT(
+        !proc_map_user_page(b, va_b, PT_FLAG_RW | PT_FLAG_USER).is_error, 3);
+    u32 word = 0x1234;
+    SELFTEST_ASSERT(copy_to_user(va_b + sizeof(ptr), &word, sizeof(word)) == 0,
+                    4);
+
+    ta->td_robust_list_head = 0;
+    ta->td_robust_futex_offset = (i32) sizeof(ptr);
+    ta->td_robust_pending = va_b; /* A's entry points into B */
+    futex_exit_robust_list_task(ta);
+
+    u32 out = 0;
+    SELFTEST_ASSERT(copy_from_user(&out, va_b + sizeof(ptr), sizeof(out)) == 0,
+                    5);
+    SELFTEST_ASSERT(out == 0x1234, 6);
+
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(robust_walk_stays_in_own_slot,
+                selftest_robust_walk_stays_in_own_slot);
 
 static i32 selftest_futex_lock_pi_self_deadlock(void)
 {

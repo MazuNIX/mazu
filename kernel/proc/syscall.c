@@ -890,11 +890,9 @@ static i64 sys_chdir(struct trap_frame *tf, struct sched_task *td)
  */
 static i64 futex_check_addr(struct proc *p, ptr uaddr)
 {
-    uptr ua = (uptr) uaddr;
-    if (ua % sizeof(u32) != 0)
+    if ((uptr) uaddr % sizeof(u32) != 0)
         return -(i64) EINVAL;
-    if (ua < (uptr) p->va_code_base ||
-        ua > (uptr) p->va_stack_top - sizeof(u32))
+    if (!user_addr_in_proc_window(p, uaddr, sizeof(u32)))
         return -(i64) EFAULT;
     return 0;
 }
