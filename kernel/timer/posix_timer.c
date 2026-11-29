@@ -83,10 +83,16 @@ struct posix_timer *posix_timer_ptr(u16 object_index)
     return &timer_pool[object_index];
 }
 
-static void posix_timer_free(struct posix_timer *t)
+/* Stop t from firing, and wait out an expiry already running on any hart. */
+static void posix_timer_disarm(struct posix_timer *t)
 {
     t->armed = false;
     callout_cancel_sync(&t->co);
+}
+
+static void posix_timer_free(struct posix_timer *t)
+{
+    posix_timer_disarm(t);
 
     u64 flags = spin_lock_irqsave(&timer_lock);
     t->in_use = false;
@@ -242,10 +248,15 @@ i64 posix_timer_getoverrun_idx(u16 object_index)
 
 void posix_timer_teardown_proc(struct proc *p)
 {
+    /* Disarm only. The timer's capabilities decide when it is freed:
+     * cap_space_teardown drops this process's own right after, and a ref a
+     * sibling's in-flight syscall still pins keeps the timer alive until it
+     * drops, but no expiry may signal an owner that is exiting.
+     */
     for (i32 i = 0; i < POSIX_TIMER_MAX; i++) {
         struct posix_timer *t = &timer_pool[i];
         if (t->in_use && t->owner == p && t->owner_generation == p->generation)
-            posix_timer_free(t);
+            posix_timer_disarm(t);
     }
 }
 

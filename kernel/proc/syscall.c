@@ -48,6 +48,8 @@
  * silently writes past the end during dispatch.
  */
 static_assert(SYS_NR <= 128, "syscall_allow[2] only covers nrs 0..127");
+static_assert(SYS_NR <= SPAWN_SYSCALL_RESTRICTED,
+              "the restricted-list marker must not be a syscall");
 
 static i64 cancel_thread_now(struct trap_frame *tf, struct sched_task *td);
 static i64 maybe_cancel_at_cancellation_point(struct trap_frame *tf,
@@ -565,15 +567,30 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
             return fa_rc;
     }
 
-    /* Copy spawn attributes from user-space (if any). */
-    struct spawn_attr kattr;
-    bool has_attr = false;
+    /* Copy spawn attributes from user-space (if any) and pick the child's
+     * priority before any file I/O, so a refused priority creates nothing.
+     * Callers built before SPAWN_ATTR_SYSCALLS pass only the fields before
+     * syscall_allow, so read the rest only when that flag asks for it.
+     */
+    struct spawn_attr kattr = {0};
     if (uattr_ptr) {
-        i64 attr_rc = copy_from_user(&kattr, uattr_ptr, sizeof(kattr));
+        const sz head = (sz) offsetof(struct spawn_attr, syscall_allow);
+        i64 attr_rc = copy_from_user(&kattr, uattr_ptr, head);
+        if (attr_rc == 0 && (kattr.flags & SPAWN_ATTR_SYSCALLS))
+            attr_rc = copy_from_user(kattr.syscall_allow, uattr_ptr + head,
+                                     sizeof(kattr.syscall_allow));
         if (attr_rc < 0)
             return attr_rc;
-        has_attr = true;
     }
+    u8 child_prio;
+    i32 prio_rc =
+        spawn_apply_attr(__atomic_load_n(&td->td_base_prio, __ATOMIC_RELAXED),
+                         uattr_ptr ? &kattr : NULL, &child_prio);
+    if (prio_rc < 0)
+        return (i64) prio_rc;
+    u64 child_allow[2];
+    spawn_syscall_allow(parent->syscall_allow, uattr_ptr ? &kattr : NULL,
+                        child_allow);
 
     /* Validate: must be a regular file within size limit. */
     struct result_vfs_stat st = vfs_stat(path);
@@ -613,24 +630,21 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
         return -(i64) EIO;
     }
 
-    /* Determine scheduling priority (default or from attr). */
-    u8 child_prio = SCHED_PRIO_NORMAL;
-    if (has_attr) {
-        i32 attr_rc = spawn_apply_attr(NULL, &kattr, &child_prio);
-        if (attr_rc < 0) {
-            kvalloc_free(buf_ba);
-            return (i64) attr_rc;
-        }
-    }
-
     /* Allocate child process. */
     struct proc *child = proc_alloc();
     if (!child) {
         kvalloc_free(buf_ba);
         return -(i64) ENOMEM;
     }
+    proc_spawn_begin(child);
     child->parent_pid = parent->pid;
     child->parent_generation = parent->generation;
+
+    /* proc_alloc zeroed the list, which reads as unrestricted: set it before
+     * the child can run.
+     */
+    child->syscall_allow[0] = child_allow[0];
+    child->syscall_allow[1] = child_allow[1];
 
     /* Copy binary name into child proc. */
     sz namelen = pathlen < 31 ? pathlen : 31;
@@ -691,15 +705,27 @@ static i64 sys_spawn(struct trap_frame *tf, struct sched_task *td)
      */
     proc_set_state(child, PROC_STATE_RUNNING);
 
+    /* Once enqueued the child may run, exit, and be reaped, and its slot be
+     * reused, so snapshot what is reported and checked afterward.
+     */
+    u32 child_generation = child->generation;
+    u16 child_pid = child->pid;
     struct result tr = sched_create_user_task(child, entry, child_prio);
     if (tr.is_error) {
         proc_set_state(child, PROC_STATE_ZOMBIE);
         proc_free(child);
         return -(i64) tr.code;
     }
+    proc_spawn_end(child, child_generation);
     pr_info(STR("sys_spawn: pid=%hu spawned \"%s\" as pid=%hu\n"),
-            (u32) parent->pid, path, (u32) child->pid);
-    return (i64) child->pid;
+            (u32) parent->pid, path, (u32) child_pid);
+    return (i64) child_pid;
+}
+
+/* Copy a picked child's exit code to the user status pointer. */
+static i32 sys_wait_copy_status(u16 pid __unused, i32 code, void *ctx)
+{
+    return (i32) copy_to_user(*(ptr *) ctx, &code, sizeof(code));
 }
 
 static i64 sys_wait(struct trap_frame *tf, struct sched_task *td)
@@ -707,18 +733,19 @@ static i64 sys_wait(struct trap_frame *tf, struct sched_task *td)
     ptr ustatus = (ptr) tf->a0;
     struct proc *p = td->proc;
 
+    /* The status is copied before the child is reaped, so a bad pointer, found
+     * now or after a sibling unmaps it during the wait, leaves the zombie for a
+     * retry. Failing early just skips the wait.
+     */
+    if (ustatus && !user_addr_writable(ustatus, sizeof(i32)))
+        return -(i64) EFAULT;
+
     u16 child_pid;
     i32 exit_code;
-    i32 rc = proc_wait_child(p, &child_pid, &exit_code);
+    i32 rc = proc_wait_child_commit(p, ustatus ? sys_wait_copy_status : NULL,
+                                    &ustatus, &child_pid, &exit_code);
     if (rc < 0)
         return (i64) rc;
-
-    /* Copy exit code to user-space if pointer is non-NULL. */
-    if (ustatus) {
-        i64 err = copy_to_user(ustatus, &exit_code, sizeof(exit_code));
-        if (err < 0)
-            return err;
-    }
     return (i64) child_pid;
 }
 
@@ -854,24 +881,43 @@ static i64 sys_chdir(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-static inline bool futex_addr_valid(ptr uaddr)
+/* Check a futex word the caller p names: EINVAL if misaligned, EFAULT if it is
+ * outside p's own VA slot. A futex is keyed by its virtual address and the
+ * slots never overlap, so an address in another slot would reach another
+ * process's waiters. The slot is fixed for the life of p, so this needs no
+ * lock, and it holds before p registers any VMA. Whether the word is mapped is
+ * left to the access that reads it.
+ */
+static i64 futex_check_addr(struct proc *p, ptr uaddr)
 {
-    if ((u64) uaddr % sizeof(u32) != 0)
-        return false;
-    uptr ua = (uptr) uaddr;
-    return ua >= (uptr) USER_CODE_BASE &&
-           ua <= (uptr) USER_STACK_TOP - sizeof(u32);
+    if ((uptr) uaddr % sizeof(u32) != 0)
+        return -(i64) EINVAL;
+    if (!user_addr_in_proc_window(p, uaddr, sizeof(u32)))
+        return -(i64) EFAULT;
+    return 0;
 }
 
 static i64 sys_futex(struct trap_frame *tf, struct sched_task *td)
 {
-    (void) td;
     ptr uaddr = (ptr) tf->a0;
     i32 op = (i32) tf->a1;
     u32 val = (u32) tf->a2;
 
-    if (!futex_addr_valid(uaddr))
-        return -(i64) EINVAL;
+    /* Read td->proc once: a sibling's exit can detach td mid-syscall, and a
+     * NULL proc would widen the check to the whole user window.
+     */
+    struct proc *p = __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE);
+    if (!p)
+        return -(i64) EPERM;
+    i64 rc = futex_check_addr(p, uaddr);
+    if (rc < 0)
+        return rc;
+    /* Both requeue ops name a second word, the requeue target. */
+    if (op == FUTEX_CMP_REQUEUE || op == FUTEX_CMP_REQUEUE_PI) {
+        rc = futex_check_addr(p, (ptr) tf->a3);
+        if (rc < 0)
+            return rc;
+    }
 
     switch (op) {
     case FUTEX_WAIT:
@@ -882,15 +928,11 @@ static i64 sys_futex(struct trap_frame *tf, struct sched_task *td)
     case FUTEX_CMP_REQUEUE: {
         ptr uaddr2 = (ptr) tf->a3;
         u32 nr_requeue = (u32) tf->a4;
-        if (!futex_addr_valid(uaddr2))
-            return -(i64) EINVAL;
         return futex_cmp_requeue(uaddr, val, uaddr2, 1, nr_requeue);
     }
     case FUTEX_CMP_REQUEUE_PI: {
         ptr uaddr2 = (ptr) tf->a3;
         u32 nr_requeue = (u32) tf->a4;
-        if (!futex_addr_valid(uaddr2))
-            return -(i64) EINVAL;
         return futex_cmp_requeue_pi(uaddr, val, uaddr2, 1, nr_requeue);
     }
     case FUTEX_LOCK_PI:
@@ -1028,6 +1070,26 @@ static i64 sys_sysconf(struct trap_frame *tf, struct sched_task *td __unused)
     return sys_sysconf_query((i64) tf->a0);
 }
 
+/* proc_find_controllable_locked for a syscall made by td, with td's process as
+ * the source. Every syscall comes from a user task, so a task without a process
+ * is one its process's exit detached mid-syscall, not the kernel: it gets EPERM
+ * rather than the kernel's license to act on anyone. td->proc is read under
+ * proc_table_lock, under which proc_exit detaches. Caller holds
+ * proc_table_lock.
+ */
+static struct proc *syscall_target_locked(const struct sched_task *td,
+                                          u16 pid,
+                                          u32 *generation,
+                                          i64 *err)
+{
+    const struct proc *self = td ? td->proc : NULL;
+    if (!self) {
+        *err = -(i64) EPERM;
+        return NULL;
+    }
+    return proc_find_controllable_locked(self, pid, generation, err);
+}
+
 /* sched_setaffinity(pid, affinity): set CPU affinity for a task. a0 = pid (0 =
  * self), a1 = affinity (-1 = any, >= 0 = pinned hart).
  * Returns 0 on success, -EINVAL for invalid hart/args, -ESRCH for bad pid.
@@ -1067,11 +1129,12 @@ static i64 sys_sched_setaffinity(struct trap_frame *tf, struct sched_task *td)
          * thread-group leader (POSIX sched_setaffinity semantics).
          */
         u64 pflags = proc_table_lock_irqsave();
-        struct proc *p = proc_find_locked(pid);
-        struct sched_task *leader = proc_thread_group_leader(p);
+        i64 err;
+        struct proc *p = syscall_target_locked(td, pid, NULL, &err);
+        struct sched_task *leader = p ? proc_thread_group_leader(p) : NULL;
         if (!leader) {
             proc_table_unlock_irqrestore(pflags);
-            return -(i64) ESRCH;
+            return p ? -(i64) ESRCH : err;
         }
         target = leader;
         __atomic_store_n(&target->td_affinity, affinity, __ATOMIC_RELEASE);
@@ -2508,6 +2571,21 @@ out:
     return rc;
 }
 
+/* Whether a received message of up to len bytes and its priority can be copied
+ * out to u_buf and u_prio (which may be 0). Dequeueing is final, so both
+ * receive syscalls check this before they dequeue or block. A sibling thread
+ * can still unmap the range while the receive blocks; the message is then lost,
+ * which only that process sees.
+ */
+static bool mq_receive_outputs_ok(ptr u_buf, sz len, ptr u_prio)
+{
+    /* Priority first, so the payload page is the one left in the per-hart
+     * validation cache for the copy that follows.
+     */
+    return (!u_prio || user_addr_writable(u_prio, sizeof(u32))) &&
+           user_addr_writable(u_buf, len);
+}
+
 /* Shared receive body for sys_mq_{receive,timedreceive}. timed selects
  * mqueue_timedreceive (which honors timeout); plain selects mqueue_receive
  * (blocks indefinitely). On entry, ref is the pinned mqueue cap; the caller
@@ -2543,6 +2621,8 @@ static i64 mq_receive_common(struct trap_frame *tf,
 
     if (thread_cancel_enabled_pending(td))
         return cancel_thread_now(tf, td);
+    if (!mq_receive_outputs_ok(u_buf, dequeue_size, u_prio))
+        return -(i64) EFAULT;
 
     u8 kbuf[MQ_MAX_MSG_SIZE];
     u32 prio = 0;
@@ -2614,6 +2694,10 @@ static i64 sys_mq_timedreceive(struct trap_frame *tf, struct sched_task *td)
 
     sz dequeue_size =
         msgsize > MQ_MAX_MSG_SIZE ? (sz) MQ_MAX_MSG_SIZE : msgsize;
+    if (!mq_receive_outputs_ok((ptr) tf->a1, dequeue_size, (ptr) tf->a3)) {
+        cap_put_ref(&ref);
+        return -(i64) EFAULT;
+    }
     u8 kbuf[MQ_MAX_MSG_SIZE];
     u32 prio = 0;
     i32 ret =
@@ -2771,35 +2855,55 @@ static i64 sys_sched_getparam(struct trap_frame *tf __unused,
 
 /* Signals (item 16) */
 
-static i64 sys_kill_h(struct trap_frame *tf, struct sched_task *td __unused)
+/* Find the target of a signal syscall and check the caller may signal it.
+ * Returns NULL with *err set to ESRCH or EPERM. On success *generation is the
+ * target's generation, so delivery can skip a process that reused the slot
+ * meanwhile.
+ */
+static struct proc *signal_target(struct sched_task *td,
+                                  u16 pid,
+                                  u32 *generation,
+                                  i64 *err)
+{
+    u64 flags = proc_table_lock_irqsave();
+    struct proc *target = syscall_target_locked(td, pid, generation, err);
+    proc_table_unlock_irqrestore(flags);
+    return target;
+}
+
+static i64 sys_kill_h(struct trap_frame *tf, struct sched_task *td)
 {
     u16 pid = (u16) tf->a0;
     i32 signo = (i32) tf->a1;
 
-    struct proc *target = proc_find(pid);
+    u32 generation;
+    i64 err;
+    struct proc *target = signal_target(td, pid, &generation, &err);
     if (!target)
-        return -(i64) ESRCH;
+        return err;
 
     if (signo == 0)
-        return 0; /* existence check only */
+        return 0; /* existence and permission check only */
 
-    return (i64) signal_send(target, signo);
+    return (i64) signal_send_generation(target, generation, signo);
 }
 
-static i64 sys_sigqueue_h(struct trap_frame *tf, struct sched_task *td __unused)
+static i64 sys_sigqueue_h(struct trap_frame *tf, struct sched_task *td)
 {
     u16 pid = (u16) tf->a0;
     i32 signo = (i32) tf->a1;
     u64 value = tf->a2;
 
-    struct proc *target = proc_find(pid);
+    u32 generation;
+    i64 err;
+    struct proc *target = signal_target(td, pid, &generation, &err);
     if (!target)
-        return -(i64) ESRCH;
+        return err;
 
     if (signo == 0)
         return 0;
 
-    return (i64) signal_queue_send(target, signo, value);
+    return (i64) signal_queue_send_generation(target, generation, signo, value);
 }
 
 /* Forward declaration; defined alongside the other thread syscalls later in the
@@ -3691,7 +3795,9 @@ static i64 sys_sched_setscheduler_h(struct trap_frame *tf,
         return (i64) SCHED_FIFO;
     }
     u64 pflags = proc_table_lock_irqsave();
-    struct proc *target_proc = proc_find_locked(pid);
+
+    i64 err;
+    struct proc *target_proc = syscall_target_locked(td, pid, NULL, &err);
     struct sched_task *target =
         target_proc ? proc_thread_group_leader(target_proc) : NULL;
     if (target) {
@@ -3700,7 +3806,7 @@ static i64 sys_sched_setscheduler_h(struct trap_frame *tf,
     }
     proc_table_unlock_irqrestore(pflags);
     if (!target)
-        return -(i64) ESRCH;
+        return target_proc ? -(i64) ESRCH : err;
     return (i64) SCHED_FIFO;
 }
 
@@ -4031,9 +4137,12 @@ i64 syscall_dispatch(struct trap_frame *tf, struct sched_task *td)
     }
 
     /* Gate 3: per-process syscall allow-list (0 = unrestricted). Two u64 words
-     * cover syscall numbers 0..127.
+     * cover syscall numbers 0..127. Ending the process or thread is always
+     * allowed: it cannot widen anything, and the kernel's own thread-exit
+     * trampoline and cancellation dispatch SYS_THREAD_EXIT through here.
      */
-    if (proc && (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0) {
+    if (proc && (proc->syscall_allow[0] | proc->syscall_allow[1]) != 0 &&
+        nr != SYS_EXIT && nr != SYS_THREAD_EXIT) {
         u32 word = (u32) (nr / 64);
         u64 bit = (u64) 1 << (nr % 64);
         if (!(proc->syscall_allow[word] & bit)) {

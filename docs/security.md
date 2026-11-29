@@ -37,6 +37,25 @@ and per-process `syscall_allow` bitmask whitelist (`EACCES`). Denied
 syscalls are logged to the kernel log ring buffer. Security counters
 are exposed via `/api/stats`.
 
+A process's allow-list is all zero, meaning unrestricted, unless its
+parent confined it. A spawned child inherits the parent's list before
+it can run, and `SPAWN_ATTR_SYSCALLS` in the spawn attributes narrows
+it further: the child's list is the parent's list intersected with the
+requested one, so a child never gains a syscall its parent lacks.
+`SYS_EXIT` and `SYS_THREAD_EXIT` pass the gate whatever the list says,
+since ending cannot widen anything and the kernel's own thread-exit
+path dispatches `SYS_THREAD_EXIT` through it.
+
+Syscalls that act on another process (`kill`, `sigqueue`,
+`sched_setscheduler` and `sched_setaffinity` with a pid, and
+`cap_transfer`) are allowed only
+when the target is the caller itself or one of its descendants,
+followed through parent pid and generation so a reused pid does not
+count. Anything else returns `EPERM`, as does a calling thread that
+its exiting process has already detached. A missing pid, or a child
+that is still being spawned, returns `ESRCH`, and `cap_transfer`
+into the caller itself returns `EINVAL`.
+
 ## Memory safety hardenings
 
 - W^X enforcement: user-space pages cannot be simultaneously writable
@@ -48,7 +67,9 @@ are exposed via `/api/stats`.
   before toggling `sstatus.SUM` and issuing the actual copy:
   1. Range and overflow: pointer plus length must not wrap and must
      lie inside `[USER_CODE_BASE, USER_STACK_TOP)`.
-  2. VMA permission: when the process has registered VMAs
+  2. VMA permission: a user thread its exiting process has detached
+     fails here outright, since its address slot may already belong to
+     a new process. When the process has registered VMAs
      (`n_vmas > 0`), `proc_vma_check_access` is called with
      `VMA_PERM_READ` for `copy_from_user` and `VMA_PERM_WRITE` for
      `copy_to_user`, so the requested direction is enforced against

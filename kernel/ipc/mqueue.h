@@ -58,8 +58,11 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size);
 bool mqueue_check_owner(i32 handle, struct proc *caller);
 
 /* Close and release a message queue handle. Always tears the queue down, waking
- * any blocked senders/receivers with -EBADF. Used by the pre-capability ABI and
- * by sync_handle_teardown_proc.
+ * any blocked senders/receivers with -EBADF. The caller must hold the only
+ * reference: outside tests that is sys_mq_open rolling back a queue nobody has
+ * seen. Everything else goes through mqueue_put_idx, and since every queue
+ * syscall pins its queue for the call, a queue is never destroyed, and its slot
+ * reopened, under an operation in progress.
  */
 i32 mqueue_close(i32 handle);
 

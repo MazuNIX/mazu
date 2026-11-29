@@ -16,9 +16,9 @@
 #include <mazu/cpumask.h>
 
 /* IPI type flags (bitmask). */
-#define IPI_SCHED BIT(0) /* reschedule request */
-#define IPI_TLB BIT(1)   /* TLB shootdown (sfence.vma) */
-#define IPI_TIMER BIT(2) /* recompute merged callout deadline */
+#define IPI_SCHED 0x1U /* reschedule request */
+#define IPI_TLB 0x2U   /* TLB shootdown (sfence.vma) */
+#define IPI_TIMER 0x4U /* recompute merged callout deadline */
 
 #if CONFIG_SMP
 

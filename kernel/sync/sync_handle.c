@@ -238,32 +238,6 @@ i32 sync_rwlock_alloc(struct proc *owner)
     return idx < 0 ? -(i32) EAGAIN : idx;
 }
 
-/* Per-type tear-down walker. Called once per pool from
- * sync_handle_teardown_proc under sync_lock. Releases every slot owned by p.
- */
-#define SYNC_TEARDOWN_POOL(pool_var, pool_size, proc_ptr)              \
-    do {                                                               \
-        for (i32 _i = 0; _i < (pool_size); _i++) {                     \
-            typeof((pool_var)[0]) *_s = &(pool_var)[_i];               \
-            if (_s->in_use &&                                          \
-                sync_owner_ok(_s->owner, _s->owner_gen, (proc_ptr))) { \
-                _s->in_use = false;                                    \
-                _s->owner = NULL;                                      \
-            }                                                          \
-        }                                                              \
-    } while (0)
-
-void sync_handle_teardown_proc(struct proc *p)
-{
-    u64 flags = spin_lock_irqsave(&sync_lock);
-    SYNC_TEARDOWN_POOL(mutex_pool, SYNC_MAX_MUTEXES, p);
-    SYNC_TEARDOWN_POOL(condvar_pool, SYNC_MAX_CONDVARS, p);
-    SYNC_TEARDOWN_POOL(sem_pool, SYNC_MAX_SEMAPHORES, p);
-    SYNC_TEARDOWN_POOL(barrier_pool, SYNC_MAX_BARRIERS, p);
-    SYNC_TEARDOWN_POOL(rwlock_pool, SYNC_MAX_RWLOCKS, p);
-    spin_unlock_irqrestore(&sync_lock, flags);
-}
-
 static void sync_handle_boot_init(u32 flag __unused)
 {
     sync_handle_init();

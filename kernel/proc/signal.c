@@ -225,7 +225,29 @@ static struct sched_task *signal_pick_wake_target_locked(struct proc *p,
     return signal_thread_is_alive(leader) ? leader : NULL;
 }
 
-i32 signal_send(struct proc *p, i32 signo)
+/* Whether p can take a signal now and, when check_generation, is still that
+ * incarnation. An EMBRYO process is still being built by sys_spawn and takes
+ * none. A process still spawning (RUNNING, flag not yet cleared) takes one only
+ * once its first task is attached: before that sys_spawn may still free it on a
+ * failed task create, and a fatal signal would tear it down under sys_spawn.
+ * After that, senders from other processes are already refused at lookup
+ * (proc_find_controllable_locked), and what is left is the kernel acting for
+ * the process itself, such as its own timer expiring in that window. A process
+ * whose exit has begun takes none either. Caller holds proc_table_lock.
+ */
+static bool signal_target_live_locked(const struct proc *p,
+                                      bool check_generation,
+                                      u32 generation)
+{
+    return proc_is_built(p) && !p->is_exiting &&
+           (!p->spawning || p->n_tasks > 0) &&
+           (!check_generation || p->generation == generation);
+}
+
+static i32 signal_send_impl(struct proc *p,
+                            bool check_generation,
+                            u32 generation,
+                            i32 signo)
 {
     if (!p || !sig_valid(signo))
         return -(i32) EINVAL;
@@ -243,7 +265,8 @@ i32 signal_send(struct proc *p, i32 signo)
     bool delivered = false;
 
     u64 tflags = proc_table_lock_irqsave();
-    if (p->state != PROC_STATE_FREE && p->state != PROC_STATE_ZOMBIE) {
+    u32 live_generation = p->generation;
+    if (signal_target_live_locked(p, check_generation, generation)) {
         u64 sflags = proc_sig_lock_irqsave(p);
         p->sig_state.proc_pending_plain |= sig_bit(signo);
         sig_refresh_proc_pending_locked(&p->sig_state, signo);
@@ -261,15 +284,21 @@ i32 signal_send(struct proc *p, i32 signo)
 
     if (need_kill) {
         /* proc_exit is idempotent: it checks state under its own
-         * proc_table_lock and bails if the proc is already exiting.
+         * proc_table_lock and bails if the proc is already exiting. The
+         * generation keeps it from ending a process that reused the slot after
+         * this one exited on its own.
          */
-        proc_exit(p, -SIGKILL);
+        proc_exit_generation(p, live_generation, -SIGKILL);
         return 0;
     }
     return 0;
 }
 
-i32 signal_queue_send(struct proc *p, i32 signo, u64 value)
+static i32 signal_queue_send_impl(struct proc *p,
+                                  bool check_generation,
+                                  u32 generation,
+                                  i32 signo,
+                                  u64 value)
 {
     if (!p || !sig_valid(signo))
         return -(i32) EINVAL;
@@ -279,7 +308,8 @@ i32 signal_queue_send(struct proc *p, i32 signo, u64 value)
     i32 rc = 0;
 
     u64 tflags = proc_table_lock_irqsave();
-    if (p->state != PROC_STATE_FREE && p->state != PROC_STATE_ZOMBIE) {
+    u32 live_generation = p->generation;
+    if (signal_target_live_locked(p, check_generation, generation)) {
         u64 sflags = proc_sig_lock_irqsave(p);
         if (!signal_value_queue_push_locked(&p->sig_state, signo, value))
             rc = -(i32) EAGAIN;
@@ -301,10 +331,33 @@ i32 signal_queue_send(struct proc *p, i32 signo, u64 value)
         return 0;
 
     if (need_kill) {
-        proc_exit(p, -SIGKILL);
+        proc_exit_generation(p, live_generation, -SIGKILL);
         return 0;
     }
     return 0;
+}
+
+i32 signal_send(struct proc *p, i32 signo)
+{
+    return signal_send_impl(p, false, 0, signo);
+}
+
+i32 signal_send_generation(struct proc *p, u32 generation, i32 signo)
+{
+    return signal_send_impl(p, true, generation, signo);
+}
+
+i32 signal_queue_send(struct proc *p, i32 signo, u64 value)
+{
+    return signal_queue_send_impl(p, false, 0, signo, value);
+}
+
+i32 signal_queue_send_generation(struct proc *p,
+                                 u32 generation,
+                                 i32 signo,
+                                 u64 value)
+{
+    return signal_queue_send_impl(p, true, generation, signo, value);
 }
 
 bool signal_claim_proc_pending_locked(struct proc *p,

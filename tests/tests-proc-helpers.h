@@ -25,6 +25,55 @@ static inline struct proc *alloc_running_proc(void)
     return p;
 }
 
+/* Make child a child of parent, matched by pid and generation. */
+static inline void proc_test_link(struct proc *child, const struct proc *parent)
+{
+    child->parent_pid = parent->pid;
+    child->parent_generation = parent->generation;
+}
+
+/* Free a test process in any state proc_free does not take directly. */
+static inline void proc_test_free(struct proc *p)
+{
+    if (p->state != PROC_STATE_ZOMBIE && p->state != PROC_STATE_EMBRYO)
+        proc_set_state(p, PROC_STATE_ZOMBIE);
+    proc_free(p);
+}
+
+/* A RUNNING process that is parent's child. */
+static inline struct proc *alloc_child_of(const struct proc *parent)
+{
+    struct proc *c = alloc_running_proc();
+
+    if (c)
+        proc_test_link(c, parent);
+    return c;
+}
+
+struct test_child_count {
+    const struct proc *parent;
+    sz count;
+};
+
+static inline void test_count_child_cb(struct proc *p, void *ctx)
+{
+    struct test_child_count *c = ctx;
+
+    if (proc_child_matches_parent(p, c->parent))
+        c->count++;
+}
+
+/* Count parent's children in any state but FREE, matched by pid and generation
+ * like proc_child_matches_parent.
+ */
+static inline sz test_count_children(const struct proc *parent)
+{
+    struct test_child_count c = {.parent = parent, .count = 0};
+
+    proc_for_each(test_count_child_cb, &c);
+    return c.count;
+}
+
 static inline struct sched_task *alloc_mock_task(void)
 {
     struct option_byte_array td_mem =
@@ -36,6 +85,11 @@ static inline struct sched_task *alloc_mock_task(void)
 
     memset(td, 0, sizeof(*td));
     td->td_cap_slot = -1;
+
+    /* Priority changes walk these, as for a real task (sched_task_alloc_init).
+     */
+    list_init(&td->pi_held_mutexes);
+    list_init(&td->pi_held_futexes);
     return td;
 }
 

@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include <kernel/ipc/mqueue.h>
+#include <kernel/proc/pipe.h>
 #include <kernel/sync/sync_handle.h>
 #include <mazu/cap.h>
+#include <mazu/kvalloc.h>
 #include <mazu/posix_time.h>
+#include <mazu/ramfs.h>
 #include <mazu/selftest.h>
+#include <mazu/spawn.h>
 #include <mazu/syscall.h>
 #include <mazu/uaccess.h>
 #include <mazu/vfs.h>
@@ -266,6 +270,71 @@ static i32 selftest_sys_exit_frees_proc_slot(void)
 }
 DEFINE_SELFTEST(sys_exit_frees_proc_slot, selftest_sys_exit_frees_proc_slot);
 
+/* SPAWN_ATTR_SETPRIO above the caller's base priority fails with EPERM before
+ * any child exists; at the caller's own priority the check passes and the
+ * missing binary is reported instead.
+ */
+static i32 selftest_sys_spawn_prio_above_parent(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    td->td_base_prio = SCHED_PRIO_NORMAL;
+
+    const char path[] = "/no-such-binary";
+    const vaddr_t va = USER_DATA_BASE + (150UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 2);
+    SELFTEST_ASSERT(copy_to_user(va, path, sizeof(path) - 1) == 0, 3);
+    struct spawn_attr attr = {
+        .flags = SPAWN_ATTR_SETPRIO,
+        .sched_priority = SCHED_PRIO_HIGH,
+    };
+    SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 4);
+
+    struct trap_frame tf = {0};
+    tf.a0 = va;
+    tf.a1 = sizeof(path) - 1;
+    tf.a4 = va + 64;
+    SELFTEST_ASSERT(sys_spawn(&tf, td) == -(i64) EPERM, 5);
+    SELFTEST_ASSERT(test_count_children(p) == 0, 6);
+
+    attr.sched_priority = SCHED_PRIO_NORMAL;
+    SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 7);
+    i64 rc = sys_spawn(&tf, td);
+    SELFTEST_ASSERT(rc != -(i64) EPERM && rc < 0, 8);
+    SELFTEST_ASSERT(test_count_children(p) == 0, 9);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_spawn_prio_above_parent,
+                selftest_sys_spawn_prio_above_parent);
+
+/* The allow-list gate always lets a process end: SYS_EXIT passes even when the
+ * list leaves it out, while other unlisted calls still get EACCES.
+ */
+static i32 selftest_syscall_allow_keeps_exit(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    u16 pid = p->pid;
+    p->syscall_allow[0] = BIT(SYS_YIELD);
+
+    struct trap_frame tf = {0};
+    tf.a7 = SYS_GETPID;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EACCES, 2);
+    tf.a7 = SYS_EXIT;
+    tf.a0 = 3;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == 0, 3);
+    SELFTEST_ASSERT(td->state == TD_STATE_TERMINATING, 4);
+    SELFTEST_ASSERT(proc_find(pid) == NULL, 5); /* orphan: reaped at exit */
+    free_mock_task(td);
+    return 0;
+}
+DEFINE_SELFTEST(syscall_allow_keeps_exit, selftest_syscall_allow_keeps_exit);
+
 static i32 selftest_syscall_enosys(void)
 {
     struct trap_frame tf = {0};
@@ -341,7 +410,7 @@ static i32 selftest_robust_pending_without_head(void)
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
 
-    const vaddr_t va = USER_DATA_BASE + (137UL * PAGE_SIZE);
+    const vaddr_t va = p->va_code_base + (137UL * PAGE_SIZE);
     assert(proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error ==
            false);
 
@@ -370,13 +439,51 @@ static i32 selftest_robust_pending_without_head(void)
 DEFINE_SELFTEST(robust_pending_without_head,
                 selftest_robust_pending_without_head);
 
+/* The exit-time robust walk of process A acts only on A's own memory. A pending
+ * entry naming a futex word in process B's slot leaves that word alone: the
+ * walk used to validate against the current task, so when another process's
+ * SIGKILL ran A's exit, it could write FUTEX_OWNER_DIED into that process's
+ * memory and wake its waiters.
+ */
+static i32 selftest_robust_walk_stays_in_own_slot(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 2);
+    const vaddr_t va_b = b->va_code_base + 137UL * PAGE_SIZE;
+    SELFTEST_ASSERT(
+        !proc_map_user_page(b, va_b, PT_FLAG_RW | PT_FLAG_USER).is_error, 3);
+    u32 word = 0x1234;
+    SELFTEST_ASSERT(copy_to_user(va_b + sizeof(ptr), &word, sizeof(word)) == 0,
+                    4);
+
+    ta->td_robust_list_head = 0;
+    ta->td_robust_futex_offset = (i32) sizeof(ptr);
+    ta->td_robust_pending = va_b; /* A's entry points into B */
+    futex_exit_robust_list_task(ta);
+
+    u32 out = 0;
+    SELFTEST_ASSERT(copy_from_user(&out, va_b + sizeof(ptr), sizeof(out)) == 0,
+                    5);
+    SELFTEST_ASSERT(out == 0x1234, 6);
+
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(robust_walk_stays_in_own_slot,
+                selftest_robust_walk_stays_in_own_slot);
+
 static i32 selftest_futex_lock_pi_self_deadlock(void)
 {
     struct proc *p;
     struct sched_task *td;
     assert(alloc_proc_and_task(&p, &td));
 
-    const vaddr_t va = USER_DATA_BASE + (142UL * PAGE_SIZE);
+    const vaddr_t va = p->va_code_base + (142UL * PAGE_SIZE);
     assert(proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error ==
            false);
 
@@ -2068,3 +2175,556 @@ static i32 selftest_pipe_emfile_rollback(void)
     return 0;
 }
 DEFINE_SELFTEST(pipe_emfile_rollback, selftest_pipe_emfile_rollback);
+
+/* A wait whose status pointer is bad fails with EFAULT before it reaps, so the
+ * retried wait still returns the child and its status, exactly once. The zombie
+ * used to be freed first and the status lost.
+ */
+static i32 selftest_sys_wait_bad_status_keeps_zombie(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    struct proc *child = alloc_running_proc();
+    SELFTEST_ASSERT(child, 2);
+    proc_test_link(child, p);
+    child->exit_code = 9;
+    u16 child_pid = child->pid;
+    proc_set_state(child, PROC_STATE_ZOMBIE);
+
+    const vaddr_t va = USER_DATA_BASE + (151UL * PAGE_SIZE);
+    const vaddr_t unmapped = USER_DATA_BASE + (199UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 3);
+
+    struct trap_frame tf = {0};
+    tf.a0 = unmapped;
+    SELFTEST_ASSERT(sys_wait(&tf, td) == -(i64) EFAULT, 4);
+    SELFTEST_ASSERT(child->state == PROC_STATE_ZOMBIE, 5);
+
+    tf.a0 = va;
+    SELFTEST_ASSERT(sys_wait(&tf, td) == (i64) child_pid, 6);
+    i32 status = 0;
+    SELFTEST_ASSERT(copy_from_user(&status, va, sizeof(status)) == 0, 7);
+    SELFTEST_ASSERT(status == 9, 8);
+    SELFTEST_ASSERT(sys_wait(&tf, td) == -(i64) ECHILD, 9);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_wait_bad_status_keeps_zombie,
+                selftest_sys_wait_bad_status_keeps_zombie);
+
+/* mq_receive and mq_timedreceive with a bad payload or priority pointer fail
+ * with EFAULT and leave the message queued. They used to dequeue first.
+ */
+static i32 selftest_sys_mq_receive_bad_output_keeps_message(void)
+{
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    const vaddr_t va = USER_DATA_BASE + (152UL * PAGE_SIZE);
+    const vaddr_t unmapped = USER_DATA_BASE + (198UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 2);
+
+    struct trap_frame tf = {0};
+    tf.a0 = 1; /* max_msgs */
+    tf.a1 = 1; /* max_msg_size */
+    i64 handle = sys_mq_open(&tf, td);
+    SELFTEST_ASSERT(handle >= 0, 3);
+
+    u8 msg = 0x3c;
+    SELFTEST_ASSERT(copy_to_user(va, &msg, sizeof(msg)) == 0, 4);
+    struct timespec ts = {.tv_sec = I32_MAX, .tv_nsec = 0};
+    SELFTEST_ASSERT(copy_to_user(va + 32, &ts, sizeof(ts)) == 0, 5);
+    tf = (struct trap_frame) {0};
+    tf.a7 = SYS_MQ_SEND;
+    tf.a0 = (u64) handle;
+    tf.a1 = va;
+    tf.a2 = 1;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == 0, 6);
+
+    /* {syscall, payload, priority} for each refused receive. */
+    const u64 cases[4][3] = {
+        {SYS_MQ_RECEIVE, unmapped, 0},
+        {SYS_MQ_RECEIVE, va, unmapped},
+        {SYS_MQ_TIMEDRECEIVE, unmapped, 0},
+        {SYS_MQ_TIMEDRECEIVE, va, unmapped},
+    };
+    for (i32 i = 0; i < 4; i++) {
+        tf = (struct trap_frame) {0};
+        tf.a7 = cases[i][0];
+        tf.a0 = (u64) handle;
+        tf.a1 = cases[i][1];
+        tf.a2 = 1;
+        tf.a3 = cases[i][2];
+        tf.a4 = va + 32;
+        SELFTEST_ASSERT(syscall_dispatch(&tf, td) == -(i64) EFAULT, 10 + i);
+    }
+
+    /* The message is still there for a good receive. */
+    u8 out = 0;
+    SELFTEST_ASSERT(copy_to_user(va, &out, sizeof(out)) == 0, 7);
+    tf = (struct trap_frame) {0};
+    tf.a7 = SYS_MQ_RECEIVE;
+    tf.a0 = (u64) handle;
+    tf.a1 = va;
+    tf.a2 = 1;
+    SELFTEST_ASSERT(syscall_dispatch(&tf, td) == 1, 8);
+    SELFTEST_ASSERT(copy_from_user(&out, va, sizeof(out)) == 0 && out == msg,
+                    9);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_mq_receive_bad_output_keeps_message,
+                selftest_sys_mq_receive_bad_output_keeps_message);
+
+/* A futex word must lie in the caller's own VA slot. A thread of process A
+ * waits on a word in A's slot; process B's FUTEX_WAKE on that address, and both
+ * requeue ops with it as the target, fail with EFAULT and leave the waiter
+ * blocked. B's own futexes still work, and A's own wake releases the waiter.
+ * Each process has its own VA slot, so a foreign address used to reach the
+ * other process's waiters.
+ */
+static volatile ptr futex_foreign_word;
+static volatile bool futex_foreign_started;
+static volatile bool futex_foreign_woken;
+
+static void futex_foreign_waiter(void *ctx __unused)
+{
+    __atomic_store_n(&futex_foreign_started, true, __ATOMIC_RELEASE);
+    (void) futex_wait(futex_foreign_word, 0);
+    __atomic_store_n(&futex_foreign_woken, true, __ATOMIC_RELEASE);
+}
+
+static i64 futex_call(struct sched_task *td, i32 op, ptr a0, u64 a3)
+{
+    struct trap_frame tf = {0};
+    tf.a7 = SYS_FUTEX;
+    tf.a0 = a0;
+    tf.a1 = (u64) op;
+    tf.a2 = op == FUTEX_WAKE ? 1 : 0; /* wake count, or expected *a0 */
+    tf.a3 = a3;
+    tf.a4 = 1;
+    return syscall_dispatch(&tf, td);
+}
+
+/* The checks B makes while A's waiter is blocked.
+ *
+ * Returns 0 or the failing assertion's code, so the caller can still release
+ * the waiter and free both processes on failure.
+ */
+static i32 futex_foreign_checks(struct sched_task *tb,
+                                vaddr_t va_a,
+                                vaddr_t va_b)
+{
+    SELFTEST_ASSERT(futex_call(tb, FUTEX_WAKE, va_a, 0) == -(i64) EFAULT, 7);
+    SELFTEST_ASSERT(
+        futex_call(tb, FUTEX_CMP_REQUEUE, va_b, va_a) == -(i64) EFAULT, 8);
+    SELFTEST_ASSERT(
+        futex_call(tb, FUTEX_CMP_REQUEUE_PI, va_b, va_a) == -(i64) EFAULT, 9);
+    SELFTEST_KICK_AND_YIELD(20);
+    SELFTEST_ASSERT(!futex_foreign_woken, 10);
+
+    /* B's own word still works: a requeue within B's slot is accepted. */
+    SELFTEST_ASSERT(futex_call(tb, FUTEX_CMP_REQUEUE, va_b, va_b + 4) == 0, 11);
+    SELFTEST_ASSERT(futex_call(tb, FUTEX_WAKE, va_b, 0) == 0, 12);
+    return 0;
+}
+
+static i32 selftest_futex_rejects_foreign_address(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    if (!alloc_proc_and_task(&b, &tb)) {
+        free_proc_and_task(a, ta);
+        return 2;
+    }
+    const vaddr_t va_a = a->va_code_base + 160UL * PAGE_SIZE;
+    const vaddr_t va_b = b->va_code_base + 160UL * PAGE_SIZE;
+    i32 rc = 0;
+    bool waiter_spawned = false;
+    if (proc_map_user_page(a, va_a, PT_FLAG_RW | PT_FLAG_USER).is_error)
+        rc = 3;
+    else if (proc_map_user_page(b, va_b, PT_FLAG_RW | PT_FLAG_USER).is_error)
+        rc = 4;
+    if (rc != 0)
+        goto out;
+
+    futex_foreign_word = va_a;
+    futex_foreign_started = false;
+    futex_foreign_woken = false;
+    if (sched_create_task(futex_foreign_waiter, NULL).is_error) {
+        rc = 5;
+        goto out;
+    }
+    waiter_spawned = true;
+    if (selftest_poll_flag(&futex_foreign_started, 40, 50)) {
+        rc = 6;
+        goto out;
+    }
+    SELFTEST_KICK_AND_YIELD(20); /* let it block in futex_wait */
+
+    rc = futex_foreign_checks(tb, va_a, va_b);
+
+    /* A's own wake releases its waiter. Retry until it lands, since the waiter
+     * may not have queued itself yet on a loaded hart.
+     */
+    i64 woke = 0;
+    for (i32 i = 0; i < 40 && woke == 0 && !futex_foreign_woken; i++) {
+        woke = futex_call(ta, FUTEX_WAKE, va_a, 0);
+        if (woke == 0)
+            SELFTEST_KICK_AND_YIELD(50);
+    }
+    if (rc == 0 && woke != 1)
+        rc = 13;
+    if (selftest_poll_flag(&futex_foreign_woken, 40, 50) && rc == 0)
+        rc = 14;
+
+out:
+    /* Never leave the waiter blocked on a word whose page is about to go. */
+    for (i32 i = 0; waiter_spawned && i < 40 && !futex_foreign_woken; i++) {
+        (void) futex_wake(va_a, 1);
+        SELFTEST_KICK_AND_YIELD(20);
+    }
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return rc;
+}
+DEFINE_SELFTEST(futex_rejects_foreign_address,
+                selftest_futex_rejects_foreign_address);
+
+/* Run one cross-process control syscall from td against pid. */
+static i64 control_call(struct sched_task *td, u64 nr, u16 pid, u64 a1, u64 a2)
+{
+    struct trap_frame tf = {0};
+    tf.a7 = nr;
+    tf.a0 = pid;
+    tf.a1 = a1;
+    tf.a2 = a2;
+    return syscall_dispatch(&tf, td);
+}
+
+/* kill and sigqueue reach only the caller itself and its descendants; an
+ * unrelated process, even probed with signal 0, gets EPERM. Any process used to
+ * be able to SIGKILL any pid.
+ */
+static i32 selftest_kill_unrelated_eperm(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    struct proc *c;
+    struct sched_task *tc;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 2);
+    SELFTEST_ASSERT(alloc_proc_and_task(&c, &tc), 3);
+    proc_test_link(c, a); /* c is a's child; b is unrelated */
+
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_KILL, b->pid, SIGKILL, 0) == -(i64) EPERM, 4);
+    SELFTEST_ASSERT(b->state == PROC_STATE_RUNNING, 5);
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, b->pid, 0, 0) == -(i64) EPERM,
+                    6);
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_SIGQUEUE, b->pid, SIGUSR1, 7) == -(i64) EPERM, 7);
+    /* A child cannot signal its parent either. */
+    SELFTEST_ASSERT(control_call(tc, SYS_KILL, a->pid, 0, 0) == -(i64) EPERM,
+                    8);
+
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, c->pid, 0, 0) == 0, 9);
+    SELFTEST_ASSERT(control_call(ta, SYS_SIGQUEUE, c->pid, 0, 0) == 0, 10);
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, a->pid, 0, 0) == 0, 11);
+    SELFTEST_ASSERT(control_call(ta, SYS_KILL, 0xfffe, 0, 0) == -(i64) ESRCH,
+                    12);
+
+    /* A thread its exiting process already detached has no process; it must not
+     * pass for the kernel, which may signal anyone.
+     */
+    struct sched_task *detached = alloc_mock_task();
+    SELFTEST_ASSERT(detached, 13);
+    detached->proc = NULL;
+    i64 kill_rc = control_call(detached, SYS_KILL, b->pid, SIGKILL, 0);
+    i64 queue_rc = control_call(detached, SYS_SIGQUEUE, b->pid, SIGUSR1, 7);
+    i64 aff_rc = control_call(detached, SYS_SCHED_SETAFFINITY, b->pid, 0, 0);
+    free_mock_task(detached);
+    SELFTEST_ASSERT(kill_rc == -(i64) EPERM, 14);
+    SELFTEST_ASSERT(queue_rc == -(i64) EPERM, 15);
+    SELFTEST_ASSERT(aff_rc == -(i64) EPERM, 16);
+    SELFTEST_ASSERT(b->state == PROC_STATE_RUNNING, 17);
+
+    free_proc_and_task(c, tc);
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(kill_unrelated_eperm, selftest_kill_unrelated_eperm);
+
+/* A child that sys_spawn is still building cannot be signaled, ended, or handed
+ * a capability by another process: kill and cap_transfer report ESRCH. Direct
+ * delivery and proc_exit leave it alone while it is EMBRYO, and delivery until
+ * its first task exists. Its parent used to be able to tear it down mid-spawn.
+ */
+static i32 selftest_kill_embryo_child_esrch(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    struct proc *child = proc_alloc();
+    SELFTEST_ASSERT(child, 2);
+    proc_test_link(child, a);
+
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_KILL, child->pid, SIGKILL, 0) == -(i64) ESRCH, 3);
+    /* To an unrelated process it is just as missing, not forbidden. */
+    struct proc *b;
+    struct sched_task *tb;
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 18);
+    i64 unrelated_rc = control_call(tb, SYS_KILL, child->pid, 0, 0);
+    free_proc_and_task(b, tb);
+    SELFTEST_ASSERT(unrelated_rc == -(i64) ESRCH, 19);
+    /* A capability cannot land in it either. */
+    struct pipe *pipe = pipe_alloc();
+    SELFTEST_ASSERT(pipe, 14);
+    i32 fd = cap_open_pipe(a, pipe, true, CAP_RIGHT_READ | CAP_RIGHT_GRANT, -1,
+                           false);
+    SELFTEST_ASSERT(fd >= 0, 15);
+    pipe_close_write(pipe); /* only the read end is installed */
+    i64 token = cap_get_token(a, fd, CAP_TYPE_FD);
+    SELFTEST_ASSERT(cap_transfer(a, child->pid, (u64) token, CAP_RIGHT_READ) ==
+                        -(i64) ESRCH,
+                    16);
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_SIGQUEUE, child->pid, SIGKILL, 1) == -(i64) ESRCH,
+        4);
+    SELFTEST_ASSERT(signal_send(child, SIGKILL) == 0, 5);
+    SELFTEST_ASSERT(signal_send(child, SIGUSR1) == 0, 7);
+    SELFTEST_ASSERT(signal_queue_send(child, SIGUSR1, 9) == 0, 8);
+    SELFTEST_ASSERT(child->sig_state.proc_pending == 0, 9); /* nothing queued */
+    proc_exit(child, 0);
+    SELFTEST_ASSERT(child->state == PROC_STATE_EMBRYO && !child->is_exiting, 6);
+
+    /* RUNNING and still spawning, with no task yet: still missing. */
+    child->spawning = true;
+    proc_set_state(child, PROC_STATE_RUNNING);
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_KILL, child->pid, SIGKILL, 0) == -(i64) ESRCH, 10);
+    SELFTEST_ASSERT(cap_transfer(a, child->pid, (u64) token, CAP_RIGHT_READ) ==
+                        -(i64) ESRCH,
+                    17);
+
+    /* Before its first task exists, not even the kernel reaches it. */
+    SELFTEST_ASSERT(signal_send(child, SIGKILL) == 0, 20);
+    SELFTEST_ASSERT(signal_send(child, SIGUSR1) == 0, 21);
+    SELFTEST_ASSERT(child->sig_state.proc_pending == 0 &&
+                        child->state == PROC_STATE_RUNNING,
+                    22);
+
+    /* Once its task is attached, the kernel acting for the child itself, as its
+     * own timer would, reaches it.
+     */
+    struct sched_task *tchild = alloc_mock_task();
+    SELFTEST_ASSERT(tchild, 23);
+    tchild->proc = child;
+    u64 pflags = proc_table_lock_irqsave();
+    bool attached = proc_attach_task(child, tchild);
+    proc_table_unlock_irqrestore(pflags);
+    SELFTEST_ASSERT(attached, 24);
+    SELFTEST_ASSERT(signal_send(child, SIGUSR1) == 0, 11);
+    SELFTEST_ASSERT(child->sig_state.proc_pending & sig_bit(SIGUSR1), 12);
+
+    /* The child runs before sys_spawn clears the flag, and may probe itself. */
+    a->spawning = true;
+    i64 self_rc = control_call(ta, SYS_KILL, a->pid, 0, 0);
+    a->spawning = false;
+    SELFTEST_ASSERT(self_rc == 0, 13);
+
+    free_proc_and_task(child, tchild);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(kill_embryo_child_esrch, selftest_kill_embryo_child_esrch);
+
+/* sched_setscheduler and sched_setaffinity with a pid reach only the caller and
+ * its descendants. Any process used to be able to drop any process's leader to
+ * IDLE or pin it to a hart.
+ */
+static i32 selftest_setscheduler_unrelated_eperm(void)
+{
+    struct proc *a;
+    struct sched_task *ta;
+    struct proc *b;
+    struct sched_task *tb;
+    struct proc *c;
+    struct sched_task *tc;
+    SELFTEST_ASSERT(alloc_proc_and_task(&a, &ta), 1);
+    SELFTEST_ASSERT(alloc_proc_and_task(&b, &tb), 2);
+    SELFTEST_ASSERT(alloc_proc_and_task(&c, &tc), 3);
+    proc_test_link(c, a);
+    ta->td_base_prio = SCHED_PRIO_NORMAL;
+    tb->td_base_prio = SCHED_PRIO_NORMAL;
+    tc->td_base_prio = SCHED_PRIO_NORMAL;
+
+    SELFTEST_ASSERT(control_call(ta, SYS_SCHED_SETSCHEDULER, b->pid, SCHED_FIFO,
+                                 SCHED_PRIO_IDLE) == -(i64) EPERM,
+                    4);
+    SELFTEST_ASSERT(tb->td_base_prio == SCHED_PRIO_NORMAL, 5);
+
+    SELFTEST_ASSERT(control_call(ta, SYS_SCHED_SETSCHEDULER, c->pid, SCHED_FIFO,
+                                 SCHED_PRIO_IDLE) == (i64) SCHED_FIFO,
+                    6);
+    SELFTEST_ASSERT(tc->td_base_prio == SCHED_PRIO_IDLE, 7);
+
+    /* sched_setaffinity by pid follows the same rule. */
+    tb->td_affinity = -1;
+    SELFTEST_ASSERT(
+        control_call(ta, SYS_SCHED_SETAFFINITY, b->pid, 0, 0) == -(i64) EPERM,
+        8);
+    SELFTEST_ASSERT(tb->td_affinity == -1, 9);
+    SELFTEST_ASSERT(control_call(ta, SYS_SCHED_SETAFFINITY, c->pid, 0, 0) == 0,
+                    10);
+    SELFTEST_ASSERT(tc->td_affinity == 0, 11);
+
+    free_proc_and_task(c, tc);
+    free_proc_and_task(b, tb);
+    free_proc_and_task(a, ta);
+    return 0;
+}
+DEFINE_SELFTEST(setscheduler_unrelated_eperm,
+                selftest_setscheduler_unrelated_eperm);
+
+/* A confined parent's spawned child carries the parent's syscall allow-list
+ * from the start, so it is denied every syscall the parent is denied, and
+ * SPAWN_ATTR_SYSCALLS narrows it further. proc_alloc's zeroed list used to
+ * leave every child unrestricted. A flat binary that exits at once: li a7,
+ * SYS_EXIT; li a0, 0; ecall. The rootfs is not extracted yet when selftests
+ * run, so the test writes its own.
+ */
+static const u32 spawn_exit_image[] = {
+    0x00000893U | ((u32) SYS_EXIT << 20), /* addi a7, zero, SYS_EXIT */
+    0x00000513U,                          /* addi a0, zero, 0 */
+    0x00000073U,                          /* ecall */
+};
+
+static bool spawn_test_write_exit_binary(struct str path)
+{
+    if (vfs_create(path).is_error)
+        return false;
+    struct result_vfs_file fr = vfs_open(path);
+    if (fr.is_error)
+        return false;
+    struct vfs_file f = result_vfs_file_checked(fr);
+    struct result_sz wr = vfs_write(
+        &f, byte_view_new((byte *) spawn_exit_image, sizeof(spawn_exit_image)),
+        0);
+    vfs_close(&f);
+    return !wr.is_error &&
+           result_sz_checked(wr) == (sz) sizeof(spawn_exit_image);
+}
+
+static i32 sys_spawn_inherits_syscall_allow_body(void);
+
+/* Selftests run before vfs_init mounts the root, so give the test its own ramfs
+ * at "/" and take it down again afterwards.
+ */
+static i32 selftest_sys_spawn_inherits_syscall_allow(void)
+{
+    struct alloc a = {
+        .a_ptr = NULL,
+        .alloc = kvalloc_alloc_wrapper,
+        .free = kvalloc_free_wrapper,
+    };
+    struct ram_fs *rfs = ram_fs_new(a);
+    SELFTEST_ASSERT(rfs, 13);
+    SELFTEST_ASSERT(!vfs_mount(STR("/"), ramfs_vfs_ops(), rfs).is_error, 14);
+    i32 rc = sys_spawn_inherits_syscall_allow_body();
+    (void) vfs_unmount(STR("/"));
+    return rc;
+}
+
+static i32 sys_spawn_inherits_syscall_allow_body(void)
+{
+    const char path[] = "/spawn_exit_test";
+    struct str kpath = str_new((char *) path, sizeof(path) - 1);
+    SELFTEST_ASSERT(spawn_test_write_exit_binary(kpath), 12);
+
+    struct proc *p;
+    struct sched_task *td;
+    SELFTEST_ASSERT(alloc_proc_and_task(&p, &td), 1);
+    td->td_base_prio = SCHED_PRIO_NORMAL;
+    p->syscall_allow[0] =
+        BIT(SYS_EXIT) | BIT(SYS_WRITE) | BIT(SYS_SPAWN) | BIT(SYS_WAIT);
+    p->syscall_allow[SYS_THREAD_EXIT / 64] |= BIT(SYS_THREAD_EXIT % 64);
+
+    const vaddr_t va = p->va_code_base + (170UL * PAGE_SIZE);
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error, 2);
+    SELFTEST_ASSERT(copy_to_user(va, path, sizeof(path) - 1) == 0, 3);
+    struct spawn_attr attr = {.flags = SPAWN_ATTR_SYSCALLS,
+                              .syscall_allow = {BIT(SYS_WRITE), 0}};
+    SELFTEST_ASSERT(copy_to_user(va + 64, &attr, sizeof(attr)) == 0, 4);
+
+    for (i32 round = 0; round < 2; round++) {
+        struct trap_frame tf = {0};
+        tf.a0 = va;
+        tf.a1 = sizeof(path) - 1;
+        tf.a4 = round ? va + 64 : 0;
+        i64 pid = sys_spawn(&tf, td);
+        SELFTEST_ASSERT(pid > 0, 5);
+
+        /* The child is a zombie or still running; its list stays until the reap
+         * below either way.
+         */
+        u64 flags = proc_table_lock_irqsave();
+        struct proc *child = proc_find_locked((u16) pid);
+        u64 allow[2] = {0, 0};
+        if (child) {
+            allow[0] = child->syscall_allow[0];
+            allow[1] = child->syscall_allow[1];
+        }
+        proc_table_unlock_irqrestore(flags);
+        SELFTEST_ASSERT(child, 6);
+        SELFTEST_ASSERT((allow[0] | allow[1]) != 0, 7);
+        for (u32 nr = 0; nr < SYS_NR; nr++) {
+            u64 bit = BIT(nr % 64);
+            if (!(p->syscall_allow[nr / 64] & bit))
+                SELFTEST_ASSERT(!(allow[nr / 64] & bit), 8);
+        }
+        if (round)
+            SELFTEST_ASSERT(!(allow[0] & BIT(SYS_SPAWN)), 9);
+
+        u16 wpid = 0;
+        i32 code = 0;
+        SELFTEST_ASSERT(proc_wait_child(p, &wpid, &code) == 0, 10);
+        SELFTEST_ASSERT(wpid == (u16) pid, 11);
+    }
+
+    /* An attribute in the older 8-byte layout, ending at the last byte of the
+     * mapped page, is still read without touching the unmapped page after it.
+     */
+    struct spawn_attr old_attr = {.flags = SPAWN_ATTR_SETPRIO,
+                                  .sched_priority = SCHED_PRIO_NORMAL};
+    const sz head = (sz) offsetof(struct spawn_attr, syscall_allow);
+    const vaddr_t tail = va + PAGE_SIZE - (vaddr_t) head;
+    SELFTEST_ASSERT(copy_to_user(tail, &old_attr, head) == 0, 15);
+    struct trap_frame tf = {0};
+    tf.a0 = va;
+    tf.a1 = sizeof(path) - 1;
+    tf.a4 = tail;
+    i64 pid = sys_spawn(&tf, td);
+    SELFTEST_ASSERT(pid > 0, 16);
+    u16 wpid = 0;
+    i32 code = 0;
+    SELFTEST_ASSERT(proc_wait_child(p, &wpid, &code) == 0, 17);
+
+    free_proc_and_task(p, td);
+    return 0;
+}
+DEFINE_SELFTEST(sys_spawn_inherits_syscall_allow,
+                selftest_sys_spawn_inherits_syscall_allow);

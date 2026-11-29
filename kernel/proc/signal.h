@@ -66,6 +66,16 @@ i32 signal_send(struct proc *p, i32 signo);
  */
 i32 signal_queue_send(struct proc *p, i32 signo, u64 value);
 
+/* signal_send and signal_queue_send for a target looked up earlier: deliver
+ * only while p is still the incarnation with this generation, and otherwise do
+ * nothing and return 0, as for a process that already exited.
+ */
+i32 signal_send_generation(struct proc *p, u32 generation, i32 signo);
+i32 signal_queue_send_generation(struct proc *p,
+                                 u32 generation,
+                                 i32 signo,
+                                 u64 value);
+
 /* Claim one process-directed pending instance of signo. Caller must hold
  * p->sig_lock. Queued sigqueue payloads are preferred (FIFO); when one is
  * dequeued, *out_value receives the payload and *out_has_value is set true.

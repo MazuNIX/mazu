@@ -16,6 +16,7 @@
 #include <mazu/sched.h>
 #include <mazu/time.h>
 #include <mazu/vfs.h>
+#include "../kernel/proc/signal.h"
 #if CONFIG_NET_UDP
 #include <mazu/net/dns.h>
 #endif
@@ -521,6 +522,11 @@ static void cmd_spawn(struct shell_session *sess, struct str path)
         return;
     }
 
+    /* Until its task is enqueued, a kill from another session must not tear the
+     * process down under us.
+     */
+    proc_spawn_begin(p);
+
     /* Truncate to the fixed process name buffer and keep room for '\0'. */
     memset(p->name, 0, sizeof(p->name));
     sz name_cap = countof(p->name) - 1;
@@ -541,6 +547,9 @@ static void cmd_spawn(struct shell_session *sess, struct str path)
      */
     proc_set_state(p, PROC_STATE_RUNNING);
 
+    /* Once enqueued the process may exit and its slot be reused. */
+    u32 generation = p->generation;
+    u16 pid = p->pid;
     struct result tr =
         sched_create_user_task(p, (ptr) p->va_code_base, SCHED_PRIO_NORMAL);
     if (tr.is_error) {
@@ -549,7 +558,8 @@ static void cmd_spawn(struct shell_session *sess, struct str path)
         proc_free(p);
         return;
     }
-    shell_writef(sess, STR("spawned pid %hu\n"), (u32) p->pid);
+    proc_spawn_end(p, generation);
+    shell_writef(sess, STR("spawned pid %hu\n"), (u32) pid);
 }
 
 struct ps_ctx {
@@ -610,40 +620,20 @@ static void cmd_kill(struct shell_session *sess, struct str pid_str)
     }
     u16 pid = (u16) acc;
 
-    struct proc *p = proc_find(pid);
-    if (!p) {
+    /* End the process the way SIGKILL does, through proc_exit, which unwinds
+     * robust futexes, timers, and capabilities. Only a live, fully spawned
+     * process counts, and the generation keeps a reused pid safe.
+     */
+    u64 pflags = proc_table_lock_irqsave();
+    struct proc *p = proc_find_locked(pid);
+    bool live = p && proc_is_live(p);
+    u32 generation = live ? p->generation : 0;
+    proc_table_unlock_irqrestore(pflags);
+    if (!live) {
         shell_writef(sess, STR("kill: pid %hu not found\n"), (u32) pid);
         return;
     }
-
-    p->exit_code = -1;
-    /* Mark every live thread as terminating, then detach. Hold proc_table_lock
-     * so signal_send on another hart cannot read a torn tasks[] view while we
-     * walk and clear it. With one thread per process today this is a single
-     * iteration; the loop is structural for the multi-thread future.
-     *
-     * NOTE: this path bypasses proc_exit() and therefore leaks robust-futex
-     * unwind, armed POSIX timers, and sync handles. The existing pre-refactor
-     * cmd_kill had the same shortcut; switching to signal_send(p, SIGKILL) is a
-     * known follow-up but out of scope for the proc-model refactor.
-     */
-    {
-        u64 pflags = proc_table_lock_irqsave();
-        for (u8 i = 0; i < PROC_THREAD_MAX; i++) {
-            struct sched_task *td = p->tasks[i];
-            if (td) {
-                sched_set_task_state(td, TD_STATE_TERMINATING);
-                proc_detach_task(p, td);
-            }
-        }
-        proc_table_unlock_irqrestore(pflags);
-    }
-    bool is_orphan = proc_is_missing_or_zombie(p->parent_pid);
-    proc_set_state(p, PROC_STATE_ZOMBIE);
-    if (is_orphan)
-        proc_free(p);
-    else
-        proc_notify_parent(p);
+    (void) signal_send_generation(p, generation, SIGKILL);
 
     shell_writef(sess, STR("killed pid %hu\n"), (u32) pid);
 }

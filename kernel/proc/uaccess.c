@@ -29,12 +29,25 @@ static bool user_addr_range_ok(ptr addr, sz len, u16 vma_perms)
     if (uaddr < (uptr) USER_CODE_BASE || end > (uptr) USER_STACK_TOP)
         return false;
 
+    /* A user thread its exiting process has detached has no address space to
+     * check against any more: its slot may already belong to a new process.
+     * Kernel tasks, which never had a process, keep the window check.
+     */
     struct sched_task *td = sched_current_task();
-    if (td && td->proc && td->proc->n_vmas > 0) {
-        if (!proc_vma_check_access(td->proc, addr, len, vma_perms))
-            return false;
-    }
-    return true;
+    if (!td)
+        return true;
+    struct proc *p = __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE);
+    if (td->td_user && !p)
+        return false;
+    if (!proc_vma_check_user(p, addr, len, vma_perms))
+        return false;
+
+    /* A syscall is preemptible, so p may have been detached, reaped, and its
+     * slot reused since the load above: a freed or fresh table reads as empty
+     * and passes. Exit detaches before it frees, so p still being attached here
+     * means the table checked was p's own.
+     */
+    return !td->td_user || __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE) == p;
 }
 
 static inline bool user_addr_single_page(ptr addr, sz len, u64 *page_out)
@@ -303,30 +316,64 @@ out:
     return rc;
 }
 
+bool user_addr_in_proc_window(const struct proc *p, ptr addr, sz len)
+{
+    uptr uaddr = (uptr) addr;
+    if (uaddr > (uptr) (U64_MAX - len))
+        return false;
+    uptr end = uaddr + (uptr) len;
+    if (p)
+        return uaddr >= (uptr) p->va_code_base && end <= (uptr) p->va_stack_top;
+    return uaddr >= (uptr) USER_CODE_BASE && end <= (uptr) USER_STACK_TOP;
+}
+
 /* Validate destination against page-table permissions (not VMAs). Used by the
  * loader to write into a child's address space during spawn. VMA permission is
  * deliberately skipped: the loader has already validated the address against
  * the child's VA window bounds, and the VMA records final (post-load)
  * permissions while PTEs have temporary R+W during load.
  */
-static bool user_addr_writable_proc(struct proc *p, ptr addr, sz len)
+bool user_addr_writable_proc(struct proc *p, ptr addr, sz len)
 {
-    uptr uaddr = (uptr) addr;
     if (len == 0)
         return true;
-    if (uaddr > (uptr) (U64_MAX - len))
-        return false;
-    uptr end = uaddr + (uptr) len;
+    return user_addr_in_proc_window(p, addr, len) &&
+           paging_user_range_writable((vaddr_t) addr, len);
+}
 
-    /* Address must be within the child's VA window. */
-    if (p) {
-        if (uaddr < (uptr) p->va_code_base || end > (uptr) p->va_stack_top)
-            return false;
-    } else {
-        if (uaddr < (uptr) USER_CODE_BASE || end > (uptr) USER_STACK_TOP)
-            return false;
-    }
-    return paging_user_range_writable((vaddr_t) addr, len);
+/* Like user_addr_writable_proc, for reading. */
+static bool user_addr_valid_proc(struct proc *p, ptr addr, sz len)
+{
+    if (len == 0)
+        return true;
+    return user_addr_in_proc_window(p, addr, len) &&
+           paging_user_range_accessible((vaddr_t) addr, len);
+}
+
+i64 copy_from_user_proc(struct proc *p, void *dst, ptr usrc, sz len)
+{
+    i64 rc = 0;
+
+    if (!p || !user_addr_valid_proc(p, usrc, len))
+        return -(i64) EFAULT;
+    if (len == 0)
+        return 0;
+
+    uaccess_begin((u64) (uptr) __extension__ && fault_recover_from_proc);
+    uaccess_enable();
+    if (len <= 16)
+        uaccess_copy_small_from_user(dst, usrc, len);
+    else
+        memcpy(dst, (const void *) usrc, len);
+    goto out;
+
+fault_recover_from_proc:
+    rc = -(i64) EFAULT;
+
+out:
+    if (uaccess_end() < 0)
+        rc = -(i64) EFAULT;
+    return rc;
 }
 
 i64 copy_to_user_proc(struct proc *p, ptr udst, const void *src, sz len)

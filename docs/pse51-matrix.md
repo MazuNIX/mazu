@@ -129,14 +129,14 @@ sync handle table (`kernel/sync/sync_handle.c`).
 
 | Interface (POSIX) | Mazu syscall | Status | Notes |
 |---|---|---|---|
-| `kill` | `SYS_KILL` | implemented | Process-directed, in-band delivery via the trap exit path. |
+| `kill` | `SYS_KILL` | implemented | Process-directed, in-band delivery via the trap exit path. Only the caller itself and its descendants (followed by parent pid and generation) may be signaled; any other pid is EPERM, signal 0 included. A child still being built by `posix_spawn` is ESRCH to every other process, its ancestors included, until `SYS_SPAWN` returns; the child itself may signal its own pid. |
 | `sigaction` | `SYS_SIGACTION` | implemented | Per-process disposition. `sa_mask` is a `u32` bitmask, not `sigset_t`. |
 | `sigreturn` | `SYS_SIGRETURN` | implemented | Cookie-validated frame teardown. |
 | `pthread_sigmask` | `SYS_PTHREAD_SIGMASK` | implemented | Same wire shape as `SYS_SIGPROCMASK`; both operate on the calling thread's `td_sig.blocked`. Distinct syscall numbers so libc can keep `pthread_sigmask` and `sigprocmask` as separate ABI surfaces. |
 | `pthread_kill` | `SYS_PTHREAD_KILL` | implemented | Thread-directed signal: bit lands on the named thread's `td_sig.pending` rather than the per-proc `proc_pending` mask. Takes a `CAP_TYPE_THREAD` handle. SIGKILL rejected with EINVAL (must be process-wide). |
 | `sigsuspend` | `SYS_SIGSUSPEND` | implemented | Replace blocked mask with the supplied set, yield-loop until a deliverable signal arrives, restore prior mask, return EINTR. |
 | `sigtimedwait` / `sigwait` / `sigwaitinfo` | `SYS_SIGTIMEDWAIT` | implemented-with-mazu-abi | Block until any signal in the supplied set is pending; dequeue without invoking the handler; return signo. Honors `struct timespec *` timeout (NULL = wait forever; expired = EAGAIN). Mazu ABI also accepts an optional payload-out pointer in `a3`; queued `sigqueue` values are surfaced there when present. |
-| `sigqueue` value delivery | `SYS_SIGQUEUE` | implemented-with-mazu-abi | Process-directed queued values use a bounded per-signal ring (`SIGQUEUE_MAX_PER_SIGNO` entries per signo, with one extra internal slot reserved so a single in-flight `SYS_SIGTIMEDWAIT` consumer can losslessly roll back a dequeued payload if `copy_to_user` faults after the lock was dropped). Lossless rollback is guaranteed for the single-consumer case; if multiple threads simultaneously fault their rollbacks for the same signo, the helper drops one payload as defense-in-depth and surfaces a plain pending instance so the signal stays observable. Plain `kill` remains level-style and is tracked on a separate `proc_pending_plain` mask so it cannot be silently swallowed by a queued instance of the same signo. Queued payloads are observable via `SYS_SIGTIMEDWAIT` and friends, while one-argument signal handlers still receive only signo. |
+| `sigqueue` value delivery | `SYS_SIGQUEUE` | implemented-with-mazu-abi | Process-directed queued values use a bounded per-signal ring (`SIGQUEUE_MAX_PER_SIGNO` entries per signo, with one extra internal slot reserved so a single in-flight `SYS_SIGTIMEDWAIT` consumer can losslessly roll back a dequeued payload if `copy_to_user` faults after the lock was dropped). Lossless rollback is guaranteed for the single-consumer case; if multiple threads simultaneously fault their rollbacks for the same signo, the helper drops one payload as defense-in-depth and surfaces a plain pending instance so the signal stays observable. Plain `kill` remains level-style and is tracked on a separate `proc_pending_plain` mask so it cannot be silently swallowed by a queued instance of the same signo. Queued payloads are observable via `SYS_SIGTIMEDWAIT` and friends, while one-argument signal handlers still receive only signo. Same EPERM and spawning-child ESRCH rules as `kill`. |
 | `sigprocmask` (single-threaded) | `SYS_SIGPROCMASK` | implemented | Modify-and-return-old of the calling thread's `td_sig.blocked` under `sig_lock`. SIGKILL cannot be blocked. The mask migrated from per-process to per-thread when `SYS_PTHREAD_SIGMASK` landed; both syscalls now share the same backing field with distinct wire shapes so libc can keep them as separate ABI surfaces. |
 | `raise` | (libc) | not-applicable | Library-level wrapper for `kill(getpid(), sig)`; covered by `SYS_KILL`. |
 
@@ -157,8 +157,8 @@ sync handle table (`kernel/sync/sync_handle.c`).
 | `mq_open` | `SYS_MQ_OPEN` | implemented-with-mazu-abi | Anonymous queues only: ABI takes `(max_msgs, max_msg_size)` and returns a handle. There is no name and no `mq_unlink`. Inherited across `SYS_SPAWN`. |
 | `mq_close` | `SYS_MQ_CLOSE` | implemented | |
 | `mq_send` | `SYS_MQ_SEND` | implemented | Blocks on full queue until space becomes available, the queue is torn down, or the wait is interrupted. Zero-length messages are accepted (POSIX-correct); priorities are bounded to `[0, MQ_PRIO_MAX)` (`MQ_PRIO_MAX = 32`); out-of-range priorities return EINVAL; bad mqd_t returns EBADF. |
-| `mq_receive` | `SYS_MQ_RECEIVE` | implemented | Strict POSIX `buf_size >= mq_msgsize` check at syscall entry; too-small buffer returns EMSGSIZE before any message is dequeued; bad mqd_t returns EBADF. |
-| `mq_timedreceive` | `SYS_MQ_TIMEDRECEIVE` | implemented | Absolute `struct timespec *` on CLOCK_REALTIME; converted in-kernel. Registers with the realtime-clock restart list. NULL abstime is rejected with EINVAL. Same EBADF / EMSGSIZE contract as `mq_receive`. |
+| `mq_receive` | `SYS_MQ_RECEIVE` | implemented | Strict POSIX `buf_size >= mq_msgsize` check at syscall entry; too-small buffer returns EMSGSIZE before any message is dequeued; bad mqd_t returns EBADF; an unwritable payload (checked for mq_msgsize bytes) or priority pointer returns EFAULT before any message is dequeued. |
+| `mq_timedreceive` | `SYS_MQ_TIMEDRECEIVE` | implemented | Absolute `struct timespec *` on CLOCK_REALTIME; converted in-kernel. Registers with the realtime-clock restart list. NULL abstime is rejected with EINVAL. Same EBADF / EMSGSIZE / EFAULT contract as `mq_receive`. |
 | `mq_timedsend` | `SYS_MQ_TIMEDSEND` | implemented | Absolute `struct timespec *` on CLOCK_REALTIME; converted in-kernel. Registers with the realtime-clock restart list. NULL abstime is rejected with EINVAL. Same priority / EBADF contract as `mq_send`. |
 | `mq_notify` | (none) | not-applicable | Out of scope for the bounded RT model. |
 | `mq_unlink` | (none) | not-applicable | Anonymous queues (no namespace). |
@@ -172,8 +172,8 @@ sync handle table (`kernel/sync/sync_handle.c`).
 | `sched_get_priority_max` | `SYS_SCHED_GET_PRIORITY_MAX` | implemented | Returns `CONFIG_SCHED_NPRIO - 1`. |
 | `sched_setparam` | `SYS_SCHED_SETPARAM` | implemented-with-mazu-abi | ABI takes a scalar priority `i32`. Cannot raise above caller's base priority. |
 | `sched_getparam` | `SYS_SCHED_GETPARAM` | implemented-with-mazu-abi | Returns scalar base priority. |
-| `sched_setscheduler` / `_getscheduler` | `SYS_SCHED_SETSCHEDULER` / `_GETSCHEDULER` | implemented-with-mazu-abi | Accepts `SCHED_FIFO` / `SCHED_OTHER` / `SCHED_RR` and coerces all three to `SCHED_FIFO` since Mazu exposes one normal-thread policy: priority-dominated dispatch with quantum-based rotation among equal-priority runnable peers. The matching getter always reports `SCHED_FIFO`. `SYS_SCHED_SETATTR` / `_GETATTR` cover the deadline path. |
-| `sched_setaffinity` / `_getaffinity` | `SYS_SCHED_SETAFFINITY` / `_GETAFFINITY` | implemented | Linux-style `cpumask`. Out of strict PSE51, retained for SMP control. |
+| `sched_setscheduler` / `_getscheduler` | `SYS_SCHED_SETSCHEDULER` / `_GETSCHEDULER` | implemented-with-mazu-abi | Accepts `SCHED_FIFO` / `SCHED_OTHER` / `SCHED_RR` and coerces all three to `SCHED_FIFO` since Mazu exposes one normal-thread policy: priority-dominated dispatch with quantum-based rotation among equal-priority runnable peers. The matching getter always reports `SCHED_FIFO`. `SYS_SCHED_SETATTR` / `_GETATTR` cover the deadline path. Setting with a nonzero pid requires the caller or one of its descendants; any other process is EPERM (the getter still answers for any pid), and a child `SYS_SPAWN` is still building is ESRCH. |
+| `sched_setaffinity` / `_getaffinity` | `SYS_SCHED_SETAFFINITY` / `_GETAFFINITY` | implemented | Linux-style `cpumask`. Out of strict PSE51, retained for SMP control. Setting a nonzero pid's affinity follows the `kill` rule: the caller or one of its descendants, otherwise EPERM, and ESRCH for a child `SYS_SPAWN` is still building. |
 | `sched_rr_get_interval` | (none) | not-applicable | Mazu has no round-robin policy. |
 
 ## Memory locking
@@ -207,10 +207,12 @@ so that "missing from PSE51 matrix" does not imply "missing from Mazu".
 | `open` / `close` / `read` / `write` / `lseek` / `dup` / `dup2` | `SYS_OPEN` / `_CLOSE` / `_READ` / `_WRITE` / `_LSEEK` / `_DUP` / `_DUP2` | out-of-profile |
 | `chdir` / `getcwd` | `SYS_CHDIR` / `_GETCWD` | out-of-profile |
 | `pipe` | `SYS_PIPE` | out-of-profile |
-| `posix_spawn` family | `SYS_SPAWN` | out-of-profile |
-| `waitpid` | `SYS_WAIT` | out-of-profile |
+| `posix_spawn` family | `SYS_SPAWN` | out-of-profile; the child defaults to NORMAL capped at the caller's base priority, and `SPAWN_ATTR_SETPRIO` above it is EPERM; the child inherits the caller's syscall allow-list, which `SPAWN_ATTR_SYSCALLS` can only narrow |
+| `waitpid` | `SYS_WAIT` | out-of-profile; the status is copied out before the child is reaped, so an unwritable status pointer returns EFAULT (checked before ECHILD) and a retry still collects it; a zombie is claimed while one waiter delivers its status, so no two waiters report the same child |
 | `getpid` / `getppid` | `SYS_GETPID` / `_GETPPID` | out-of-profile |
 | `_exit` | `SYS_EXIT` | out-of-profile |
+| capability transfer (Mazu-native) | `SYS_CAP_TRANSFER` | out-of-profile; the target must be a descendant of the caller (followed by parent pid and generation), otherwise EPERM; the caller itself is EINVAL, and a missing pid or a child `SYS_SPAWN` is still building ESRCH |
+| futex (`FUTEX_WAIT` / `_WAKE` / `_CMP_REQUEUE` / `_CMP_REQUEUE_PI` / `_LOCK_PI` / `_UNLOCK_PI`) | `SYS_FUTEX` | out-of-profile; a misaligned word is EINVAL, and a word (or requeue target) outside the caller's own VA slot is EFAULT |
 
 ## Feature-test reporting (`sysconf`)
 

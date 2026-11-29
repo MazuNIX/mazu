@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: MIT */
+#include <mazu/proc.h>
+#include <mazu/sched.h>
 #include <mazu/selftest.h>
+#include <mazu/time.h>
 #include <mazu/uaccess.h>
+
+#include "tests-common.h"
 
 static i32 selftest_uaccess_validation(void)
 {
@@ -59,3 +64,54 @@ static i32 selftest_uaccess_validation(void)
     return 0;
 }
 DEFINE_SELFTEST(uaccess_validation, selftest_uaccess_validation);
+
+/* A user thread its exiting process has detached (td_user set, proc NULL) gets
+ * no user access, even to a page that is mapped: the slot it used may already
+ * be another process's. It used to skip the VMA check and reach any mapped page
+ * in the user window. A kernel task keeps the window check.
+ */
+static vaddr_t uaccess_detached_va;
+static volatile i32 uaccess_detached_rc = -1;
+
+static void uaccess_detached_worker(void *ctx __unused)
+{
+    struct sched_task *self = sched_current_task();
+    u32 v = 0x5a5a;
+    i32 rc = 0;
+    if (copy_to_user(uaccess_detached_va, &v, sizeof(v)) != 0)
+        rc = 1; /* a kernel task may still write a mapped user page */
+    self->td_user = true;
+    if (rc == 0 &&
+        copy_to_user(uaccess_detached_va, &v, sizeof(v)) != -(i64) EFAULT)
+        rc = 2;
+    if (rc == 0 &&
+        copy_from_user(&v, uaccess_detached_va, sizeof(v)) != -(i64) EFAULT)
+        rc = 3;
+    self->td_user = false;
+    __atomic_store_n(&uaccess_detached_rc, rc, __ATOMIC_RELEASE);
+}
+
+static i32 selftest_uaccess_detached_thread_denied(void)
+{
+    struct proc *p = proc_alloc();
+    SELFTEST_ASSERT(p, 1);
+    uaccess_detached_va = p->va_code_base + 180UL * PAGE_SIZE;
+    SELFTEST_ASSERT(
+        !proc_map_user_page(p, uaccess_detached_va, PT_FLAG_RW | PT_FLAG_USER)
+             .is_error,
+        2);
+    uaccess_detached_rc = -1;
+    SELFTEST_ASSERT(!sched_create_task(uaccess_detached_worker, NULL).is_error,
+                    3);
+    i32 rc = -1;
+    for (i32 i = 0; i < 200 && rc < 0; i++) {
+        rc = __atomic_load_n(&uaccess_detached_rc, __ATOMIC_ACQUIRE);
+        if (rc < 0)
+            sleep_ms(time_ms_new(5));
+    }
+    proc_free(p);
+    SELFTEST_ASSERT(rc == 0, rc < 0 ? 4 : 10 + rc);
+    return 0;
+}
+DEFINE_SELFTEST(uaccess_detached_thread_denied,
+                selftest_uaccess_detached_thread_denied);

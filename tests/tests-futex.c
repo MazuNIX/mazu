@@ -289,7 +289,7 @@ static i32 test_futex_robust_clears_pi_boost(void)
     owner->td_prio = SCHED_PRIO_NORMAL;
     owner->td_futex_pi_prio = 0;
 
-    const vaddr_t va = USER_DATA_BASE + (141UL * PAGE_SIZE);
+    const vaddr_t va = p->va_code_base + (141UL * PAGE_SIZE);
     if (proc_map_user_page(p, va, PT_FLAG_RW | PT_FLAG_USER).is_error) {
         free_proc_and_task(p, owner);
         return 2;

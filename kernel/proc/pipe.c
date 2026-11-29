@@ -81,6 +81,10 @@ static struct pipe *pipe_hdr_alloc(void)
 
 static void pipe_hdr_free(struct pipe *p)
 {
+#if __DEBUG__ > 0
+    /* Poison the header so a late touch of a freed pipe faults. */
+    memset(p, 0x6b, sizeof(*p));
+#endif
     u64 flags = spin_lock_irqsave(&pipe_hdr_lock);
     pipe_hdr_push_locked((struct pipe_hdr_slot *) p);
     spin_unlock_irqrestore(&pipe_hdr_lock, flags);
@@ -103,21 +107,15 @@ static void pipe_close_end(struct pipe *p, bool close_reader)
     bool free_pipe = (p->readers == 0 && p->writers == 0);
 
     /* Wake the peer side only when this endpoint is the last of its kind but
-     * the opposite side still has live references. When free_pipe is true both
-     * counts are zero, so no task can be blocked on either waitqueue (a blocked
-     * reader/writer holds an fd that keeps its count > 0) and waking would
-     * touch the struct after the other hart frees it.
+     * the opposite side still has live references. Wake under p->lock: once it
+     * drops, the peer's last close on another hart can see both counts at zero
+     * and free the pipe. When free_pipe is true no task can be blocked on
+     * either waitqueue, since a blocked reader or writer pins an fd that keeps
+     * its count above zero.
      */
-    bool wake_peer =
-        !free_pipe && (close_reader ? (p->readers == 0) : (p->writers == 0));
+    if (!free_pipe && (close_reader ? p->readers == 0 : p->writers == 0))
+        wake_up(close_reader ? &p->wr_wq : &p->rd_wq, 128);
     spin_unlock_irqrestore(&p->lock, flags);
-
-    if (wake_peer) {
-        if (close_reader)
-            wake_up(&p->wr_wq, 128);
-        else
-            wake_up(&p->rd_wq, 128);
-    }
 
     if (free_pipe)
         pipe_free(p);

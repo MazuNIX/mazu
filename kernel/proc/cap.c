@@ -72,12 +72,14 @@
  * acquire per-process fd_locks in a stable order to prevent A->B vs B->A
  * deadlock under concurrent supervisor activity. The rule is: acquire the lock
  * on the lower pid first. Same-pid callers fall through to a single acquire.
+ * lockdep tracks levels, not instances, and refuses a second FD-level lock, so
+ * the pid-ordered second lock is taken raw: interrupts are already off and the
+ * pid order, not the level check, keeps the pair deadlock-free.
  */
 struct cap_lock_pair {
     struct proc *first;
     struct proc *second;
     u64 first_flags;
-    u64 second_flags;
 };
 
 static inline struct cap_lock_pair cap_lock_two(struct proc *a, struct proc *b)
@@ -97,14 +99,14 @@ static inline struct cap_lock_pair cap_lock_two(struct proc *a, struct proc *b)
         lp.second = a;
     }
     lp.first_flags = proc_fd_lock_irqsave(lp.first);
-    lp.second_flags = proc_fd_lock_irqsave(lp.second);
+    spin_lock(&lp.second->fd_lock);
     return lp;
 }
 
 static inline void cap_unlock_two(struct cap_lock_pair *lp)
 {
     if (lp->second)
-        proc_fd_unlock_irqrestore(lp->second, lp->second_flags);
+        spin_unlock(&lp->second->fd_lock);
     if (lp->first)
         proc_fd_unlock_irqrestore(lp->first, lp->first_flags);
 }
@@ -285,7 +287,13 @@ static void cap_fd_dispose(u16 object_index)
         break;
     }
 
-    memset(entry, 0, sizeof(*entry));
+    /* Publish the entry free with one release store, and leave the rest:
+     * cap_fd_pool_alloc zeroes it under fd_pool_lock when it claims it. A
+     * memset here could clear in_use before the rest, and an alloc on another
+     * hart that claimed the entry in that gap would then see its refcount and
+     * kind zeroed.
+     */
+    __atomic_store_n(&entry->in_use, false, __ATOMIC_RELEASE);
 }
 
 /* Drop one reference on the typed pool entry backing a capability slot. Unknown
@@ -386,6 +394,8 @@ static i32 cap_reserve_slot_locked(struct proc *p,
                                    bool exact,
                                    bool allow_thread_reserved)
 {
+    if (p->cap_space.closed)
+        return -(i32) ESRCH; /* torn down: the process is exiting */
     if (slot_hint >= 0) {
         if (slot_hint >= CAP_SPACE_SLOTS)
             return -(i32) EBADF;
@@ -406,7 +416,10 @@ static i32 cap_fd_pool_alloc(enum cap_fd_kind kind)
 {
     u64 flags = spin_lock_irqsave(&fd_pool_lock);
     for (i32 i = 0; i < CAP_FD_POOL_MAX; i++) {
-        if (!fd_pool[i].in_use) {
+        /* Acquire pairs with cap_fd_dispose's release store, so the zeroing
+         * below lands after the disposer's last write to the entry.
+         */
+        if (!__atomic_load_n(&fd_pool[i].in_use, __ATOMIC_ACQUIRE)) {
             memset(&fd_pool[i], 0, sizeof(fd_pool[i]));
             fd_pool[i].in_use = true;
             fd_pool[i].kind = (u8) kind;
@@ -1096,21 +1109,18 @@ static void delegate_record_put(u16 record_index)
     spin_unlock_irqrestore(&delegate_lock, flags);
 }
 
-i64 cap_transfer(struct proc *src, u16 dst_pid, u64 token, u8 new_rights)
+/* Mint src's fd token into dst and record the delegation. The caller holds
+ * proc_table_lock, so dst can be neither reaped nor reused (proc_alloc's memset
+ * would reset a held fd_lock, and a new pid would break the lock order), and
+ * both fd locks are held here.
+ */
+static i64 cap_transfer_locked(struct proc *src,
+                               struct proc *dst,
+                               u64 token,
+                               u8 new_rights)
 {
-    if (!src)
-        return -(i64) EPERM;
-
-    if ((new_rights & CAP_RIGHT_GRANT) != 0)
-        return -(i64) EINVAL;
-
-    struct proc *dst = proc_find(dst_pid);
-    if (!dst)
-        return -(i64) ESRCH;
-    if (dst == src)
-        return -(i64) EINVAL;
-
     struct cap_lock_pair lp = cap_lock_two(src, dst);
+
     struct cap_slot_view src_slot;
     if (!cap_validate_token_locked(src, token, &src_slot)) {
         cap_unlock_two(&lp);
@@ -1156,7 +1166,8 @@ i64 cap_transfer(struct proc *src, u16 dst_pid, u64 token, u8 new_rights)
         cap_drop_slot_locked(dst, child_slot);
         delegate_record_put((u16) record_index);
         cap_unlock_two(&lp);
-        return -(i64) ENOSPC;
+        /* A torn-down src is exiting: ESRCH, not a full table. */
+        return delegate_slot == -(i32) ESRCH ? -(i64) ESRCH : -(i64) ENOSPC;
     }
 
     u64 old =
@@ -1174,9 +1185,34 @@ i64 cap_transfer(struct proc *src, u16 dst_pid, u64 token, u8 new_rights)
     return (i64) cap_make_handle(&handle_slot);
 }
 
-static i64 cap_revoke_delegate_impl(struct proc *src,
-                                    u64 delegate_token,
-                                    bool proc_table_locked)
+i64 cap_transfer(struct proc *src, u16 dst_pid, u64 token, u8 new_rights)
+{
+    if (!src)
+        return -(i64) EPERM;
+
+    if ((new_rights & CAP_RIGHT_GRANT) != 0)
+        return -(i64) EINVAL;
+
+    /* Hold proc_table_lock (PROC, below FD) from the lookup through the mint:
+     * proc_find alone lets a reap free the slot, or a new process reuse it,
+     * before the fd locks are taken.
+     */
+    u64 tflags = proc_table_lock_irqsave();
+    i64 rc; /* ESRCH, or EPERM unless dst is src's descendant */
+    struct proc *dst = proc_find_controllable_locked(src, dst_pid, NULL, &rc);
+    if (dst == src)
+        rc = -(i64) EINVAL;
+    else if (dst)
+        rc = cap_transfer_locked(src, dst, token, new_rights);
+    proc_table_unlock_irqrestore(tflags);
+    return rc;
+}
+
+/* Revoke one delegate. Caller holds proc_table_lock: the descendant scan needs
+ * it, and it keeps each grantee from being reaped, and its slot reused, while
+ * the grantee's fd lock is taken.
+ */
+static i64 cap_revoke_delegate_locked(struct proc *src, u64 delegate_token)
 {
     if (!src)
         return -(i64) EPERM;
@@ -1227,12 +1263,8 @@ static i64 cap_revoke_delegate_impl(struct proc *src,
     u32 revoked = 0;
 
     for (;;) {
-        sz ndesc = proc_table_locked ? proc_collect_descendants_locked(
-                                           dst, dst_generation, descendants,
-                                           descendant_generations, PROC_MAX)
-                                     : proc_collect_descendants(
-                                           dst, dst_generation, descendants,
-                                           descendant_generations, PROC_MAX);
+        sz ndesc = proc_collect_descendants_locked(
+            dst, dst_generation, descendants, descendant_generations, PROC_MAX);
         u32 pass_revoked = 0;
 
         for (sz n = 0; n < ndesc; n++) {
@@ -1280,7 +1312,10 @@ static i64 cap_revoke_delegate_impl(struct proc *src,
 
 i64 cap_revoke_delegate(struct proc *src, u64 delegate_token)
 {
-    return cap_revoke_delegate_impl(src, delegate_token, false);
+    u64 flags = proc_table_lock_irqsave();
+    i64 rc = cap_revoke_delegate_locked(src, delegate_token);
+    proc_table_unlock_irqrestore(flags);
+    return rc;
 }
 
 void cap_init(void)
@@ -1308,9 +1343,24 @@ void cap_space_init(struct proc *p)
                             true);
 }
 
-void cap_space_teardown(struct proc *p)
+bool cap_space_close_locked(struct proc *p)
 {
     assert(p);
+
+    /* Close the space before the revoke pass. A sibling thread's cap_transfer
+     * landing after that pass would otherwise publish a delegate slot that the
+     * drop pass frees without revoking the grantee's copy.
+     */
+    u64 flags = proc_fd_lock_irqsave(p);
+    bool was_closed = p->cap_space.closed;
+    p->cap_space.closed = true;
+    proc_fd_unlock_irqrestore(p, flags);
+
+    /* A closed space was torn down before and refuses every mint since, so
+     * there is nothing left to drop: the reap after an exit takes this path.
+     */
+    if (was_closed)
+        return false;
 
     /* Revoke delegates first so children lose access before we tear down our
      * own handles.
@@ -1319,9 +1369,14 @@ void cap_space_teardown(struct proc *p)
         struct cap_slot_view slot = cap_slot_read(p, i);
         if (!slot.valid || slot.type != CAP_TYPE_DELEGATE)
             continue;
-        (void) cap_revoke_delegate_impl(p, cap_make_handle(&slot), true);
+        (void) cap_revoke_delegate_locked(p, cap_make_handle(&slot));
     }
+    return true;
+}
 
+void cap_space_drop_all(struct proc *p)
+{
+    assert(p);
     u64 flags = proc_fd_lock_irqsave(p);
     for (i32 i = 0; i < CAP_SPACE_SLOTS; i++) {
         struct cap_slot_view slot = cap_unpack_slot(
@@ -1331,6 +1386,12 @@ void cap_space_teardown(struct proc *p)
         (void) cap_drop_slot_locked(p, slot);
     }
     proc_fd_unlock_irqrestore(p, flags);
+}
+
+void cap_space_teardown(struct proc *p)
+{
+    if (cap_space_close_locked(p))
+        cap_space_drop_all(p);
 }
 
 #include __INC_TEST(cap)

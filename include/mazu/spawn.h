@@ -31,7 +31,8 @@
 #define SPAWN_FA_PATH_MAX 128
 
 /* Spawn attribute flags. */
-#define SPAWN_ATTR_SETPRIO BIT(0) /* apply sched_priority field */
+#define SPAWN_ATTR_SETPRIO 0x1U  /* apply sched_priority field */
+#define SPAWN_ATTR_SYSCALLS 0x2U /* narrow the child's syscall allow-list */
 
 /* A single file action descriptor. Passed as an array from user-space.
  *
@@ -53,6 +54,11 @@ struct spawn_attr {
     u32 flags;         /* SPAWN_ATTR_* bitmask */
     u8 sched_priority; /* child scheduling priority (if SPAWN_ATTR_SETPRIO) */
     u8 _pad[3];
+
+    /* Syscalls the child may make (if SPAWN_ATTR_SYSCALLS): bit nr % 64 of word
+     * nr / 64. Intersected with the parent's own list.
+     */
+    u64 syscall_allow[2];
 };
 
 struct proc;
@@ -65,11 +71,31 @@ i32 spawn_apply_file_actions(struct proc *child,
                              const struct spawn_file_action *actions,
                              sz count);
 
-/* Apply spawn attributes to a child process.
+/* Pick the child's scheduling priority. parent_prio is the spawning thread's
+ * base priority: the default is SCHED_PRIO_NORMAL clamped to it, and
+ * SPAWN_ATTR_SETPRIO may not exceed it, matching thread create and setparam.
+ * attr may be NULL.
+ *
  * Returns 0 on success, negative errno on failure.
  */
-i32 spawn_apply_attr(struct proc *child,
+i32 spawn_apply_attr(u8 parent_prio,
                      const struct spawn_attr *attr,
                      u8 *out_prio);
+
+/* Bit set in every list SPAWN_ATTR_SYSCALLS produces. It is no syscall number
+ * (SYS_NR is below it), so it allows nothing and only keeps the list from
+ * reading as all zero, which means unrestricted.
+ */
+#define SPAWN_SYSCALL_RESTRICTED 127U
+
+/* Pick the child's syscall allow-list into out. The child starts with the
+ * parent's list, where all zero means unrestricted; SPAWN_ATTR_SYSCALLS can
+ * only narrow it, and never grants a syscall the parent lacks. The dispatcher
+ * always allows SYS_EXIT and SYS_THREAD_EXIT, so a confined child can end
+ * whatever its list says. attr may be NULL.
+ */
+void spawn_syscall_allow(const u64 parent[2],
+                         const struct spawn_attr *attr,
+                         u64 out[2]);
 
 #endif /* MAZU_SPAWN_H */

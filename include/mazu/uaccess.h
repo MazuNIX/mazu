@@ -53,13 +53,35 @@ __must_check i64 copy_to_user(ptr udst, const void *src, sz len);
  */
 __must_check i64 copy_from_user(void *dst, ptr usrc, sz len);
 
+struct proc;
+
+/* Whether [addr, addr+len) does not wrap and lies in p's own VA slot, or in the
+ * whole user window when p is NULL. Checks no mapping.
+ */
+bool user_addr_in_proc_window(const struct proc *p, ptr addr, sz len);
+
+/* Whether [uaddr, uaddr+len) lies in p's own VA slot (the whole user window
+ * when p is NULL) and is mapped writable. For code acting on a process other
+ * than the current task's, such as an exit run on behalf of a killer.
+ */
+bool user_addr_writable_proc(struct proc *p, ptr uaddr, sz len);
+
+/* Copy from p's user memory, checked against p's own VA slot rather than the
+ * current task's VMAs.
+ *
+ * Returns 0, or -EFAULT; p must not be NULL.
+ */
+__must_check i64 copy_from_user_proc(struct proc *p,
+                                     void *dst,
+                                     ptr usrc,
+                                     sz len);
+
 /* Copy 'len' bytes from kernel buffer 'src' to user address 'udst', validating
  * the destination against process 'p' instead of the calling task. Used by the
  * loader to write into a child process's VA space during spawn.
  *
  * Returns 0 on success, -EFAULT on validation failure.
  */
-struct proc;
 __must_check i64 copy_to_user_proc(struct proc *p,
                                    ptr udst,
                                    const void *src,

@@ -1278,6 +1278,16 @@ struct result sched_create_task_prio(sched_callback_func_t callback,
     return sched_create_impl_ex(callback, context, prio, -1, false);
 }
 
+struct result sched_create_task_pinned(sched_callback_func_t callback,
+                                       void *context,
+                                       u8 prio,
+                                       u32 cpu)
+{
+    if (cpu >= MAX_CPUS || !pcpu_array[cpu].online)
+        return result_error(EINVAL);
+    return sched_create_impl_ex(callback, context, prio, (i32) cpu, false);
+}
+
 struct result sched_create_task(sched_callback_func_t callback, void *context)
 {
     return sched_create_task_prio(callback, context, SCHED_PRIO_NORMAL);
@@ -1358,6 +1368,7 @@ struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio)
         return result_error(ENOMEM);
 
     task->proc = p;
+    task->td_user = true;
 
     /* The leader is the first thread of the process; mark joinable so
      * pthread_join on the leader's TID has well-defined semantics. Process exit
@@ -1485,6 +1496,7 @@ i32 sched_create_user_thread(struct proc *p,
     }
 
     task->proc = p;
+    task->td_user = true;
     task->td_tf.sepc = (u64) u_entry;
     task->td_tf.sp = (u64) stack_top_va;
     task->td_tf.a0 = (u64) u_arg;
@@ -1887,6 +1899,19 @@ void sched_note_wakeup(struct sched_task *task)
     if (!task)
         return;
     task->td_wakeup_ticks = time_rdtime();
+}
+
+bool sched_end_if_detached(struct sched_task *td, bool to_user)
+{
+    /* A user thread without a process was detached by its process's exit, which
+     * sets the TERMINATING the thread's own state writes can overwrite.
+     */
+    if (!td || !to_user || td->td_in_syscall || !td->td_user ||
+        __atomic_load_n(&td->proc, __ATOMIC_RELAXED))
+        return false;
+    if (td->state != TD_STATE_TERMINATING)
+        sched_set_task_state(td, TD_STATE_TERMINATING);
+    return true;
 }
 
 void sched_wake_ready(struct sched_task *task)

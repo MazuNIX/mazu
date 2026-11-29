@@ -875,7 +875,9 @@ i64 futex_unlock_pi(ptr uaddr)
  */
 #define ROBUST_LIST_LIMIT 2048
 
-static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
+static void futex_handle_robust_entry(struct proc *p,
+                                      ptr entry,
+                                      i32 futex_offset)
 {
     /* Checked pointer arithmetic: reject overflow/underflow before computing
      * the futex address. A corrupted user list could craft entry + offset to
@@ -901,8 +903,11 @@ static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
     if ((uptr) futex_addr & (sizeof(u32) - 1))
         return;
 
-    /* Validate the futex address before touching it. */
-    if (!user_addr_writable(futex_addr, sizeof(u32)))
+    /* Validate the futex address before touching it, against the dying
+     * process's own slot: this can run on behalf of another process, as when a
+     * SIGKILL sender ends it, and that process's memory is off limits.
+     */
+    if (!user_addr_writable_proc(p, futex_addr, sizeof(u32)))
         return;
 
     u32 idx = futex_hash(futex_addr);
@@ -912,7 +917,7 @@ static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
     u64 flags = spin_lock_irqsave(&b->lock);
 
     u32 prev = 0;
-    i64 prev_rc = copy_from_user(&prev, futex_addr, sizeof(prev));
+    i64 prev_rc = copy_from_user_proc(p, &prev, futex_addr, sizeof(prev));
     if (prev_rc < 0)
         prev = 0;
     struct futex_pi_state *st = futex_pi_state_get_locked(b, futex_addr, false);
@@ -927,7 +932,7 @@ static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
     }
 
     u32 val = FUTEX_OWNER_DIED;
-    i64 rc = copy_to_user(futex_addr, &val, sizeof(val));
+    i64 rc = copy_to_user_proc(p, futex_addr, &val, sizeof(val));
     if (rc < 0) {
         spin_unlock_irqrestore(&b->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
@@ -939,6 +944,14 @@ static void futex_handle_robust_entry(ptr entry, i32 futex_offset)
     futex_pi_refresh_owner_chain(old_owner);
 
     futex_wake(futex_addr, 1);
+}
+
+/* Whether td still belongs to p: once proc_exit detaches td, p's slot may be
+ * reaped and handed to a new process, so the walk must stop touching it.
+ */
+static bool futex_robust_owner_is(struct sched_task *td, const struct proc *p)
+{
+    return __atomic_load_n(&td->proc, __ATOMIC_ACQUIRE) == p;
 }
 
 /* Walk one thread's robust list and unlock its orphaned futexes, then clear
@@ -957,6 +970,7 @@ void futex_exit_robust_list_task(struct sched_task *td)
 
     /* Snapshot under proc_table_lock against concurrent writers. */
     u64 lflags = proc_table_lock_irqsave();
+    struct proc *p = td->proc;
     head = td->td_robust_list_head;
     offset = td->td_robust_futex_offset;
     pending = td->td_robust_pending;
@@ -966,9 +980,17 @@ void futex_exit_robust_list_task(struct sched_task *td)
     td->td_robust_pending = 0;
     proc_table_unlock_irqrestore(lflags);
 
+    /* A thread its process already detached has no address space left to walk:
+     * its slot may belong to a new process. A thread walking its own list in
+     * pthread_exit can be detached by a concurrent proc_exit mid-walk, so the
+     * owner is checked again before each entry, not only here.
+     */
+    if (!p)
+        return;
+
     /* Handle the pending entry first (may not be in the list). */
-    if (pending != 0)
-        futex_handle_robust_entry(pending, offset);
+    if (pending != 0 && futex_robust_owner_is(td, p))
+        futex_handle_robust_entry(p, pending, offset);
 
     if (head == 0)
         return;
@@ -979,15 +1001,18 @@ void futex_exit_robust_list_task(struct sched_task *td)
      */
     ptr entry = head;
     for (u32 i = 0; i < ROBUST_LIST_LIMIT; i++) {
+        if (!futex_robust_owner_is(td, p))
+            break;
+
         /* Read the next pointer from user space. */
         ptr next;
-        i64 rc = copy_from_user(&next, entry, sizeof(next));
+        i64 rc = copy_from_user_proc(p, &next, entry, sizeof(next));
         if (rc < 0)
             break;
 
         /* Process this entry (skip if it was already handled as pending). */
         if (entry != head && entry != pending)
-            futex_handle_robust_entry(entry, offset);
+            futex_handle_robust_entry(p, entry, offset);
 
         entry = next;
 

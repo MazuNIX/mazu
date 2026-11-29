@@ -11,6 +11,7 @@
 #include <mazu/cap.h>
 #include <mazu/critical.h>
 #include <mazu/eventlog.h>
+#include <mazu/ipi.h>
 #include <mazu/kvalloc.h>
 #include <mazu/paging.h>
 #include <mazu/print.h>
@@ -23,7 +24,6 @@
 #include "../lockdep.h"
 #include "../sched/waitqueue.h"
 #include "../sync/futex.h"
-#include "../sync/sync_handle.h"
 #include "../timer/posix_timer.h"
 static struct proc proc_table[PROC_MAX];
 spinlock_t proc_table_lock = SPINLOCK_INITIALIZER;
@@ -38,14 +38,6 @@ static sz proc_slot(struct proc *p)
 {
     DEBUG_ASSERT(p >= &proc_table[0] && p < &proc_table[PROC_MAX]);
     return (sz) (p - proc_table);
-}
-
-static bool proc_child_matches_parent(const struct proc *child,
-                                      const struct proc *parent)
-{
-    return child && parent && child != parent &&
-           child->parent_pid == parent->pid &&
-           child->parent_generation == parent->generation;
 }
 
 static vaddr_t proc_thread_stack_top(const struct proc *p, u8 slot)
@@ -137,6 +129,60 @@ static u16 proc_alloc_pid_locked(void)
     return 0;
 }
 
+/* Open a write section on p's VMA table: take vma_lock with interrupts off and
+ * bump vma_seq, so a lock-free reader that overlaps the change retries.
+ */
+static u64 proc_vma_write_begin(struct proc *p)
+{
+    u64 flags = spin_lock_irqsave(&p->vma_lock);
+    seqcount_write_begin(&p->vma_seq);
+    return flags;
+}
+
+static void proc_vma_write_end(struct proc *p, u64 flags)
+{
+    seqcount_write_end(&p->vma_seq);
+    spin_unlock_irqrestore(&p->vma_lock, flags);
+}
+
+/* Store one VMA entry field by field. Readers load the same fields without the
+ * lock, so every access is atomic; vma_seq tells them when to retry.
+ */
+static void proc_vma_store(struct vma *v,
+                           vaddr_t base,
+                           sz len,
+                           u16 perms,
+                           bool active)
+{
+    __atomic_store_n(&v->base, base, __ATOMIC_RELAXED);
+    __atomic_store_n(&v->len, len, __ATOMIC_RELAXED);
+    __atomic_store_n(&v->perms, perms, __ATOMIC_RELAXED);
+    __atomic_store_n(&v->active, active, __ATOMIC_RELAXED);
+}
+
+/* Zero a free slot for reuse. A thread still on the old process may read the
+ * VMA fields without a lock, so reset those with atomic stores inside a vma_seq
+ * write section, keeping the count going up so that reader retries, and memset
+ * only the rest of the slot. Hold vma_lock throughout, and leave it out of the
+ * memset, so a VMA writer still on the old process cannot overlap the reset.
+ */
+static void proc_reset_locked(struct proc *p)
+{
+    const sz lo = offsetof(struct proc, vma_lock);
+    const sz hi =
+        offsetof(struct proc, vma_cache_write) + sizeof(p->vma_cache_write);
+
+    u64 flags = proc_vma_write_begin(p);
+    memset(p, 0, lo);
+    memset((byte *) p + hi, 0, sizeof(*p) - hi);
+    __atomic_store_n(&p->n_vmas, 0, __ATOMIC_RELAXED);
+    for (sz i = 0; i < PROC_VMA_MAX; i++)
+        proc_vma_store(&p->vmas[i], 0, 0, 0, false);
+    __atomic_store_n(&p->vma_cache_read, PROC_VMA_MAX, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->vma_cache_write, PROC_VMA_MAX, __ATOMIC_RELAXED);
+    proc_vma_write_end(p, flags);
+}
+
 static void proc_free_locked(struct proc *p)
 {
     MAGIC_CHECK(p, PROC_MAGIC);
@@ -147,7 +193,9 @@ static void proc_free_locked(struct proc *p)
 
     cap_space_teardown(p);
 
-    p->n_vmas = 0;
+    u64 vflags = proc_vma_write_begin(p);
+    __atomic_store_n(&p->n_vmas, 0, __ATOMIC_RELAXED);
+    proc_vma_write_end(p, vflags);
     p->generation++;
     p->magic = 0xDEADDEADU; /* poison for use-after-free detection */
     p->state = PROC_STATE_FREE;
@@ -193,19 +241,19 @@ struct proc *proc_alloc(void)
         if (proc_table[i].state == PROC_STATE_FREE) {
             struct proc *p = &proc_table[i];
             u32 gen = p->generation;
+
             u16 pid = proc_alloc_pid_locked();
             if (pid == 0) {
                 proc_table_unlock_irqrestore(flags);
                 return NULL;
             }
-            memset(p, 0, sizeof(*p));
+
+            proc_reset_locked(p);
             p->generation = gen;
             p->magic = PROC_MAGIC;
             p->pid = pid;
             p->state = PROC_STATE_EMBRYO;
             p->leader_idx = PROC_THREAD_MAX;
-            p->vma_cache_read = PROC_VMA_MAX;
-            p->vma_cache_write = PROC_VMA_MAX;
             p->watchdog_heartbeat_ms = time_current_ms().ms;
             p->fd_lock = (spinlock_t) SPINLOCK_INITIALIZER;
             p->sig_lock = (spinlock_t) SPINLOCK_INITIALIZER;
@@ -330,7 +378,8 @@ void proc_detach_task(struct proc *p, struct sched_task *td)
                     }
                 }
             }
-            td->proc = NULL;
+            /* Release: lock-free readers (uaccess, the trap path) load it. */
+            __atomic_store_n(&td->proc, NULL, __ATOMIC_RELEASE);
             return;
         }
     }
@@ -405,12 +454,33 @@ void proc_close_fd(struct proc *p, i32 fd)
     (void) cap_close_fd(p, fd);
 }
 
+/* The table slot of p's live parent, matched by pid and generation, or PROC_MAX
+ * if it has none. Caller holds proc_table_lock.
+ */
+static sz proc_parent_slot_locked(const struct proc *p)
+{
+    for (sz i = 0; i < PROC_MAX; i++) {
+        if (proc_table[i].state != PROC_STATE_FREE &&
+            proc_child_matches_parent(p, &proc_table[i]))
+            return i;
+    }
+    return PROC_MAX;
+}
+
 void proc_free(struct proc *p)
 {
     assert(p);
     u64 flags = proc_table_lock_irqsave();
+    sz parent_slot = proc_parent_slot_locked(p);
     proc_free_locked(p);
     proc_table_unlock_irqrestore(flags);
+
+    /* A child freed without being reaped, such as one a failed spawn drops, may
+     * have been the parent's last: wake every waiter to look again, or they
+     * sleep on a parent with no children.
+     */
+    if (parent_slot < PROC_MAX)
+        wake_up(&child_wqs[parent_slot], I32_MAX);
 }
 
 struct proc *proc_find_locked(u16 pid)
@@ -420,6 +490,71 @@ struct proc *proc_find_locked(u16 pid)
             return &proc_table[i];
     }
     return NULL;
+}
+
+/* Whether src is dst or one of its ancestors. A parent chain is at most
+ * PROC_MAX long; the bound also stops a cycle that stale parent links could
+ * form. Caller holds proc_table_lock.
+ */
+static bool proc_is_ancestor_locked(const struct proc *src,
+                                    const struct proc *dst)
+{
+    const struct proc *cur = dst;
+    for (sz depth = 0; cur && depth <= PROC_MAX; depth++) {
+        if (cur == src)
+            return true;
+        sz slot = proc_parent_slot_locked(cur);
+        cur = slot < PROC_MAX ? &proc_table[slot] : NULL;
+    }
+    return false;
+}
+
+struct proc *proc_find_controllable_locked(const struct proc *src,
+                                           u16 pid,
+                                           u32 *generation,
+                                           i64 *err)
+{
+    struct proc *target = proc_find_locked(pid);
+    if (!target) {
+        *err = -(i64) ESRCH;
+        return NULL;
+    }
+
+    /* A child sys_spawn is still building is not there yet. The child itself
+     * may already run before sys_spawn clears the flag, and may act on itself.
+     */
+    if (target != src &&
+        (target->state == PROC_STATE_EMBRYO || target->spawning)) {
+        *err = -(i64) ESRCH;
+        return NULL;
+    }
+    /* A NULL src is the kernel, which may control any process. */
+    if (src && !proc_is_ancestor_locked(src, target)) {
+        *err = -(i64) EPERM;
+        return NULL;
+    }
+
+    if (generation)
+        *generation = target->generation;
+    return target;
+}
+
+void proc_spawn_begin(struct proc *p)
+{
+    assert(p);
+    u64 flags = proc_table_lock_irqsave();
+    DEBUG_ASSERT(p->state == PROC_STATE_EMBRYO);
+    p->spawning = true;
+    proc_table_unlock_irqrestore(flags);
+}
+
+void proc_spawn_end(struct proc *p, u32 generation)
+{
+    assert(p);
+    u64 flags = proc_table_lock_irqsave();
+    if (p->generation == generation)
+        p->spawning = false;
+    proc_table_unlock_irqrestore(flags);
 }
 
 struct proc *proc_find(u16 pid)
@@ -484,19 +619,6 @@ sz proc_collect_descendants_locked(struct proc *root,
     return count;
 }
 
-sz proc_collect_descendants(struct proc *root,
-                            u32 root_generation,
-                            struct proc **out,
-                            u32 *out_generations,
-                            sz max)
-{
-    u64 flags = proc_table_lock_irqsave();
-    sz count = proc_collect_descendants_locked(root, root_generation, out,
-                                               out_generations, max);
-    proc_table_unlock_irqrestore(flags);
-    return count;
-}
-
 void proc_for_each(proc_iter_cb_t cb, void *ctx)
 {
     u64 flags = proc_table_lock_irqsave();
@@ -507,14 +629,18 @@ void proc_for_each(proc_iter_cb_t cb, void *ctx)
     proc_table_unlock_irqrestore(flags);
 }
 
-static bool has_zombie_child_locked(struct proc *parent)
+/* The first zombie that is parent's child by pid and generation, or NULL. After
+ * pid reuse a pid match alone can be another parent's child.
+ */
+static struct proc *find_zombie_child_locked(struct proc *parent)
 {
     for (sz i = 0; i < PROC_MAX; i++) {
         if (proc_table[i].state == PROC_STATE_ZOMBIE &&
+            !proc_table[i].wait_claimed &&
             proc_child_matches_parent(&proc_table[i], parent))
-            return true;
+            return &proc_table[i];
     }
-    return false;
+    return NULL;
 }
 
 /* Check if parent has any non-FREE child (any state including ZOMBIE). */
@@ -534,59 +660,92 @@ static bool proc_child_wait_ready(struct proc *parent)
 {
     u64 flags = proc_table_lock_irqsave();
     bool ready =
-        has_zombie_child_locked(parent) || !has_any_child_locked(parent);
+        find_zombie_child_locked(parent) || !has_any_child_locked(parent);
     proc_table_unlock_irqrestore(flags);
     return ready;
 }
 
-void proc_notify_parent(struct proc *child)
+i32 proc_wait_child_commit(struct proc *parent,
+                           proc_wait_commit_fn commit,
+                           void *ctx,
+                           u16 *out_pid,
+                           i32 *out_code)
 {
-    assert(child);
-    sz wake_slot = PROC_MAX; /* sentinel: no slot found */
-    u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_table[i].pid == child->parent_pid &&
-            proc_table[i].generation == child->parent_generation) {
-            wake_slot = i;
-            break;
-        }
-    }
-    proc_table_unlock_irqrestore(flags);
+    assert(parent);
 
-    if (wake_slot < PROC_MAX)
-        wake_up(&child_wqs[wake_slot], 1);
+    for (;;) {
+        u64 flags = proc_table_lock_irqsave();
+        struct proc *z = find_zombie_child_locked(parent);
+        u16 pid = z ? z->pid : 0;
+        u32 generation = z ? z->generation : 0;
+        i32 code = z ? z->exit_code : 0;
+
+        /* Claim z while its status is delivered, so another waiter on the same
+         * parent neither delivers it too nor reaps it in between.
+         */
+        if (z)
+            z->wait_claimed = true;
+        bool has_any = has_any_child_locked(parent);
+        proc_table_unlock_irqrestore(flags);
+
+        if (!z && !has_any)
+            return -(i32) ECHILD;
+        if (!z) {
+            /* Wait for a child to become a zombie or for the last one to go,
+             * then look again.
+             */
+            wait_event(child_wqs[proc_slot(parent)],
+                       proc_child_wait_ready(parent));
+            continue;
+        }
+
+        /* Deliver before reaping: a delivery that fails keeps the zombie, so
+         * its status is not lost.
+         */
+        if (commit) {
+            i32 rc = commit(pid, code, ctx);
+            if (rc < 0) {
+                /* Release the claim, and pass the exit's single wakeup on so a
+                 * sibling waiter can reap the zombie that is left.
+                 */
+                flags = proc_table_lock_irqsave();
+                if (z->state == PROC_STATE_ZOMBIE &&
+                    z->generation == generation)
+                    z->wait_claimed = false;
+                proc_table_unlock_irqrestore(flags);
+                wake_up(&child_wqs[proc_slot(parent)], 1);
+                return rc;
+            }
+        }
+
+        /* Reap it if it is still this zombie; another thread may have reaped it
+         * meanwhile, and then this one looks again.
+         */
+        flags = proc_table_lock_irqsave();
+        bool reaped = z->state == PROC_STATE_ZOMBIE && z->pid == pid &&
+                      z->generation == generation &&
+                      proc_child_matches_parent(z, parent);
+        if (reaped)
+            proc_free_locked(z);
+        has_any = has_any_child_locked(parent);
+        proc_table_unlock_irqrestore(flags);
+        if (!reaped)
+            continue;
+
+        /* A child's exit wakes one waiter. Reaping the last child changes every
+         * other waiter's answer to ECHILD, so wake them all.
+         */
+        if (!has_any)
+            wake_up(&child_wqs[proc_slot(parent)], I32_MAX);
+        *out_pid = pid;
+        *out_code = code;
+        return 0;
+    }
 }
 
 i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code)
 {
-    assert(parent);
-
-    /* Fast path: check for existing zombie or no children at all. */
-    u64 flags = proc_table_lock_irqsave();
-    bool has_zombie = has_zombie_child_locked(parent);
-    bool has_any = has_any_child_locked(parent);
-    proc_table_unlock_irqrestore(flags);
-    if (!has_zombie && !has_any)
-        return -(i32) ECHILD;
-
-    /* Block until a child becomes zombie. */
-    wait_event(child_wqs[proc_slot(parent)], proc_child_wait_ready(parent));
-
-    /* Find and reap the first zombie child. */
-    flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state == PROC_STATE_ZOMBIE &&
-            proc_table[i].parent_pid == parent->pid) {
-            *out_pid = proc_table[i].pid;
-            *out_code = proc_table[i].exit_code;
-            proc_free_locked(&proc_table[i]);
-            proc_table_unlock_irqrestore(flags);
-            return 0;
-        }
-    }
-    proc_table_unlock_irqrestore(flags);
-    return -(i32) ECHILD;
+    return proc_wait_child_commit(parent, NULL, NULL, out_pid, out_code);
 }
 
 struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)
@@ -678,21 +837,6 @@ void proc_free_user_pages(struct proc *p)
     p->n_user_pages = 0;
 }
 
-bool proc_is_missing_or_zombie(u16 pid)
-{
-    bool result = true;
-    u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_table[i].pid == pid) {
-            result = proc_table[i].state == PROC_STATE_ZOMBIE;
-            break;
-        }
-    }
-    proc_table_unlock_irqrestore(flags);
-    return result;
-}
-
 i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms)
 {
     assert(p);
@@ -700,37 +844,144 @@ i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms)
         return -(i32) EINVAL;
     if ((uptr) base + (uptr) len < (uptr) base)
         return -(i32) EINVAL;
-    if (p->n_vmas >= PROC_VMA_MAX)
-        return -(i32) ENOMEM;
-    struct vma *v = &p->vmas[p->n_vmas++];
-    v->base = base;
-    v->len = len;
-    v->perms = perms;
-    v->active = true;
-    return 0;
+    u64 flags = proc_vma_write_begin(p);
+    i32 rc = 0;
+    sz n = p->n_vmas;
+    if (n >= PROC_VMA_MAX) {
+        rc = -(i32) ENOMEM;
+    } else {
+        proc_vma_store(&p->vmas[n], base, len, perms, true);
+        __atomic_store_n(&p->n_vmas, n + 1, __ATOMIC_RELAXED);
+    }
+    proc_vma_write_end(p, flags);
+    return rc;
 }
 
 bool proc_remove_vma(struct proc *p, vaddr_t base, sz len)
 {
     assert(p);
-    for (sz i = 0; i < p->n_vmas; i++) {
+    u64 flags = proc_vma_write_begin(p);
+    bool removed = false;
+    sz n = p->n_vmas;
+    for (sz i = 0; i < n; i++) {
         struct vma *v = &p->vmas[i];
         if (!v->active || v->base != base || v->len != len)
             continue;
 
-        p->n_vmas--;
-        p->vmas[i] = p->vmas[p->n_vmas];
-        memset(&p->vmas[p->n_vmas], 0, sizeof(p->vmas[p->n_vmas]));
-        p->vma_cache_read = PROC_VMA_MAX;
-        p->vma_cache_write = PROC_VMA_MAX;
-        return true;
+        /* Swap-delete: move the last entry into slot i. */
+        const struct vma *last = &p->vmas[n - 1];
+        proc_vma_store(v, last->base, last->len, last->perms, last->active);
+        proc_vma_store(&p->vmas[n - 1], 0, 0, 0, false);
+        __atomic_store_n(&p->n_vmas, n - 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&p->vma_cache_read, PROC_VMA_MAX, __ATOMIC_RELAXED);
+        __atomic_store_n(&p->vma_cache_write, PROC_VMA_MAX, __ATOMIC_RELAXED);
+        removed = true;
+        break;
     }
-    return false;
+    proc_vma_write_end(p, flags);
+    return removed;
 }
 
 bool proc_vma_contains(struct proc *p, ptr addr, sz len)
 {
     return proc_vma_check_access(p, addr, len, 0);
+}
+
+/* Whether VMA i of p covers [uaddr, uend) with required_perms; *covers says
+ * whether it covers the range at all. Fields are read atomically, as writers
+ * change them under the seqcount.
+ */
+static bool proc_vma_entry_allows(const struct proc *p,
+                                  sz i,
+                                  uptr uaddr,
+                                  uptr uend,
+                                  u16 required_perms,
+                                  bool *covers)
+{
+    const struct vma *v = &p->vmas[i];
+    *covers = false;
+    if (!__atomic_load_n(&v->active, __ATOMIC_RELAXED))
+        return false;
+    uptr vbase = (uptr) __atomic_load_n(&v->base, __ATOMIC_RELAXED);
+    uptr vend = vbase + (uptr) __atomic_load_n(&v->len, __ATOMIC_RELAXED);
+    if (uaddr < vbase || uend > vend)
+        return false;
+    *covers = true;
+    u16 perms = __atomic_load_n(&v->perms, __ATOMIC_RELAXED);
+    return !required_perms || (perms & required_perms) == required_perms;
+}
+
+/* One pass over p's VMAs: the cached index first, then every entry.
+ *
+ * Returns the verdict and sets *hit to the covering index, or PROC_VMA_MAX;
+ * *empty says whether the table had no entries.
+ */
+static bool proc_vma_scan(const struct proc *p,
+                          uptr uaddr,
+                          uptr uend,
+                          u16 required_perms,
+                          u8 cache,
+                          u8 *hit,
+                          bool *empty)
+{
+    sz n = __atomic_load_n(&p->n_vmas, __ATOMIC_RELAXED);
+    if (n > PROC_VMA_MAX)
+        n = PROC_VMA_MAX; /* a torn read; the seq check discards the pass */
+    *empty = n == 0;
+    *hit = PROC_VMA_MAX;
+    bool covers;
+    if (cache < n) {
+        bool ok = proc_vma_entry_allows(p, cache, uaddr, uend, required_perms,
+                                        &covers);
+        if (covers) {
+            *hit = cache;
+            return ok;
+        }
+    }
+    for (sz i = 0; i < n; i++) {
+        bool ok =
+            proc_vma_entry_allows(p, i, uaddr, uend, required_perms, &covers);
+        if (covers) {
+            *hit = (u8) i;
+            return ok;
+        }
+    }
+    return false;
+}
+
+/* Run one consistent pass for [addr, addr+len); *empty reports an empty table
+ * read in that same pass.
+ */
+static bool proc_vma_check_snapshot(struct proc *p,
+                                    ptr addr,
+                                    sz len,
+                                    u16 required_perms,
+                                    bool *empty)
+{
+    uptr uaddr = (uptr) addr;
+    uptr uend = uaddr + (uptr) len;
+    *empty = false;
+    if (uend < uaddr)
+        return false; /* overflow */
+
+    u8 *cache = (required_perms & VMA_PERM_WRITE) ? &p->vma_cache_write
+                                                  : &p->vma_cache_read;
+    u32 seq;
+    bool ok;
+    u8 hit;
+    do {
+        seq = seqcount_read_begin(&p->vma_seq);
+        ok = proc_vma_scan(p, uaddr, uend, required_perms,
+                           __atomic_load_n(cache, __ATOMIC_RELAXED), &hit,
+                           empty);
+    } while (seqcount_read_retry(&p->vma_seq, seq));
+
+    /* Store only a change, so repeated hits do not keep dirtying the line other
+     * harts read.
+     */
+    if (ok && __atomic_load_n(cache, __ATOMIC_RELAXED) != hit)
+        __atomic_store_n(cache, hit, __ATOMIC_RELAXED);
+    return ok;
 }
 
 bool proc_vma_check_access(struct proc *p, ptr addr, sz len, u16 required_perms)
@@ -739,48 +990,17 @@ bool proc_vma_check_access(struct proc *p, ptr addr, sz len, u16 required_perms)
         return false;
     if (len == 0)
         return true; /* zero-length access is always valid */
+    bool empty;
+    return proc_vma_check_snapshot(p, addr, len, required_perms, &empty);
+}
 
-    uptr uaddr = (uptr) addr;
-    uptr uend = uaddr + (uptr) len;
-    if (uend < uaddr)
-        return false; /* overflow */
-
-    u8 *cache = NULL;
-    if (required_perms & VMA_PERM_WRITE)
-        cache = &p->vma_cache_write;
-    else
-        cache = &p->vma_cache_read;
-
-    if (*cache < p->n_vmas) {
-        struct vma *v = &p->vmas[*cache];
-        if (v->active) {
-            uptr vbase = (uptr) v->base;
-            uptr vend = vbase + (uptr) v->len;
-            if (uaddr >= vbase && uend <= vend) {
-                if (!required_perms ||
-                    (v->perms & required_perms) == required_perms)
-                    return true;
-                return false;
-            }
-        }
-    }
-
-    for (sz i = 0; i < p->n_vmas; i++) {
-        struct vma *v = &p->vmas[i];
-        if (!v->active)
-            continue;
-        uptr vbase = (uptr) v->base;
-        uptr vend = vbase + (uptr) v->len;
-        if (uaddr >= vbase && uend <= vend) {
-            if (required_perms && (v->perms & required_perms) != required_perms)
-                return false;
-            *cache = (u8) i;
-            return true;
-        }
-    }
-
-    *cache = PROC_VMA_MAX;
-    return false;
+bool proc_vma_check_user(struct proc *p, ptr addr, sz len, u16 required_perms)
+{
+    if (!p || len == 0)
+        return true;
+    bool empty;
+    bool ok = proc_vma_check_snapshot(p, addr, len, required_perms, &empty);
+    return ok || empty;
 }
 
 void proc_reparent_children(struct proc *parent)
@@ -833,10 +1053,28 @@ void proc_reparent_children(struct proc *parent)
      * Done outside proc_table_lock for lock ordering.
      */
     if (need_wake_init && init_slot < PROC_MAX)
-        wake_up(&child_wqs[init_slot], 1);
+        wake_up(&child_wqs[init_slot], I32_MAX);
 }
 
+static void proc_exit_impl(struct proc *p,
+                           bool check_generation,
+                           u32 generation,
+                           i32 exit_code);
+
 void proc_exit(struct proc *p, i32 exit_code)
+{
+    proc_exit_impl(p, false, 0, exit_code);
+}
+
+void proc_exit_generation(struct proc *p, u32 generation, i32 exit_code)
+{
+    proc_exit_impl(p, true, generation, exit_code);
+}
+
+static void proc_exit_impl(struct proc *p,
+                           bool check_generation,
+                           u32 generation,
+                           i32 exit_code)
 {
     if (!p)
         return;
@@ -848,9 +1086,10 @@ void proc_exit(struct proc *p, i32 exit_code)
      */
     {
         u64 flags = proc_table_lock_irqsave();
-        bool already_exiting = p->magic != PROC_MAGIC ||
-                               p->state == PROC_STATE_ZOMBIE ||
-                               p->state == PROC_STATE_FREE || p->is_exiting;
+        bool already_exiting =
+            p->magic != PROC_MAGIC || p->state == PROC_STATE_ZOMBIE ||
+            p->state == PROC_STATE_FREE || p->state == PROC_STATE_EMBRYO ||
+            p->is_exiting || (check_generation && p->generation != generation);
         if (already_exiting) {
             proc_table_unlock_irqrestore(flags);
             return;
@@ -860,7 +1099,7 @@ void proc_exit(struct proc *p, i32 exit_code)
          * caller (SIGKILL racing with sys_exit, or two threads calling exit
          * concurrently) cannot pass this guard and double-execute
          * futex_exit_robust_list / posix_timer_teardown_proc /
-         * sync_handle_teardown_proc.
+         * cap_space_teardown.
          */
         p->is_exiting = true;
         proc_table_unlock_irqrestore(flags);
@@ -874,16 +1113,28 @@ void proc_exit(struct proc *p, i32 exit_code)
      */
     futex_exit_robust_list(p);
 
-    /* Tear down armed POSIX timers before detaching the task link. Prevents the
-     * timer expiry callback from signaling a dead process.
+    /* Disarm this process's POSIX timers before detaching the task link, so the
+     * expiry callback cannot signal a dead process.
      */
     posix_timer_teardown_proc(p);
 
-    /* Release sync handles owned by this process. */
-    sync_handle_teardown_proc(p);
-
     /* Reparent children before going zombie. */
     proc_reparent_children(p);
+
+    /* Drop every capability now rather than at reap, and close the cap space.
+     * Each object's refcount then decides its lifetime: an fd passed to another
+     * process, or an object a sibling's in-flight syscall still pins, stays,
+     * and the rest go. Closing fds here also gives a child's pipe its EOF
+     * before the parent waits for it. Only the close and revoke step needs
+     * proc_table_lock, to keep each grantee from being reaped and its slot
+     * reused while its fd lock is held; the drop step needs p's fd lock alone.
+     * The reap's own teardown then returns at once.
+     */
+    u64 tflags = proc_table_lock_irqsave();
+    bool closed_now = cap_space_close_locked(p);
+    proc_table_unlock_irqrestore(tflags);
+    if (closed_now)
+        cap_space_drop_all(p);
 
     /* Determine parent status, detach task link, and transition to ZOMBIE under
      * a single lock hold to avoid TOCTOU and data races.
@@ -891,19 +1142,37 @@ void proc_exit(struct proc *p, i32 exit_code)
     sz parent_slot = PROC_MAX;
     u64 flags = proc_table_lock_irqsave();
 
-    /* Snapshot every attached task BEFORE detaching so the TD_STATE_TERMINATING
-     * transition can run outside the proc table lock. Detach order: clear
-     * tasks[] under lock, then walk the snapshot to terminate each. The
-     * terminating call must run without proc_table_lock because the scheduler's
-     * cleanup path may also reach for that lock indirectly.
+    /* Settle every other thread of p before detaching it, while proc_table_lock
+     * keeps it attached: once detached, a thread's trap path ends it on its way
+     * back to U-mode and the scheduler frees it, so p's exit must not touch it
+     * after the detach. A thread that already exited but was never joined is
+     * claimed here (EXITED -> REAPED, the same claim the join syscall makes)
+     * and reaped after the unlock; nobody else frees it then. For the others
+     * only the hart to IPI is noted, so one running user code traps soon.
+     * Detachment is the order to end: the TERMINATING a store here would set
+     * can be overwritten by the thread's own state writes.
      */
-    struct sched_task *terminating[PROC_THREAD_MAX];
-    u8 n_terminating = 0;
+    struct sched_task *self = sched_current_task();
+    struct sched_task *reap[PROC_THREAD_MAX];
+    u32 kick_cpus[PROC_THREAD_MAX];
+    u8 n_reap = 0;
+    u8 n_kick = 0;
     for (u8 i = 0; i < PROC_THREAD_MAX; i++) {
         struct sched_task *t = p->tasks[i];
         if (!t)
             continue;
-        terminating[n_terminating++] = t;
+        if (t != self) {
+            u8 prev = (u8) TD_JOIN_EXITED;
+            if (__atomic_compare_exchange_n(
+                    (u8 *) &t->td_join_state, &prev, (u8) TD_JOIN_REAPED, false,
+                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                reap[n_reap++] = t;
+            } else if (__atomic_load_n(&t->td_on_cpu, __ATOMIC_ACQUIRE)) {
+                u32 cpu = __atomic_load_n(&t->td_last_cpu, __ATOMIC_RELAXED);
+                if (cpu < MAX_CPUS)
+                    kick_cpus[n_kick++] = cpu;
+            }
+        }
         proc_detach_task(p, t);
     }
     for (sz i = 0; i < PROC_MAX; i++) {
@@ -923,39 +1192,15 @@ void proc_exit(struct proc *p, i32 exit_code)
         proc_free_locked(p); /* orphan: auto-reap immediately */
     proc_table_unlock_irqrestore(flags);
 
-    /* Terminate every thread that was attached. The leader's caller usually
-     * transitions itself separately (sys_exit / signal_deliver SIG_DFL kill
-     * path); secondary threads need their state flipped here so the scheduler
-     * stops dispatching them.
-     *
-     * EXITED-but-unreaped joinable threads need explicit reaping:
-     * sched_destroy_dead_task previously skipped kvalloc_free pending a future
-     * SYS_THREAD_JOIN, but with the proc gone no join will arrive. The same
-     * atomic EXITED -> REAPED claim used by the join syscall guarantees no race
-     * against a concurrent sys_thread_join, eliminating any double-free window.
-     */
-    struct sched_task *self = sched_current_task();
-    for (u8 i = 0; i < n_terminating; i++) {
-        struct sched_task *t = terminating[i];
-        if (t == self)
-            continue;
-        u8 prev = (u8) TD_JOIN_EXITED;
-        u8 next = (u8) TD_JOIN_REAPED;
-        if (__atomic_compare_exchange_n((u8 *) &t->td_join_state, &prev, next,
-                                        false, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_RELAXED)) {
-            sched_reap_user_thread(t);
-            continue;
-        }
-        if (t->state != TD_STATE_TERMINATING)
-            sched_set_task_state(t, TD_STATE_TERMINATING);
-    }
+    for (u8 i = 0; i < n_reap; i++)
+        sched_reap_user_thread(reap[i]);
+    for (u8 i = 0; i < n_kick; i++)
+        ipi_send(kick_cpus[i], IPI_SCHED);
 
     /* p->thread_event_wq is on the proc slot, which has been freed and may
      * already have been recycled by another CPU when auto_reaped is true. Skip
-     * the wake in that case: all of this proc's threads are in the
-     * terminating[] snapshot we just walked, so there's no remaining in-process
-     * joiner that could be waiting on this wq.
+     * the wake in that case: every thread of this proc was detached above, so
+     * no in-process joiner can be waiting on this wq.
      */
     if (!auto_reaped)
         wake_up(&p->thread_event_wq, I32_MAX);
@@ -963,20 +1208,6 @@ void proc_exit(struct proc *p, i32 exit_code)
     /* Wake parent outside the lock to respect lock ordering. */
     if (parent_slot < PROC_MAX)
         wake_up(&child_wqs[parent_slot], 1);
-}
-
-sz proc_count_children(u16 parent_pid)
-{
-    sz count = 0;
-    u64 flags = proc_table_lock_irqsave();
-    for (sz i = 0; i < PROC_MAX; i++) {
-        if (proc_table[i].state != PROC_STATE_FREE &&
-            proc_table[i].pid != parent_pid &&
-            proc_table[i].parent_pid == parent_pid)
-            count++;
-    }
-    proc_table_unlock_irqrestore(flags);
-    return count;
 }
 
 #include __INC_TEST(proc)

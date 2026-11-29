@@ -206,6 +206,11 @@ struct sched_task {
     bool must_not_exit; /* if true, returning from callback triggers panic */
 
     struct proc *proc; /* owning user process, or NULL for kernel tasks */
+    /* Created as a thread of a user process. Stays set after the process
+     * detaches it at exit, which leaves proc NULL: such a task is not a kernel
+     * task and gets no user access at all.
+     */
+    bool td_user;
     struct sched_domain *domain; /* CPU budget domain, or NULL (unlimited) */
 
     struct list_head sleep_list;
@@ -382,6 +387,14 @@ struct result sched_create_task_prio(sched_callback_func_t callback,
                                      void *context,
                                      u8 prio);
 
+/* Like sched_create_task_prio, but pinned to hart cpu, which must be online;
+ * EINVAL otherwise. Neither placement nor load balancing moves it.
+ */
+struct result sched_create_task_pinned(sched_callback_func_t callback,
+                                       void *context,
+                                       u8 prio,
+                                       u32 cpu);
+
 /* Create a new task at SCHED_PRIO_NORMAL (default). */
 struct result sched_create_task(sched_callback_func_t callback, void *context);
 
@@ -403,6 +416,13 @@ struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
  * mapped). The user stack pages are mapped by this function.
  */
 struct result sched_create_user_task(struct proc *p, ptr entry, u8 prio);
+
+/* On the way back to U-mode (from_user and not inside a syscall), end td if it
+ * is a user thread its process's exit has detached.
+ *
+ * Returns whether td is now TERMINATING.
+ */
+bool sched_end_if_detached(struct sched_task *td, bool to_user);
 
 /* Create an additional user thread inside an existing process for
  * pthread_create. The caller passes the user-mode entry point and a single

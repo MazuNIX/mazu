@@ -62,7 +62,9 @@ i64 posix_timer_getoverrun_idx(u16 object_index);
 
 struct posix_timer *posix_timer_ptr(u16 object_index);
 
-/* Delete all timers owned by a process.  Called during process teardown. */
+/* Disarm every timer a process owns. Called from proc_exit before its caps are
+ * dropped; the caps decide when each timer is freed.
+ */
 void posix_timer_teardown_proc(struct proc *p);
 
 #endif /* MAZU_POSIX_TIMER_H */

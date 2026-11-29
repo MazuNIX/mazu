@@ -16,6 +16,7 @@
 #include <mazu/cap.h>
 #include <mazu/error.h>
 #include <mazu/paging.h>
+#include <mazu/seqcount.h>
 #include <mazu/spinlock.h>
 #include <mazu/uaccess.h>
 #include <mazu/vfs.h>
@@ -145,8 +146,21 @@ struct proc {
 
     sz cwd_len;
     sz n_user_pages;
+
+    /* vmas[0..n_vmas) change only under vma_lock, inside a vma_seq write
+     * section. proc_vma_check_access reads them without the lock and retries
+     * when vma_seq moved under it; both sides access the fields atomically.
+     * vma_lock is a leaf: it may be taken under proc_table_lock, and nothing is
+     * taken while it is held, so it has no lockdep level. Every field read
+     * without the lock lies in vma_seq..vma_cache_write, which proc_alloc
+     * resets with atomic stores rather than its memset.
+     */
+    spinlock_t vma_lock;
+    seqcount_t vma_seq;
     sz n_vmas;
     struct vma vmas[PROC_VMA_MAX];
+    u8 vma_cache_read;
+    u8 vma_cache_write;
     struct {
         paddr_t paddr;
         vaddr_t vaddr;
@@ -154,17 +168,27 @@ struct proc {
     struct cap_space cap_space;
     u32 magic;
     u32 generation;
-    u8 vma_cache_read;
-    u8 vma_cache_write;
     enum proc_state state;
 
     /* Single-shot guard for proc_exit so a race between sys_exit and a
      * SIGKILL-driven exit on the same proc cannot double-execute the teardown
-     * (futex_exit_robust_list, posix_timer_teardown_proc,
-     * sync_handle_teardown_proc). Set under proc_table_lock; cleared implicitly
-     * by proc_alloc's memset on slot reuse.
+     * (futex_exit_robust_list, posix_timer_teardown_proc, cap_space_teardown).
+     * Set under proc_table_lock; cleared implicitly by proc_alloc's memset on
+     * slot reuse.
      */
     bool is_exiting;
+
+    /* Set by sys_spawn until the child's first task is created and enqueued.
+     * The child is RUNNING by then, but still under construction, so it does
+     * not take signals yet. Cleared under proc_table_lock.
+     */
+    bool spawning;
+
+    /* Set while a waiter delivers this zombie's status, so other waiters on the
+     * parent skip it. Cleared if the delivery fails; proc_alloc clears it on
+     * slot reuse. Under proc_table_lock.
+     */
+    bool wait_claimed;
     i32 exit_code;
 
     /* Per-process syscall whitelist. 0 = unrestricted. Two u64 words cover
@@ -283,8 +307,22 @@ struct proc *proc_find(u16 pid);
 /* Look up a process by PID.  Caller must hold proc_table_lock. */
 struct proc *proc_find_locked(u16 pid);
 
+/* Look pid up for src to control: signal it, change its scheduling, or hand it
+ * a capability. src may control itself and its descendants, followed through
+ * parent pid and generation; a NULL src is the kernel and may control any
+ * process. A child sys_spawn is still building counts as missing until it is
+ * done, except to itself.
+ *
+ * Returns the process, with its generation in *generation if that is not NULL,
+ * or NULL with *err set to ESRCH or EPERM. Caller holds proc_table_lock.
+ */
+struct proc *proc_find_controllable_locked(const struct proc *src,
+                                           u16 pid,
+                                           u32 *generation,
+                                           i64 *err);
+
 /* Snapshot the live descendant tree rooted at root/root_generation. Includes
- * root itself when still live.
+ * root itself when still live. Caller holds proc_table_lock.
  *
  * Returns the number of entries written to out/out_generations (up to max).
  */
@@ -293,11 +331,47 @@ sz proc_collect_descendants_locked(struct proc *root,
                                    struct proc **out,
                                    u32 *out_generations,
                                    sz max);
-sz proc_collect_descendants(struct proc *root,
-                            u32 root_generation,
-                            struct proc **out,
-                            u32 *out_generations,
-                            sz max);
+
+/* Whether p exists as a process: past EMBRYO and not yet a ZOMBIE. Caller holds
+ * proc_table_lock.
+ */
+static inline bool proc_is_built(const struct proc *p)
+{
+    return p->state != PROC_STATE_FREE && p->state != PROC_STATE_ZOMBIE &&
+           p->state != PROC_STATE_EMBRYO;
+}
+
+/* Whether p is built, sys_spawn is done with it, and its exit has not begun, so
+ * acting on it has an effect. Caller holds proc_table_lock.
+ */
+static inline bool proc_is_live(const struct proc *p)
+{
+    return proc_is_built(p) && !p->spawning && !p->is_exiting;
+}
+
+/* Mark p, fresh from proc_alloc and still EMBRYO, as under construction. The
+ * flag is set under proc_table_lock, so a signaler that later sees p RUNNING
+ * also sees it spawning.
+ */
+void proc_spawn_begin(struct proc *p);
+
+/* p's first task is enqueued: let other processes signal it, hand it a
+ * capability, or change its scheduling. The child may already have run, exited,
+ * and been reaped, and its slot reused, so this clears the flag only while p is
+ * still the incarnation with this generation.
+ */
+void proc_spawn_end(struct proc *p, u32 generation);
+
+/* Whether child is parent's child: its recorded parent pid and generation both
+ * match, so a reused pid alone does not count.
+ */
+static inline bool proc_child_matches_parent(const struct proc *child,
+                                             const struct proc *parent)
+{
+    return child && parent && child != parent &&
+           child->parent_pid == parent->pid &&
+           child->parent_generation == parent->generation;
+}
 
 /* Iterate all active processes, calling cb for each. */
 typedef void (*proc_iter_cb_t)(struct proc *p, void *ctx);
@@ -329,20 +403,38 @@ bool proc_vma_check_access(struct proc *p,
                            sz len,
                            u16 required_perms);
 
+/* proc_vma_check_access for a user access check: a process with no VMAs yet
+ * (kernel-loaded and mock processes) passes, and that emptiness is read in the
+ * same snapshot as the VMAs themselves.
+ */
+bool proc_vma_check_user(struct proc *p, ptr addr, sz len, u16 required_perms);
+
 /* Transition a process to a new state with validity checking. DEBUG_ASSERT
  * fires on invalid transitions (e.g., FREE -> ZOMBIE).
  */
 void proc_set_state(struct proc *p, enum proc_state new_state);
 
+/* Delivers a picked zombie's pid and exit code before it is reaped, outside
+ * proc_table_lock, so it may copy to user space. A negative errno keeps the
+ * zombie for a later wait and is returned from proc_wait_child_commit.
+ */
+typedef i32 (*proc_wait_commit_fn)(u16 pid, i32 code, void *ctx);
+
 /* Block the calling task until a child of 'parent' enters ZOMBIE state. On
  * success, *out_pid receives the child's PID and *out_code receives the child's
- * exit code. The zombie is reaped (transitioned to FREE).
- * Returns 0 on success, -ECHILD if the process has no children.
+ * exit code. The zombie is reaped (transitioned to FREE) only after commit, if
+ * not NULL, accepts it.
+ * Returns 0 on success, -ECHILD if the process has no children, or commit's
+ * error.
  */
-i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code);
+i32 proc_wait_child_commit(struct proc *parent,
+                           proc_wait_commit_fn commit,
+                           void *ctx,
+                           u16 *out_pid,
+                           i32 *out_code);
 
-/* Wake the parent's child_wq (called when a child enters ZOMBIE). */
-void proc_notify_parent(struct proc *child);
+/* proc_wait_child_commit with nothing to deliver. */
+i32 proc_wait_child(struct proc *parent, u16 *out_pid, i32 *out_code);
 
 /* Load a flat binary into process memory at USER_CODE_BASE. */
 __must_check struct result proc_load_flat(struct proc *p,
@@ -351,9 +443,6 @@ __must_check struct result proc_load_flat(struct proc *p,
 /* Load an ELF binary, mapping PT_LOAD segments at their vaddr. */
 __must_check struct result proc_load_elf(struct proc *p,
                                          struct byte_view binary);
-
-/* Return true if pid is absent from the process table or already ZOMBIE. */
-bool proc_is_missing_or_zombie(u16 pid);
 
 /* Reparent all live children of 'parent' to PID 1 (init). If PID 1 is missing,
  * zombie children are auto-reaped. Must be called before the parent transitions
@@ -366,9 +455,9 @@ void proc_reparent_children(struct proc *parent);
  */
 void proc_exit(struct proc *p, i32 exit_code);
 
-/* Count the number of children (any state != FREE) of a given parent PID.
- * Acquires proc_table_lock internally.
+/* proc_exit, but only if p is still the incarnation with this generation: a
+ * caller that looked p up earlier must not end a process that reused the slot.
  */
-sz proc_count_children(u16 parent_pid);
+void proc_exit_generation(struct proc *p, u32 generation, i32 exit_code);
 
 #endif /* MAZU_PROC_H */
