@@ -90,14 +90,30 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size)
             u32 next_generation = mq_pool[i].generation + 1;
             if (next_generation == 0)
                 next_generation = 1;
-            mqueue_init_one(&mq_pool[i]);
-            mq_pool[i].in_use = true;
-            mq_pool[i].owner = owner;
-            mq_pool[i].owner_gen = owner ? owner->generation : 0;
-            mq_pool[i].generation = next_generation;
-            mq_pool[i].max_msgs = max_msgs;
-            mq_pool[i].max_msg_size = max_msg_size;
-            mq_pool[i].refcount = 1;
+
+            /* Set the new incarnation up under the slot's own lock, and never
+             * reinitialize that lock: a waiter the last destroy woke may still
+             * be about to take it, and finds the new generation under it. The
+             * pool is static, so a never-used lock is already zero, unlocked.
+             * The lists are empty or never initialized here, since destroy
+             * unlinked every waiter.
+             */
+            struct mqueue *mq = &mq_pool[i];
+            lockdep_acquire(LOCK_LEVEL_WAITQ);
+            u64 qflags = spin_lock_irqsave(&mq->lock);
+            list_init(&mq->msgs);
+            list_init(&mq->send_waitq);
+            list_init(&mq->recv_waitq);
+            mq->msg_count = 0;
+            mq->in_use = true;
+            mq->owner = owner;
+            mq->owner_gen = owner ? owner->generation : 0;
+            mq->generation = next_generation;
+            mq->max_msgs = max_msgs;
+            mq->max_msg_size = max_msg_size;
+            mq->refcount = 1;
+            spin_unlock_irqrestore(&mq->lock, qflags);
+            lockdep_release(LOCK_LEVEL_WAITQ);
             spin_unlock_irqrestore(&mq_global_lock, flags);
             return i;
         }
@@ -272,13 +288,19 @@ i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority)
     u64 flags = spin_lock_irqsave(&mq->lock);
     u32 generation = mq->generation;
 
-    /* Block until space available, queue closed, or signal pending. */
-    while (mq->msg_count >= mq->max_msgs) {
+    /* Block until space available, queue closed, or signal pending. Check the
+     * queue first on every pass, including the last: mqueue_destroy_locked
+     * zeroes msg_count before waking senders, so "room" after a wake can mean
+     * the queue is gone.
+     */
+    for (;;) {
         if (!mq->in_use || mq->generation != generation) {
             spin_unlock_irqrestore(&mq->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             return -(i32) EBADF;
         }
+        if (mq->msg_count < mq->max_msgs)
+            break;
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
             spin_unlock_irqrestore(&mq->lock, flags);
@@ -348,6 +370,12 @@ i32 mqueue_trysend(i32 handle, const void *msg, sz len, u32 priority)
 
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&mq->lock);
+    /* A close between mqueue_get and the lock leaves an empty, freed queue. */
+    if (!mq->in_use) {
+        spin_unlock_irqrestore(&mq->lock, flags);
+        lockdep_release(LOCK_LEVEL_WAITQ);
+        return -(i32) EBADF;
+    }
     if (mq->msg_count >= mq->max_msgs) {
         spin_unlock_irqrestore(&mq->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);
@@ -578,13 +606,18 @@ i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
     u64 flags = spin_lock_irqsave(&mq->lock);
     u32 generation = mq->generation;
 
-    /* Block until message available, queue closed, or signal pending. */
-    while (list_empty(&mq->msgs)) {
+    /* Block until message available, queue closed, or signal pending. Check the
+     * queue first on every pass, including the last: a destroy, reopen, and
+     * send while this receiver was waking leaves the next owner's message.
+     */
+    for (;;) {
         if (!mq->in_use || mq->generation != generation) {
             spin_unlock_irqrestore(&mq->lock, flags);
             lockdep_release(LOCK_LEVEL_WAITQ);
             return -(i32) EBADF;
         }
+        if (!list_empty(&mq->msgs))
+            break;
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
             spin_unlock_irqrestore(&mq->lock, flags);
@@ -636,6 +669,12 @@ i32 mqueue_tryreceive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
 
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     u64 flags = spin_lock_irqsave(&mq->lock);
+    /* A close between mqueue_get and the lock leaves an empty, freed queue. */
+    if (!mq->in_use) {
+        spin_unlock_irqrestore(&mq->lock, flags);
+        lockdep_release(LOCK_LEVEL_WAITQ);
+        return -(i32) EBADF;
+    }
     if (list_empty(&mq->msgs)) {
         spin_unlock_irqrestore(&mq->lock, flags);
         lockdep_release(LOCK_LEVEL_WAITQ);

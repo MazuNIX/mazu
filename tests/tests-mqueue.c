@@ -180,3 +180,58 @@ static i32 test_mq_close_invalid(void)
     return 0;
 }
 DEFINE_SELFTEST(mq_close_invalid, test_mq_close_invalid);
+
+/* A sender blocked on a full queue must fail with EBADF when the queue is
+ * closed under it. mqueue_destroy_locked zeroes msg_count before waking the
+ * sender, so it used to leave its wait loop and enqueue into the freed queue.
+ */
+static volatile i32 mq_close_send_handle;
+static volatile bool mq_close_send_started;
+static volatile bool mq_close_send_done;
+static volatile i32 mq_close_send_rc;
+
+static void mq_close_blocked_sender(void *ctx __unused)
+{
+    u8 val = 7;
+    __atomic_store_n(&mq_close_send_started, true, __ATOMIC_RELEASE);
+    mq_close_send_rc = mqueue_send((i32) mq_close_send_handle, &val, 1, 0);
+    __atomic_store_n(&mq_close_send_done, true, __ATOMIC_RELEASE);
+}
+
+static i32 test_mq_close_wakes_blocked_sender(void)
+{
+    i32 h = mqueue_open(NULL, 1, 8);
+    SELFTEST_ASSERT(h >= 0, 1);
+    u8 val = 1;
+    SELFTEST_ASSERT(mqueue_send(h, &val, 1, 0) == 0, 2); /* now full */
+
+    mq_close_send_handle = h;
+    mq_close_send_started = false;
+    mq_close_send_done = false;
+    mq_close_send_rc = 0;
+    struct result r = sched_create_task(mq_close_blocked_sender, NULL);
+    SELFTEST_ASSERT(!r.is_error, 3);
+    SELFTEST_ASSERT(!selftest_poll_flag(&mq_close_send_started, 40, 50), 4);
+
+    /* Close only once the sender is queued, or it could reach mqueue_send after
+     * the close and get EBADF from the handle check instead.
+     */
+    bool queued = false;
+    for (i32 i = 0; i < 100 && !queued; i++) {
+        u64 f = spin_lock_irqsave(&mq_pool[h].lock);
+        queued = !list_empty(&mq_pool[h].send_waitq);
+        spin_unlock_irqrestore(&mq_pool[h].lock, f);
+        if (!queued)
+            sleep_ms(time_ms_new(10));
+    }
+    SELFTEST_ASSERT(queued, 5);
+
+    SELFTEST_ASSERT(mqueue_close(h) == 0, 6);
+    SELFTEST_ASSERT(!selftest_poll_flag(&mq_close_send_done, 40, 50), 7);
+    SELFTEST_ASSERT(mq_close_send_rc == -(i32) EBADF, 8);
+    for (i32 i = 0; i < MQ_MAX_MSGS; i++)
+        SELFTEST_ASSERT(!msg_pool[h][i].in_use, 9);
+    return 0;
+}
+DEFINE_SELFTEST(mq_close_wakes_blocked_sender,
+                test_mq_close_wakes_blocked_sender);
