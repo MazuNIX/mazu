@@ -219,18 +219,23 @@ struct proc *proc_alloc(void)
             struct proc *p = &proc_table[i];
             u32 gen = p->generation;
 
-            /* Keep vma_seq counting up across reuse, so a reader still on the
-             * old process never sees the count it started from again.
-             */
-            seqcount_t vma_seq = p->vma_seq;
             u16 pid = proc_alloc_pid_locked();
             if (pid == 0) {
                 proc_table_unlock_irqrestore(flags);
                 return NULL;
             }
+
+            /* The reset below rewrites the VMA table, so do it inside a vma_seq
+             * write section and keep the count going up across the memset: a
+             * reader still on the old process retries instead of trusting a
+             * table that changed under it.
+             */
+            seqcount_write_begin(&p->vma_seq);
+            seqcount_t vma_seq = p->vma_seq;
             memset(p, 0, sizeof(*p));
             p->generation = gen;
             p->vma_seq = vma_seq;
+            seqcount_write_end(&p->vma_seq);
             p->magic = PROC_MAGIC;
             p->pid = pid;
             p->state = PROC_STATE_EMBRYO;
@@ -361,7 +366,8 @@ void proc_detach_task(struct proc *p, struct sched_task *td)
                     }
                 }
             }
-            td->proc = NULL;
+            /* Release: lock-free readers (uaccess, the trap path) load it. */
+            __atomic_store_n(&td->proc, NULL, __ATOMIC_RELEASE);
             return;
         }
     }
