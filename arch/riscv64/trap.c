@@ -690,14 +690,23 @@ struct trap_frame *trap_dispatch(struct trap_frame *tf)
         }
 
         /* If the fault came from user mode, kill the process instead of
-         * panicking the whole kernel.
+         * panicking the whole kernel. Read the process and its generation
+         * together: if a sibling's exit detaches td and the slot is reused, the
+         * generation check keeps this fault from ending the new owner.
          */
-        struct proc *fault_proc = td ? td->proc : NULL;
+        struct proc *fault_proc = NULL;
+        u32 fault_gen = 0;
+        if (td) {
+            u64 pflags = proc_table_lock_irqsave();
+            fault_proc = td->proc;
+            fault_gen = fault_proc ? fault_proc->generation : 0;
+            proc_table_unlock_irqrestore(pflags);
+        }
         if (td && trap_from_user(tf) && fault_proc) {
             klog_fault_event("user_page_fault", pc->cpuid, pid, tid, scause,
                              tf->sepc, tf->stval, tf->sstatus);
             trap_dump_diagnostic(active_tf, pc->cpuid, pid, tid);
-            proc_exit(fault_proc, -1);
+            proc_exit_generation(fault_proc, fault_gen, -1);
             sched_set_task_state(td, TD_STATE_TERMINATING);
         } else if (td && trap_from_user(tf) && td->td_user) {
             /* A thread its exiting process detached faulted on pages that exit
