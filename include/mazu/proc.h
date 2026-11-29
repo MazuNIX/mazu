@@ -151,12 +151,16 @@ struct proc {
      * section. proc_vma_check_access reads them without the lock and retries
      * when vma_seq moved under it; both sides access the fields atomically.
      * vma_lock is a leaf: it may be taken under proc_table_lock, and nothing is
-     * taken while it is held, so it has no lockdep level.
+     * taken while it is held, so it has no lockdep level. Every field read
+     * without the lock lies in vma_seq..vma_cache_write, which proc_alloc
+     * resets with atomic stores rather than its memset.
      */
     spinlock_t vma_lock;
     seqcount_t vma_seq;
     sz n_vmas;
     struct vma vmas[PROC_VMA_MAX];
+    u8 vma_cache_read;
+    u8 vma_cache_write;
     struct {
         paddr_t paddr;
         vaddr_t vaddr;
@@ -164,8 +168,6 @@ struct proc {
     struct cap_space cap_space;
     u32 magic;
     u32 generation;
-    u8 vma_cache_read;
-    u8 vma_cache_write;
     enum proc_state state;
 
     /* Single-shot guard for proc_exit so a race between sys_exit and a

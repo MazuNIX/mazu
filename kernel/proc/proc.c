@@ -160,6 +160,28 @@ static void proc_vma_store(struct vma *v,
     __atomic_store_n(&v->active, active, __ATOMIC_RELAXED);
 }
 
+/* Zero a free slot for reuse. A thread still on the old process may read the
+ * VMA fields without a lock, so reset those with atomic stores inside a vma_seq
+ * write section, keeping the count going up so that reader retries, and memset
+ * only the rest of the slot.
+ */
+static void proc_reset_locked(struct proc *p)
+{
+    const sz lo = offsetof(struct proc, vma_seq);
+    const sz hi =
+        offsetof(struct proc, vma_cache_write) + sizeof(p->vma_cache_write);
+
+    seqcount_write_begin(&p->vma_seq);
+    memset(p, 0, lo);
+    memset((byte *) p + hi, 0, sizeof(*p) - hi);
+    __atomic_store_n(&p->n_vmas, 0, __ATOMIC_RELAXED);
+    for (sz i = 0; i < PROC_VMA_MAX; i++)
+        proc_vma_store(&p->vmas[i], 0, 0, 0, false);
+    __atomic_store_n(&p->vma_cache_read, PROC_VMA_MAX, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->vma_cache_write, PROC_VMA_MAX, __ATOMIC_RELAXED);
+    seqcount_write_end(&p->vma_seq);
+}
+
 static void proc_free_locked(struct proc *p)
 {
     MAGIC_CHECK(p, PROC_MAGIC);
@@ -225,23 +247,12 @@ struct proc *proc_alloc(void)
                 return NULL;
             }
 
-            /* The reset below rewrites the VMA table, so do it inside a vma_seq
-             * write section and keep the count going up across the memset: a
-             * reader still on the old process retries instead of trusting a
-             * table that changed under it.
-             */
-            seqcount_write_begin(&p->vma_seq);
-            seqcount_t vma_seq = p->vma_seq;
-            memset(p, 0, sizeof(*p));
+            proc_reset_locked(p);
             p->generation = gen;
-            p->vma_seq = vma_seq;
-            seqcount_write_end(&p->vma_seq);
             p->magic = PROC_MAGIC;
             p->pid = pid;
             p->state = PROC_STATE_EMBRYO;
             p->leader_idx = PROC_THREAD_MAX;
-            p->vma_cache_read = PROC_VMA_MAX;
-            p->vma_cache_write = PROC_VMA_MAX;
             p->watchdog_heartbeat_ms = time_current_ms().ms;
             p->fd_lock = (spinlock_t) SPINLOCK_INITIALIZER;
             p->sig_lock = (spinlock_t) SPINLOCK_INITIALIZER;
