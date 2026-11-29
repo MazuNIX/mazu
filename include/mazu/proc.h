@@ -284,7 +284,7 @@ struct proc *proc_find(u16 pid);
 struct proc *proc_find_locked(u16 pid);
 
 /* Snapshot the live descendant tree rooted at root/root_generation. Includes
- * root itself when still live.
+ * root itself when still live. Caller holds proc_table_lock.
  *
  * Returns the number of entries written to out/out_generations (up to max).
  */
@@ -293,11 +293,6 @@ sz proc_collect_descendants_locked(struct proc *root,
                                    struct proc **out,
                                    u32 *out_generations,
                                    sz max);
-sz proc_collect_descendants(struct proc *root,
-                            u32 root_generation,
-                            struct proc **out,
-                            u32 *out_generations,
-                            sz max);
 
 /* Iterate all active processes, calling cb for each. */
 typedef void (*proc_iter_cb_t)(struct proc *p, void *ctx);

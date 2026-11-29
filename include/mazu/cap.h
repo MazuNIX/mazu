@@ -117,6 +117,12 @@ struct cap_space {
      * confused. Zero for slots that are not part of any outstanding delegation.
      */
     u64 delegate_epoch[CAP_SPACE_SLOTS];
+
+    /* Set under fd_lock by cap_space_teardown. Once set, no new capability may
+     * be minted here, whoever asks: a transfer from another process, spawn
+     * inheritance, or a sibling thread's own open. cap_space_init clears it.
+     */
+    bool closed;
 };
 
 /* Object-constructor return shape. Used by cap-system internal mint paths that
@@ -178,10 +184,17 @@ struct fd_pool_entry {
 void cap_init(void);
 void cap_space_init(struct proc *p);
 
-/* Drop every capability of p. proc_table_locked says whether the caller holds
- * proc_table_lock, which revoking delegates needs for its descendant scan.
+/* Tear p's cap space down in two steps. cap_space_close_locked closes it, so no
+ * capability can be minted into it again, and revokes p's delegations; the
+ * caller holds proc_table_lock, which the revocation needs to keep each
+ * grantee's slot from being reused. It returns false if the space was already
+ * closed, when there is nothing left to do. cap_space_drop_all then drops every
+ * remaining capability under p's fd lock alone. cap_space_teardown does both,
+ * with proc_table_lock held.
  */
-void cap_space_teardown(struct proc *p, bool proc_table_locked);
+bool cap_space_close_locked(struct proc *p);
+void cap_space_drop_all(struct proc *p);
+void cap_space_teardown(struct proc *p);
 
 u64 cap_make_handle(const struct cap_slot_view *slot);
 i64 cap_get_token(struct proc *p, i32 slot_idx, u8 expected_type);

@@ -144,7 +144,7 @@ static void proc_free_locked(struct proc *p)
 
     proc_free_user_pages(p);
 
-    cap_space_teardown(p, true);
+    cap_space_teardown(p);
 
     p->n_vmas = 0;
     p->generation++;
@@ -480,19 +480,6 @@ sz proc_collect_descendants_locked(struct proc *root,
             added = true;
         }
     }
-    return count;
-}
-
-sz proc_collect_descendants(struct proc *root,
-                            u32 root_generation,
-                            struct proc **out,
-                            u32 *out_generations,
-                            sz max)
-{
-    u64 flags = proc_table_lock_irqsave();
-    sz count = proc_collect_descendants_locked(root, root_generation, out,
-                                               out_generations, max);
-    proc_table_unlock_irqrestore(flags);
     return count;
 }
 
@@ -881,17 +868,20 @@ void proc_exit(struct proc *p, i32 exit_code)
     /* Reparent children before going zombie. */
     proc_reparent_children(p);
 
-    /* Drop every capability now rather than at reap. Each object's refcount
-     * then decides its lifetime: a sync object or timer whose capability was
-     * passed to another process stays, and the rest go. Before, exit freed this
-     * process's sync slots outright and the reap dropped their caps again,
-     * freeing whatever another process had since allocated in a reused slot.
-     * Closing fds here also gives a child's pipe its EOF before the parent
-     * waits for it. This takes the FD lock, so it runs before proc_table_lock;
-     * proc_free_locked repeats it for caps a still-running sibling thread opens
-     * meanwhile.
+    /* Drop every capability now rather than at reap, and close the cap space.
+     * Each object's refcount then decides its lifetime: an fd passed to another
+     * process, or an object a sibling's in-flight syscall still pins, stays,
+     * and the rest go. Closing fds here also gives a child's pipe its EOF
+     * before the parent waits for it. Only the close and revoke step needs
+     * proc_table_lock, to keep each grantee from being reaped and its slot
+     * reused while its fd lock is held; the drop step needs p's fd lock alone.
+     * The reap's own teardown then returns at once.
      */
-    cap_space_teardown(p, false);
+    u64 tflags = proc_table_lock_irqsave();
+    bool closed_now = cap_space_close_locked(p);
+    proc_table_unlock_irqrestore(tflags);
+    if (closed_now)
+        cap_space_drop_all(p);
 
     /* Determine parent status, detach task link, and transition to ZOMBIE under
      * a single lock hold to avoid TOCTOU and data races.

@@ -553,3 +553,54 @@ static i32 selftest_cap_fd_pool_dispose_race(void)
     return 0;
 }
 DEFINE_SELFTEST(cap_fd_pool_dispose_race, selftest_cap_fd_pool_dispose_race);
+
+/* cap_transfer into a process that has exited, or been reaped, is ESRCH and
+ * leaves the fd's pool refcount alone, and a torn-down cap space refuses every
+ * other mint too. Transfer used to mint into the zombie, and a reap between the
+ * pid lookup and the mint could mint into a FREE slot.
+ */
+static i32 selftest_cap_transfer_to_reaped_proc(void)
+{
+    struct proc *src = alloc_running_proc();
+    SELFTEST_ASSERT(src, 1);
+    struct proc *dst = p2_child_of(src);
+    SELFTEST_ASSERT(dst, 2);
+    u16 dst_pid = dst->pid;
+
+    struct pipe *pipe = pipe_alloc();
+    SELFTEST_ASSERT(pipe, 3);
+    SELFTEST_ASSERT(
+        cap_open_pipe(src, pipe, true, CAP_RIGHT_READ | CAP_RIGHT_GRANT, 3,
+                      true) == 3,
+        4);
+    pipe_close_write(pipe); /* only the read end is installed */
+    i64 token = cap_get_token(src, 3, CAP_TYPE_FD);
+    SELFTEST_ASSERT(token > 0, 5);
+    struct fd_pool_entry *e = fd_pool_entry(cap_slot_read(src, 3).object_index);
+    SELFTEST_ASSERT(e && e->refcount == 1, 6);
+
+    /* dst exits and stays a zombie, since src is its live parent. */
+    proc_exit(dst, 0);
+    SELFTEST_ASSERT(dst->state == PROC_STATE_ZOMBIE, 9);
+    SELFTEST_ASSERT(
+        cap_transfer(src, dst_pid, (u64) token, CAP_RIGHT_READ) == -(i64) ESRCH,
+        10);
+    SELFTEST_ASSERT(e->refcount == 1, 11);
+    /* A sibling thread's own open after the teardown is refused as well. */
+    SELFTEST_ASSERT(cap_open_console(dst, PROC_FD_STDOUT, CAP_RIGHT_WRITE, -1,
+                                     false) == -(i32) ESRCH,
+                    7);
+
+    /* After the reap the pid is gone. */
+    proc_free(dst);
+    SELFTEST_ASSERT(
+        cap_transfer(src, dst_pid, (u64) token, CAP_RIGHT_READ) == -(i64) ESRCH,
+        12);
+    SELFTEST_ASSERT(e->refcount == 1, 13);
+
+    proc_set_state(src, PROC_STATE_ZOMBIE);
+    proc_free(src); /* closes the read end and frees the pipe */
+    return 0;
+}
+DEFINE_SELFTEST(cap_transfer_to_reaped_proc,
+                selftest_cap_transfer_to_reaped_proc);
