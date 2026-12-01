@@ -80,14 +80,11 @@ static bool dns_qname_matches(const u8 *buf, sz len, sz off)
     if (off + MDNS_LABELS_LEN > len)
         return false;
     for (sz i = 0; i < MDNS_LABELS_LEN; i++) {
-        u8 wire = buf[off + i];
-
         /* Case-insensitive comparison for label characters (RFC 1034 §3.1).
          * mdns_labels[] is already lowercase so only the wire byte needs
          * folding.
          */
-        if (wire >= 'A' && wire <= 'Z')
-            wire = wire - 'A' + 'a';
+        u8 wire = (u8) ascii_lower((char) buf[off + i]);
         if (wire != mdns_labels[i])
             return false;
     }

@@ -382,6 +382,10 @@ test_negative_http() {
     check_raw_status "overflow Content-Length" "400" \
         "POST /api/shell/in?sid=1&tok=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999999999999999\r\n\r\ndata"
 
+    # 2b. A length that fits in u64 but not in the signed size type -> 400
+    check_raw_status "oversized Content-Length" "400" \
+        "POST /api/shell/in?sid=1&tok=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9223372036854775808\r\n\r\ndata"
+
     # 3. POST body exceeding WEB_SHELL_POST_BODY_MAX (4096) -> 413
     check_raw_status "POST body too large" "413" \
         "POST /api/shell/in?sid=1&tok=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5000\r\n\r\nshort"
@@ -596,9 +600,10 @@ test_etag_304() {
 
 test_stats_endpoint() {
     section_begin "stats endpoint"
-    check_status "GET /mazu-stats" "$BASE_URL/mazu-stats" 200
-    check_body_contains "/mazu-stats uptime-ms" "$BASE_URL/mazu-stats" '"uptime-ms"'
-    check_body_contains "/mazu-stats commit" "$BASE_URL/mazu-stats" '"commit"'
+    check_status "GET /mazu-stats is gone" "$BASE_URL/mazu-stats" 404
+    check_body_contains "/api/stats commit" "$BASE_URL/api/stats" '"commit"'
+    check_body_contains "/api/stats pool exhaustion" "$BASE_URL/api/stats" \
+        '"pool_exhaustion"'
     section_end
 }
 
@@ -653,7 +658,7 @@ test_shell_commands() {
     fi
 
     local cmds=("help" "ls" "ls /web" "cat /hello.txt" "mem" "ps" "netstat" "tcpstats")
-    local expects=("commands:" "web/" "shell.html" "Welcome to" "pages" "kernel tasks" "LISTEN" "uptime")
+    local expects=("commands:" "web/" "shell.html" "Welcome to" "pages" "kernel tasks" "LISTEN" "pool_exhaustion")
 
     for i in "${!cmds[@]}"; do
         local cmd="${cmds[$i]}"
@@ -709,7 +714,7 @@ test_keepalive() {
         codes=$(curl -s --max-time 8 \
             -o /dev/null -w '%{http_code} ' "$BASE_URL/" \
             -o /dev/null -w '%{http_code} ' "$BASE_URL/shell.html" \
-            -o /dev/null -w '%{http_code} ' "$BASE_URL/mazu-stats" 2>/dev/null) || true
+            -o /dev/null -w '%{http_code} ' "$BASE_URL/api/stats" 2>/dev/null) || true
         all_ok=true
         for c in $codes; do
             if [ "$c" != "200" ]; then

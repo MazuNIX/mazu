@@ -226,43 +226,51 @@ static bool signal_target_live_locked(const struct proc *p,
            (!check_generation || p->generation == generation);
 }
 
-static i32 signal_send_impl(struct proc *p,
-                            bool check_generation,
-                            u32 generation,
-                            i32 signo)
+/* Post signo to p: record it in the process-wide pending set (queued with
+ * *value for sigqueue) and nudge a thread to notice it, or end the process for
+ * SIGKILL.
+ *
+ * Returns 0, -EINVAL, or -EAGAIN when the signal's value queue is full; a
+ * target that is gone or exiting takes nothing and returns 0.
+ *
+ * Process-directed: the bit goes into the per-proc pending mask, not into any
+ * one thread's td_sig.pending. At return-to-user each thread folds proc_pending
+ * into its delivery view, so the signal survives the nudged thread exiting
+ * before delivery.
+ */
+static i32 signal_post(struct proc *p,
+                       bool check_generation,
+                       u32 generation,
+                       i32 signo,
+                       const u64 *value)
 {
     if (!p || !sig_valid(signo))
         return -(i32) EINVAL;
 
-    /* Process-directed: write the bit into the per-proc pending mask (not into
-     * any single thread's td_sig.pending). At return-to-user each thread folds
-     * proc_pending into its delivery view, so the signal survives the picked
-     * thread exiting before delivery.
-     *
-     * The picked target here is just for the wakeup hint -- if it has exited by
-     * the time anyone returns to user space, some other live thread will still
-     * observe the bit via signal_has_deliverable.
-     */
     bool need_kill = false;
-    bool delivered = false;
+    i32 rc = 0;
 
     u64 tflags = proc_table_lock_irqsave();
     u32 live_generation = p->generation;
     if (signal_target_live_locked(p, check_generation, generation)) {
         u64 sflags = proc_sig_lock_irqsave(p);
-        p->sig_state.proc_pending_plain |= sig_bit(signo);
-        sig_refresh_proc_pending_locked(&p->sig_state, signo);
+        if (!value)
+            p->sig_state.proc_pending_plain |= sig_bit(signo);
+        else if (!signal_value_queue_push_locked(&p->sig_state, signo, *value))
+            rc = -(i32) EAGAIN;
+        if (rc == 0)
+            sig_refresh_proc_pending_locked(&p->sig_state, signo);
         proc_sig_unlock_irqrestore(p, sflags);
-        delivered = true;
-        if (signo == SIGKILL)
-            need_kill = true;
-        else
-            signal_interrupt_task(signal_pick_wake_target_locked(p, signo));
+
+        /* The wake needs only proc_table_lock, which keeps p->tasks stable. */
+        if (rc == 0) {
+            if (signo == SIGKILL)
+                need_kill = true;
+            else
+                signal_interrupt_task(signal_pick_wake_target_locked(p, signo));
+        }
     }
     proc_table_unlock_irqrestore(tflags);
-
-    if (!delivered)
-        return 0;
 
     if (need_kill) {
         /* proc_exit is idempotent: it checks state under its own
@@ -271,67 +279,23 @@ static i32 signal_send_impl(struct proc *p,
          * this one exited on its own.
          */
         proc_exit_generation(p, live_generation, -SIGKILL);
-        return 0;
     }
-    return 0;
-}
-
-static i32 signal_queue_send_impl(struct proc *p,
-                                  bool check_generation,
-                                  u32 generation,
-                                  i32 signo,
-                                  u64 value)
-{
-    if (!p || !sig_valid(signo))
-        return -(i32) EINVAL;
-
-    bool need_kill = false;
-    bool delivered = false;
-    i32 rc = 0;
-
-    u64 tflags = proc_table_lock_irqsave();
-    u32 live_generation = p->generation;
-    if (signal_target_live_locked(p, check_generation, generation)) {
-        u64 sflags = proc_sig_lock_irqsave(p);
-        if (!signal_value_queue_push_locked(&p->sig_state, signo, value))
-            rc = -(i32) EAGAIN;
-        else {
-            sig_refresh_proc_pending_locked(&p->sig_state, signo);
-            delivered = true;
-            if (signo == SIGKILL)
-                need_kill = true;
-            else
-                signal_interrupt_task(signal_pick_wake_target_locked(p, signo));
-        }
-        proc_sig_unlock_irqrestore(p, sflags);
-    }
-    proc_table_unlock_irqrestore(tflags);
-
-    if (rc < 0)
-        return rc;
-    if (!delivered)
-        return 0;
-
-    if (need_kill) {
-        proc_exit_generation(p, live_generation, -SIGKILL);
-        return 0;
-    }
-    return 0;
+    return rc;
 }
 
 i32 signal_send(struct proc *p, i32 signo)
 {
-    return signal_send_impl(p, false, 0, signo);
+    return signal_post(p, false, 0, signo, NULL);
 }
 
 i32 signal_send_generation(struct proc *p, u32 generation, i32 signo)
 {
-    return signal_send_impl(p, true, generation, signo);
+    return signal_post(p, true, generation, signo, NULL);
 }
 
 i32 signal_queue_send(struct proc *p, i32 signo, u64 value)
 {
-    return signal_queue_send_impl(p, false, 0, signo, value);
+    return signal_post(p, false, 0, signo, &value);
 }
 
 i32 signal_queue_send_generation(struct proc *p,
@@ -339,7 +303,7 @@ i32 signal_queue_send_generation(struct proc *p,
                                  i32 signo,
                                  u64 value)
 {
-    return signal_queue_send_impl(p, true, generation, signo, value);
+    return signal_post(p, true, generation, signo, &value);
 }
 
 bool signal_claim_proc_pending_locked(struct proc *p,
@@ -406,24 +370,26 @@ struct signal_frame {
     i32 signo;
 };
 
+/* td's process, read under proc_table_lock so a concurrent exit cannot detach
+ * it mid-read, or NULL if it has none or its slot was already freed. The slot's
+ * memory stays valid (the table is static), but the process may still exit
+ * afterwards.
+ */
+static struct proc *td_proc_snapshot(const struct sched_task *td)
+{
+    u64 flags = proc_table_lock_irqsave();
+    struct proc *p = td->proc;
+    proc_table_unlock_irqrestore(flags);
+    return p && p->magic == PROC_MAGIC ? p : NULL;
+}
+
 bool signal_deliver(struct sched_task *td, struct trap_frame *tf)
 {
     if (!td)
         return false;
 
-    /* Snapshot td->proc under proc_table_lock so a concurrent proc_exit on
-     * another hart cannot detach the back-pointer mid-function. After the
-     * snapshot, the proc memory itself is stable (proc_table[] is statically
-     * allocated; only state and magic transition). Bail if magic was poisoned
-     * by proc_free.
-     */
-    struct proc *p;
-    {
-        u64 tflags = proc_table_lock_irqsave();
-        p = td->proc;
-        proc_table_unlock_irqrestore(tflags);
-    }
-    if (!p || p->magic != PROC_MAGIC)
+    struct proc *p = td_proc_snapshot(td);
+    if (!p)
         return false;
 
     u64 flags = proc_sig_lock_irqsave(p);
@@ -552,13 +518,8 @@ i32 signal_return(struct sched_task *td, struct trap_frame *tf)
 {
     if (!td)
         return -(i32) EPERM;
-    struct proc *p;
-    {
-        u64 tflags = proc_table_lock_irqsave();
-        p = td->proc;
-        proc_table_unlock_irqrestore(tflags);
-    }
-    if (!p || p->magic != PROC_MAGIC)
+    struct proc *p = td_proc_snapshot(td);
+    if (!p)
         return -(i32) EPERM;
 
     ptr frame_ptr = (ptr) tf->a0;
@@ -597,19 +558,9 @@ bool signal_handle_trampoline_fault(struct sched_task *td,
 {
     if (!td || !tf)
         return false;
-    struct proc *p;
-    {
-        u64 tflags = proc_table_lock_irqsave();
-        p = td->proc;
-        proc_table_unlock_irqrestore(tflags);
-    }
+    struct proc *p = td_proc_snapshot(td);
 
-    /* Defensive magic check: if proc_free poisoned the slot between the unlock
-     * and this read, va_stack_top inside signal_trampoline_pc would be stale.
-     * Matches the guards in signal_deliver / signal_return.
-     */
-    if (!p || p->magic != PROC_MAGIC ||
-        tf->sepc != (u64) signal_trampoline_pc(p))
+    if (!p || tf->sepc != (u64) signal_trampoline_pc(p))
         return false;
 
     tf->a0 = tf->sp;

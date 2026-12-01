@@ -387,17 +387,6 @@ static void cmd_mkdir(struct shell_session *sess, struct str path)
 }
 #endif /* CONFIG_RAMFS_WRITABLE */
 
-static void cmd_tcpstats(struct shell_session *sess)
-{
-    struct tcp_stats s = tcp_stats_get();
-    shell_writef(sess, STR("uptime:      %lu ms\n"), s.uptime.ms);
-    shell_writef(sess, STR("connections: %ld\n"), s.n_connections);
-    shell_writef(sess, STR("sbq-mem:     %ld bytes\n"), s.sbq_mem);
-    shell_writef(sess, STR("recv-mem:    %ld bytes\n"), s.recv_mem);
-    shell_writef(sess, STR("tx-bytes:    %ld\n"), s.bytes_tx);
-    shell_writef(sess, STR("rx-bytes:    %ld\n"), s.bytes_rx);
-}
-
 #if CONFIG_VIRTIO_BLK
 static void cmd_blkinfo(struct shell_session *sess)
 {
@@ -595,21 +584,16 @@ static void cmd_kill(struct shell_session *sess, struct str pid_str)
         return;
     }
 
-    /* Parse decimal PID with overflow check. */
-    u32 acc = 0;
-    for (sz i = 0; i < pid_str.len; i++) {
-        if (pid_str.dat[i] < '0' || pid_str.dat[i] > '9') {
-            shell_writef(sess, STR("kill: invalid pid \"%s\"\n"), pid_str);
-            return;
-        }
-        u32 digit = (u32) (pid_str.dat[i] - '0');
-        if (acc > (U16_MAX - digit) / 10) {
-            shell_writef(sess, STR("kill: pid out of range\n"));
-            return;
-        }
-        acc = acc * 10 + digit;
+    struct option_u64 parsed = str_parse_u64(pid_str);
+    if (parsed.is_none) {
+        shell_writef(sess, STR("kill: invalid pid \"%s\"\n"), pid_str);
+        return;
     }
-    u16 pid = (u16) acc;
+    if (option_u64_checked(parsed) > U16_MAX) {
+        shell_writef(sess, STR("kill: pid out of range\n"));
+        return;
+    }
+    u16 pid = (u16) option_u64_checked(parsed);
 
     /* End the process the way SIGKILL does, through proc_exit, which unwinds
      * robust futexes, timers, and capabilities. Only a live, fully spawned
@@ -679,7 +663,7 @@ void shell_exec(struct shell_session *sess, struct str cmd, struct arena tmp)
     } else if (str_is_equal(verb, STR("mem"))) {
         cmd_mem(sess);
     } else if (str_is_equal(verb, STR("tcpstats"))) {
-        cmd_tcpstats(sess);
+        cmd_cat(sess, STR("/net/tcp/stats"));
 #if CONFIG_VIRTIO_BLK
     } else if (str_is_equal(verb, STR("blkinfo"))) {
         cmd_blkinfo(sess);

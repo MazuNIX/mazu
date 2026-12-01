@@ -39,8 +39,8 @@ void json_emit_string(struct byte_buf *buf, struct str val)
             if ((u8) c < 0x20) {
                 /* Control character: emit \u00XX. */
                 char hex[6] = {'\\', 'u', '0', '0', 0, 0};
-                hex[4] = "0123456789abcdef"[(c >> 4) & 0xf];
-                hex[5] = "0123456789abcdef"[c & 0xf];
+                hex[4] = ASCII_HEX_DIGITS[(c >> 4) & 0xf];
+                hex[5] = ASCII_HEX_DIGITS[c & 0xf];
                 emit_raw(buf, hex, 6);
             } else {
                 emit_char(buf, c);

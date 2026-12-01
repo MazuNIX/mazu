@@ -200,6 +200,43 @@ static i64 sys_exit(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
+/* Write len bytes to a console or file descriptor, copying them in from user
+ * space through a bounded kernel buffer. A file is written from the offset it
+ * had when the request began, and the offset advances only if the whole request
+ * succeeds.
+ *
+ * Returns the bytes written, or the first error.
+ */
+static i64 fd_write_chunks(struct fd_pool_entry *entry, ptr ubuf, sz len)
+{
+    bool console = entry->kind == CAP_FD_KIND_CONSOLE;
+    sz base = console ? 0 : entry->offset;
+    char kbuf[256];
+    sz total = 0;
+    while (total < len) {
+        sz chunk = MIN(len - total, (sz) sizeof(kbuf));
+        i64 rc = copy_from_user(kbuf, ubuf + total, chunk);
+        if (rc < 0)
+            return rc;
+        if (console) {
+            print_str((struct str) {.dat = kbuf, .len = chunk});
+            total += chunk;
+            continue;
+        }
+        struct byte_view bv = byte_view_new(kbuf, chunk);
+        struct result_sz res = vfs_write(&entry->file, bv, base + total);
+        if (res.is_error)
+            return -(i64) res.code;
+        sz written = result_sz_checked(res);
+        if (written == 0)
+            break;
+        total += written;
+    }
+    if (!console)
+        entry->offset = base + total;
+    return (i64) total;
+}
+
 static i64 sys_write(struct trap_frame *tf, struct sched_task *td)
 {
     i32 fd = (i32) tf->a0;
@@ -250,51 +287,13 @@ static i64 sys_write(struct trap_frame *tf, struct sched_task *td)
     if (len > 4096)
         len = 4096;
 
-    if (entry->kind == CAP_FD_KIND_CONSOLE) {
-        if (entry->console_id != PROC_FD_STDOUT &&
-            entry->console_id != PROC_FD_STDERR) {
-            rc = -(i64) EBADF;
-            goto out;
-        }
-        char kbuf[256];
-        sz total = 0;
-        while (total < len) {
-            sz chunk = len - total;
-            if (chunk > (sz) sizeof(kbuf))
-                chunk = (sz) sizeof(kbuf);
-            rc = copy_from_user(kbuf, ubuf + total, chunk);
-            if (rc < 0)
-                goto out;
-            print_str((struct str) {.dat = kbuf, .len = chunk});
-            total += chunk;
-        }
-        rc = (i64) total;
+    if (entry->kind == CAP_FD_KIND_CONSOLE &&
+        entry->console_id != PROC_FD_STDOUT &&
+        entry->console_id != PROC_FD_STDERR) {
+        rc = -(i64) EBADF;
         goto out;
     }
-
-    char kbuf[256];
-    sz total = 0;
-    sz base_off = entry->offset;
-    while (total < len) {
-        sz chunk = len - total;
-        if (chunk > (sz) sizeof(kbuf))
-            chunk = (sz) sizeof(kbuf);
-        rc = copy_from_user(kbuf, ubuf + total, chunk);
-        if (rc < 0)
-            goto out;
-        struct byte_view bv = byte_view_new(kbuf, chunk);
-        struct result_sz wres = vfs_write(&entry->file, bv, base_off + total);
-        if (wres.is_error) {
-            rc = -(i64) wres.code;
-            goto out;
-        }
-        sz written = result_sz_checked(wres);
-        if (written == 0)
-            break;
-        total += written;
-    }
-    entry->offset = base_off + total;
-    rc = (i64) total;
+    rc = fd_write_chunks(entry, ubuf, len);
 out:
     cap_put_ref(&ref);
     return rc;

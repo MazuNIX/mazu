@@ -267,10 +267,9 @@ struct sched_task {
      * (pthread_sigmask). The signal-frame trampoline state is also per-thread
      * because each thread runs handlers on its own user stack, so process-wide
      * chain would corrupt with concurrent delivery once threads become real
-     * (PROC_THREAD_MAX > 1). The pending mask is per-thread to give the future
-     * thread-directed signal path (pthread_kill, SIGEV_THREAD_ID) somewhere to
-     * deposit its bit; today, signal_send walks tasks[] and ORs into elected
-     * thread's td_sig.pending.
+     * (PROC_THREAD_MAX > 1). The pending mask holds thread-directed signals
+     * (pthread_kill, SIGEV_THREAD_ID timers); process-directed ones (kill,
+     * sigqueue) are posted to proc->sig_state instead.
      *
      * Lifetime: zeroed on task creation. Read/written under proc->sig_lock (the
      * lock scope stays per-proc; the data lives per-task).

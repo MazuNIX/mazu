@@ -55,6 +55,59 @@ static inline bool str_is_equal(struct str a, struct str b)
     return !not_equal;
 }
 
+/* The hexadecimal digits, indexed by value. */
+#define ASCII_HEX_DIGITS "0123456789abcdef"
+
+/* Value of a hexadecimal digit of either case, or -1. */
+static inline i32 ascii_hex_value(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static inline char ascii_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char) (c + ('a' - 'A')) : c;
+}
+
+/* Equality ignoring ASCII case. */
+static inline bool str_eq_ci(struct str a, struct str b)
+{
+    if (a.len != b.len)
+        return false;
+    for (sz i = 0; i < a.len; i++) {
+        if (ascii_lower(a.dat[i]) != ascii_lower(b.dat[i]))
+            return false;
+    }
+    return true;
+}
+
+/* All of s as an unsigned decimal number: none if s is empty, holds anything
+ * but digits, or does not fit in 64 bits.
+ */
+static inline struct option_u64 str_parse_u64(struct str s)
+{
+    if (s.len <= 0)
+        return option_u64_none();
+
+    u64 v = 0;
+    for (sz i = 0; i < s.len; i++) {
+        char c = s.dat[i];
+        if (c < '0' || c > '9')
+            return option_u64_none();
+        u64 digit = (u64) (c - '0');
+        if (MUL_OVERFLOW(v, (u64) 10) || ADD_OVERFLOW(v * 10, digit))
+            return option_u64_none();
+        v = v * 10 + digit;
+    }
+    return option_u64_ok(v);
+}
+
 static inline bool str_has_prefix(struct str str, struct str prefix)
 {
     if (str.len < prefix.len)

@@ -285,6 +285,7 @@ void proc_detach_task(struct proc *p, struct sched_task *td);
 void proc_init(void);
 u64 proc_table_lock_irqsave(void);
 void proc_table_unlock_irqrestore(u64 flags);
+
 u64 proc_fd_lock_irqsave(struct proc *p);
 void proc_fd_unlock_irqrestore(struct proc *p, u64 flags);
 u64 proc_sig_lock_irqsave(struct proc *p);

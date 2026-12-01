@@ -775,6 +775,17 @@ struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)
     return result_ok();
 }
 
+/* Return an unmapped user page to kvalloc (identity-mapped, so the physical
+ * address converts back).
+ */
+static void proc_release_page(paddr_t paddr)
+{
+    struct result_vaddr_t va = phys_to_virt(paddr);
+    if (!va.is_error)
+        kvalloc_free(
+            byte_array_new((byte *) result_vaddr_t_checked(va), PAGE_SIZE));
+}
+
 bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
 {
     assert(p);
@@ -786,12 +797,8 @@ bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
          * shatter. If it ever fails, leak the page rather than free it while it
          * is still mapped.
          */
-        bool unmapped = !paging_unmap_page(vaddr).is_error;
-        struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
-        if (unmapped && !va.is_error) {
-            vaddr_t kva = result_vaddr_t_checked(va);
-            kvalloc_free(byte_array_new((byte *) kva, PAGE_SIZE));
-        }
+        if (!paging_unmap_page(vaddr).is_error)
+            proc_release_page(p->user_pages[i].paddr);
 
         p->n_user_pages--;
         p->user_pages[i] = p->user_pages[p->n_user_pages];
@@ -818,14 +825,8 @@ void proc_free_user_pages(struct proc *p)
     if (p->n_user_pages != 0) /* an empty or failed process mapped nothing */
         paging_flush_remote(0);
     for (sz i = 0; i < p->n_user_pages; i++) {
-        if (p->user_pages[i].paddr == 0)
-            continue;
-        /* Convert paddr back to vaddr for kvalloc_free (identity-mapped). */
-        struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
-        if (!va.is_error) {
-            vaddr_t kva = result_vaddr_t_checked(va);
-            kvalloc_free(byte_array_new((byte *) kva, PAGE_SIZE));
-        }
+        if (p->user_pages[i].paddr != 0)
+            proc_release_page(p->user_pages[i].paddr);
     }
     p->n_user_pages = 0;
 }

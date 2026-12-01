@@ -3,7 +3,7 @@
  * Host-native test runner for Mazu network stack unit tests.
  *
  * Compiles and runs on the build host (no QEMU). Tests exercise pure functions
- * extracted from kernel/net/tcp.c and user/net/web.c via the kernel header
+ * extracted from kernel/net/tcp.c and the string parsers via the kernel header
  * include chain with host-side stubs for arch primitives.
  *
  * Usage: make -C tests/host (or: make test-host from top level)
@@ -34,7 +34,11 @@ extern int test_parse_u64_max(void);
 extern int test_parse_u64_empty(void);
 extern int test_parse_u64_non_digit(void);
 extern int test_parse_u64_overflow(void);
-extern int test_parse_u64_leading_alpha(void);
+extern int test_str_eq_ci(void);
+extern int test_percent_decode_valid(void);
+extern int test_percent_decode_malformed(void);
+extern int test_percent_decode_separators(void);
+extern int test_percent_decode_capacity(void);
 
 #define TEST(f) {#f, f}
 
@@ -51,14 +55,18 @@ static struct test_case tests[] = {
     TEST(test_hash_range),
     TEST(test_hash_different_tuples),
 
-    /* HTTP integer parser */
+    /* String parsers */
     TEST(test_parse_u64_valid),
     TEST(test_parse_u64_zero),
     TEST(test_parse_u64_max),
     TEST(test_parse_u64_empty),
     TEST(test_parse_u64_non_digit),
     TEST(test_parse_u64_overflow),
-    TEST(test_parse_u64_leading_alpha),
+    TEST(test_str_eq_ci),
+    TEST(test_percent_decode_valid),
+    TEST(test_percent_decode_malformed),
+    TEST(test_percent_decode_separators),
+    TEST(test_percent_decode_capacity),
 };
 
 int main(void)
