@@ -66,7 +66,6 @@ struct vfs_ops {
     struct result (*create)(void *ctx, struct str path);
     struct result (*unlink)(void *ctx, struct str path);
     struct result (*mkdir)(void *ctx, struct str path);
-    struct result (*rmdir)(void *ctx, struct str path);
 };
 
 struct vfs_mount {

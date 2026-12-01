@@ -213,3 +213,4 @@ void klog_init(void)
 /* Self-tests */
 
 #include __INC_TEST(klog)
+#include __INC_TEST(eventlog)

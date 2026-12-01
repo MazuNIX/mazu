@@ -191,7 +191,6 @@ struct vfs_ops procfs_vfs_ops(void)
         .create = vfs_readonly_mutation,
         .unlink = vfs_readonly_mutation,
         .mkdir = vfs_readonly_mutation,
-        .rmdir = vfs_readonly_mutation,
     };
 }
 

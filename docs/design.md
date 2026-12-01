@@ -68,9 +68,11 @@ preemption off. Every trap exit drains `need_resched` via an atomic
 exchange. Priority levels dominate dispatch, and equal-priority peers
 rotate by bounded timer-driven quanta. EDF deadline scheduling with
 admission control and budget enforcement targets hard-deadline
-workloads. Mixed-criticality scheduling domains partition CPU time
-between high-criticality (control) and low-criticality (web/telemetry)
-task groups with automatic escalation and recovery.
+workloads. Mixed-criticality scheduling domains are meant to partition
+CPU time between high-criticality (control) and low-criticality
+(web/telemetry) task groups with escalation and recovery; the mechanism
+is built and tested, but nothing pairs domains yet, so it never acts in
+a running system (see below).
 
 ## Networking and real-time in the same kernel
 
@@ -133,3 +135,29 @@ use-after-free bugs while keeping the code readable enough for
 low-level maintenance. The ramfs (`kernel/fs/ramfs.c`) and the IP
 layer (`kernel/net/ip.c`) are representative examples; new code is
 expected to follow the same patterns.
+
+## APIs with no in-kernel caller
+
+These exported functions are kept on purpose although the running kernel
+never calls them:
+
+- Outbound TCP: `tcp_conn_connect` with `tcp_conn_is_connected`,
+  `tcp_conn_is_reset`, `tcp_conn_has_data`, and `tcp_conn_set_notify`
+  is the client side of the TCP API. No in-tree service originates
+  connections today.
+- Mixed criticality: `sched_mc_init_pair` is the only way to mark a
+  scheduling domain high-criticality, and no subsystem calls it, so the
+  escalation and recovery hooks in the scheduler find nothing to do.
+  Wiring it also needs the low-criticality domain's periodic refill to
+  respect an active escalation.
+- Path MTU: `pmtu_lookup` reads the cache that ICMP updates; TCP does
+  not consult it yet.
+- Test support: `ipi_send_broadcast`, `sched_create_task_pinned`,
+  `proc_find`, `proc_wait_child`, `signal_queue_send`, `vfs_unmount`,
+  `klog_drain`, `klog_has_data`, `cap_fd_has_rights`,
+  `cap_fd_is_seekable`, and `cap_fd_open_flags` are used by selftests.
+- Compiler support: `memmove` and the helpers in `lib/builtins.c`, such
+  as `__bswapdi2` and `__clzdi2`, may be called by code the compiler
+  generates.
+
+The linker drops all of these from an image that does not use them.

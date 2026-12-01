@@ -121,12 +121,6 @@ struct result_sz ram_fs_write(struct ram_fs_node *rfs_node,
 /* Remove a file from the filesystem. Returns EROFS on read-only nodes. */
 struct result ram_fs_unlink(struct ram_fs_node *root, struct str path);
 
-/* Remove an empty directory.
- *
- * Returns ENOTEMPTY if the directory has children.
- */
-struct result ram_fs_rmdir(struct ram_fs_node *root, struct str path);
-
 #endif
 
 #endif /* MAZU_RAMFS_H */

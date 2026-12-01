@@ -205,7 +205,6 @@ struct sched_task {
     struct sched_domain *domain; /* CPU budget domain, or NULL (unlimited) */
 
     struct list_head sleep_list;
-    struct list_head kres_list; /* per-task resource auto-cleanup chain */
     struct list_head
         pi_held_mutexes; /* PI mutexes currently held by this task */
     struct list_head

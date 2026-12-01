@@ -32,7 +32,7 @@ comparePointers:lib/selftest.c
 
 # Callback implementations must match vtable typedefs exactly; adding const
 # to parameters would break the function-pointer ABI.  This fires on every
-# wait_cleanup, syscall handler, kthread entry, VFS op, etc.
+# wait_cleanup, syscall handler, VFS op, etc.
 constParameterCallback
 
 # --- Kernel pointer-mutation patterns (global, justified) ---

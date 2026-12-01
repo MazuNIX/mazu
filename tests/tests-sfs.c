@@ -114,7 +114,7 @@ static i32 selftest_sfs_unlink(void)
 }
 DEFINE_SELFTEST(sfs_unlink, selftest_sfs_unlink);
 
-static i32 selftest_sfs_mkdir_rmdir(void)
+static i32 selftest_sfs_mkdir(void)
 {
     SFS_TEST_SETUP();
 
@@ -124,14 +124,9 @@ static i32 selftest_sfs_mkdir_rmdir(void)
     SELFTEST_ASSERT(!st.is_error, 2);
     SELFTEST_ASSERT(result_vfs_stat_checked(st).type == VFS_TYPE_DIR, 3);
 
-    SELFTEST_ASSERT(!ops.rmdir(fs, STR("subdir")).is_error, 4);
-
-    st = ops.stat(fs, STR("subdir"));
-    SELFTEST_ASSERT(st.is_error, 5);
-
     return 0;
 }
-DEFINE_SELFTEST(sfs_mkdir_rmdir, selftest_sfs_mkdir_rmdir);
+DEFINE_SELFTEST(sfs_mkdir, selftest_sfs_mkdir);
 
 static i32 selftest_sfs_fsck(void)
 {

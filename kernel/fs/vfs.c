@@ -91,12 +91,11 @@ struct result vfs_unmount(struct str path)
             continue;
         if (str_is_equal(vfs_mount_prefix(&mount_table[i]), path)) {
             mount_table[i].active = false;
-            pr_info(STR("VFS: unmounted %.*s\n"), (int) path.len, path.dat);
+            pr_info(STR("VFS: unmounted %s\n"), path);
             return result_ok();
         }
     }
-    pr_debug(STR("VFS: unmount failed: path not found %.*s\n"), (int) path.len,
-             path.dat);
+    pr_debug(STR("VFS: unmount failed: path not found %s\n"), path);
     return result_error(ENOENT);
 }
 
@@ -182,14 +181,13 @@ struct result_vfs_file vfs_open(struct str path)
     struct str rem;
     struct vfs_mount *m = vfs_route_mount(path, &rem);
     if (!m) {
-        pr_debug(STR("VFS: open failed: no mount found for path '%.*s'\n"),
-                 (int) path.len, path.dat);
+        pr_debug(STR("VFS: open failed: no mount found for path '%s'\n"), path);
         return result_vfs_file_error(ENOENT);
     }
 
     if (!m->ops.open) {
-        pr_debug(STR("VFS: open failed: mount '%.*s' has no open operation\n"),
-                 (int) path.len, path.dat);
+        pr_debug(STR("VFS: open failed: mount '%s' has no open operation\n"),
+                 path);
         return result_vfs_file_error(ENOSYS);
     }
 

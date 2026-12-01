@@ -58,14 +58,15 @@ Mazu-specific ABI shape rather than the exact POSIX shape, is tracked in
 
 - Hard-RT scheduling: mandatory kernel preemption, SMP per-CPU run
   queues, bounded-quantum rotation among equal-priority threads, EDF
-  deadline scheduling with admission control, mixed-criticality
-  domains, load balancing, scheduling domains with budget enforcement.
+  deadline scheduling with admission control, load balancing,
+  scheduling domains with budget enforcement (mixed-criticality
+  escalation is built but not yet wired).
 - SMP by design: per-hart state via `gp` register, per-CPU run queues
   and merged deadline management, lockdep lock-ordering enforcement,
   cache-line-aligned per-CPU structures.
 - Kernel-integrated networking: IPv4, TCP (Reno CC, RTT estimation,
   connection pooling, per-IP flood limits), optional UDP/DHCP/mDNS,
-  outbound client connections, HTTP/1.1 server with REST endpoints,
+  an outbound TCP client API, HTTP/1.1 server with REST endpoints,
   WebSocket, and SSE; all running as preemptible scheduler tasks.
 - Plan 9-style VFS: synthetic `/dev`, `/proc`, `/net` alongside a RAM
   filesystem with optional writable and virtio-blk paths.

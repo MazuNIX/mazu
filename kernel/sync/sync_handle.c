@@ -2,13 +2,11 @@
 /*
  * Handle table for PSE51 synchronization objects.
  *
- * Each slot records its owning process (pointer + generation). Access control
- * belongs to the capability layer: the _get helpers take only a handle and do
- * not check the owner.
+ * Slots carry no owner: access control belongs to the capability layer, which
+ * holds a reference on a slot for every process that may use it.
  */
 
 #include "sync_handle.h"
-#include <mazu/proc.h>
 #include <mazu/spinlock.h>
 
 static struct sync_mutex_slot mutex_pool[SYNC_MAX_MUTEXES];
@@ -18,20 +16,8 @@ static struct sync_barrier_slot barrier_pool[SYNC_MAX_BARRIERS];
 static struct sync_rwlock_slot rwlock_pool[SYNC_MAX_RWLOCKS];
 static spinlock_t sync_lock = SPINLOCK_INITIALIZER;
 
-/* Ownership check: slot must be in_use and caller must match owner+generation.
- * NULL owner (kernel tasks) matches NULL caller.
- */
-static inline bool sync_owner_ok(struct proc *owner,
-                                 u32 gen,
-                                 struct proc *caller)
-{
-    if (!owner && !caller)
-        return true; /* kernel-internal handle */
-    return owner == caller && caller && gen == caller->generation;
-}
-
-/* Generate the five near-identical pool helper functions (_inc_idx, _put_idx,
- * _free_idx, _get, _free) for one sync type.
+/* Generate the three near-identical pool helper functions (_get, _inc_idx,
+ * _put_idx) for one sync type.
  *
  * - prefix: function-name prefix (e.g. sync_mutex)
  * - prim_type: primitive struct exposed via _get (e.g. struct pi_mutex)
@@ -72,30 +58,6 @@ static inline bool sync_owner_ok(struct proc *owner,
         return true;                                                         \
     }                                                                        \
                                                                              \
-    void prefix##_free(i32 handle, struct proc *caller)                      \
-    {                                                                        \
-        if (handle < 0 || handle >= (pool_size))                             \
-            return;                                                          \
-        u64 flags = spin_lock_irqsave(&sync_lock);                           \
-        typeof(&(pool_var)[0]) s = &(pool_var)[handle];                      \
-        if (s->in_use && sync_owner_ok(s->owner, s->owner_gen, caller)) {    \
-            s->in_use = false;                                               \
-            s->owner = NULL;                                                 \
-        }                                                                    \
-        spin_unlock_irqrestore(&sync_lock, flags);                           \
-    }                                                                        \
-                                                                             \
-    void prefix##_free_idx(i32 handle)                                       \
-    {                                                                        \
-        if (handle < 0 || handle >= (pool_size))                             \
-            return;                                                          \
-        u64 flags = spin_lock_irqsave(&sync_lock);                           \
-        (pool_var)[handle].in_use = false;                                   \
-        (pool_var)[handle].owner = NULL;                                     \
-        (pool_var)[handle].refcount = 0;                                     \
-        spin_unlock_irqrestore(&sync_lock, flags);                           \
-    }                                                                        \
-                                                                             \
     void prefix##_put_idx(i32 handle)                                        \
     {                                                                        \
         if (handle < 0 || handle >= (pool_size))                             \
@@ -109,41 +71,36 @@ static inline bool sync_owner_ok(struct proc *owner,
         if (s->refcount <= 1) {                                              \
             s->refcount = 0;                                                 \
             s->in_use = false;                                               \
-            s->owner = NULL;                                                 \
         } else {                                                             \
             s->refcount--;                                                   \
         }                                                                    \
         spin_unlock_irqrestore(&sync_lock, flags);                           \
     }
 
-/* Walk pool_var looking for the first slot with !in_use; stamp ownership and
- * refcount=1 into it, leave *slot_ptr pointing at it, and break with idx set to
- * its index. If no slot is free, idx remains -1.
+/* Walk pool_var looking for the first slot with !in_use; set its refcount to 1,
+ * leave slot_out pointing at it, and set idx_out to its index. If no slot is
+ * free, idx_out remains -1.
  *
  * The caller wires up the primitive after the reserve (the primitive's init()
  * signature differs per type, so it cannot be folded in here).
  */
-#define SYNC_POOL_RESERVE(pool_var, pool_size, owner_arg, idx_out, slot_out) \
-    do {                                                                     \
-        (idx_out) = -1;                                                      \
-        for (i32 _i = 0; _i < (pool_size); _i++) {                           \
-            if (!(pool_var)[_i].in_use) {                                    \
-                (pool_var)[_i].in_use = true;                                \
-                (pool_var)[_i].owner = (owner_arg);                          \
-                (pool_var)[_i].owner_gen =                                   \
-                    (owner_arg) ? (owner_arg)->generation : 0;               \
-                (pool_var)[_i].refcount = 1;                                 \
-                (slot_out) = &(pool_var)[_i];                                \
-                (idx_out) = _i;                                              \
-                break;                                                       \
-            }                                                                \
-        }                                                                    \
+#define SYNC_POOL_RESERVE(pool_var, pool_size, idx_out, slot_out) \
+    do {                                                          \
+        (idx_out) = -1;                                           \
+        for (i32 _i = 0; _i < (pool_size); _i++) {                \
+            if (!(pool_var)[_i].in_use) {                         \
+                (pool_var)[_i].in_use = true;                     \
+                (pool_var)[_i].refcount = 1;                      \
+                (slot_out) = &(pool_var)[_i];                     \
+                (idx_out) = _i;                                   \
+                break;                                            \
+            }                                                     \
+        }                                                         \
     } while (0)
 
 /* sync_*_get returns the kernel-internal primitive pointer for a live pool
- * slot. It assumes the capability layer has already authorized the caller (and
- * pinned an active-use refcount via sync_*_inc_idx); the historical owner check
- * is therefore retired: the cap is the authority, not the pool's owner pointer.
+ * slot. It assumes the capability layer has already authorized the caller and
+ * pinned an active-use reference with sync_*_inc_idx.
  */
 SYNC_POOL_DEFINE(sync_mutex, struct pi_mutex, mtx, mutex_pool, SYNC_MAX_MUTEXES)
 SYNC_POOL_DEFINE(sync_condvar,
@@ -159,64 +116,64 @@ SYNC_POOL_DEFINE(sync_barrier,
                  SYNC_MAX_BARRIERS)
 SYNC_POOL_DEFINE(sync_rwlock, struct rwlock, rw, rwlock_pool, SYNC_MAX_RWLOCKS)
 
-i32 sync_mutex_alloc(struct proc *owner)
+i32 sync_mutex_alloc(void)
 {
     struct sync_mutex_slot *s = NULL;
     i32 idx;
     u64 flags = spin_lock_irqsave(&sync_lock);
-    SYNC_POOL_RESERVE(mutex_pool, SYNC_MAX_MUTEXES, owner, idx, s);
+    SYNC_POOL_RESERVE(mutex_pool, SYNC_MAX_MUTEXES, idx, s);
     if (idx >= 0)
         pi_mutex_init(&s->mtx);
     spin_unlock_irqrestore(&sync_lock, flags);
     return idx < 0 ? -(i32) EAGAIN : idx;
 }
 
-i32 sync_condvar_alloc(struct proc *owner)
+i32 sync_condvar_alloc(void)
 {
     struct sync_condvar_slot *s = NULL;
     i32 idx;
     u64 flags = spin_lock_irqsave(&sync_lock);
-    SYNC_POOL_RESERVE(condvar_pool, SYNC_MAX_CONDVARS, owner, idx, s);
+    SYNC_POOL_RESERVE(condvar_pool, SYNC_MAX_CONDVARS, idx, s);
     if (idx >= 0)
         condvar_init(&s->cv);
     spin_unlock_irqrestore(&sync_lock, flags);
     return idx < 0 ? -(i32) EAGAIN : idx;
 }
 
-i32 sync_sem_alloc(struct proc *owner, i32 initial_count)
+i32 sync_sem_alloc(i32 initial_count)
 {
     if (initial_count < 0)
         return -(i32) EINVAL;
     struct sync_sem_slot *s = NULL;
     i32 idx;
     u64 flags = spin_lock_irqsave(&sync_lock);
-    SYNC_POOL_RESERVE(sem_pool, SYNC_MAX_SEMAPHORES, owner, idx, s);
+    SYNC_POOL_RESERVE(sem_pool, SYNC_MAX_SEMAPHORES, idx, s);
     if (idx >= 0)
         sem_init(&s->sem, initial_count);
     spin_unlock_irqrestore(&sync_lock, flags);
     return idx < 0 ? -(i32) EAGAIN : idx;
 }
 
-i32 sync_barrier_alloc(struct proc *owner, u32 count)
+i32 sync_barrier_alloc(u32 count)
 {
     if (count == 0)
         return -(i32) EINVAL;
     struct sync_barrier_slot *s = NULL;
     i32 idx;
     u64 flags = spin_lock_irqsave(&sync_lock);
-    SYNC_POOL_RESERVE(barrier_pool, SYNC_MAX_BARRIERS, owner, idx, s);
+    SYNC_POOL_RESERVE(barrier_pool, SYNC_MAX_BARRIERS, idx, s);
     if (idx >= 0)
         barrier_init(&s->bar, count);
     spin_unlock_irqrestore(&sync_lock, flags);
     return idx < 0 ? -(i32) EAGAIN : idx;
 }
 
-i32 sync_rwlock_alloc(struct proc *owner)
+i32 sync_rwlock_alloc(void)
 {
     struct sync_rwlock_slot *s = NULL;
     i32 idx;
     u64 flags = spin_lock_irqsave(&sync_lock);
-    SYNC_POOL_RESERVE(rwlock_pool, SYNC_MAX_RWLOCKS, owner, idx, s);
+    SYNC_POOL_RESERVE(rwlock_pool, SYNC_MAX_RWLOCKS, idx, s);
     if (idx >= 0)
         rwlock_init(&s->rw);
     spin_unlock_irqrestore(&sync_lock, flags);

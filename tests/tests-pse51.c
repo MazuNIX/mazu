@@ -16,12 +16,12 @@
 #include <mazu/ipi.h>
 #include <mazu/list.h>
 #include <mazu/posix_time.h>
-#include <mazu/pthread.h>
 #include <mazu/selftest.h>
 #include <mazu/syscall.h>
 #include <mazu/sysconf.h>
 #include <mazu/time.h>
 #include <mazu/uaccess.h>
+#include <user/include/pthread.h>
 #include "tests-common.h"
 #include "tests-proc-helpers.h"
 

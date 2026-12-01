@@ -13,7 +13,6 @@
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include <mazu/uaccess.h>
-#include "../kres.h"
 #include "../lockdep.h"
 #include "../proc/signal.h"
 #include "../sync/mutex.h"
@@ -641,8 +640,8 @@ static void sched_task_finalize_free(struct sched_task *dead)
 }
 
 /* Free a dead task's stack and callouts. Synchronization resources (PI mutexes,
- * block cleanup, kres) were already released immediately in sched_schedule() to
- * avoid latency under NO_HZ.
+ * block cleanup) were already released immediately in sched_schedule() to avoid
+ * latency under NO_HZ.
  *
  * For user threads, this is the sole place the JOIN_JOINABLE -> JOIN_EXITED
  * transition happens. Running here (on the cleanup hart, after the dying thread
@@ -809,7 +808,6 @@ struct sched_task *sched_schedule(struct sched_task *old)
             fn(old, ctx);
         }
         pi_mutex_release_all(old);
-        kres_destroy_all(old);
 
         /* Re-acquire to pick next with the woken tasks on the queue. */
         lockdep_acquire(LOCK_LEVEL_SCHED);
@@ -1080,7 +1078,6 @@ static void sched_init_idle(struct sched_task *idle, struct pcpu *pc, u8 prio)
     idle->td_cleanup_queued = false;
     idle->callback = sched_idle_thread;
     list_init(&idle->sleep_list);
-    list_init(&idle->kres_list);
     list_init(&idle->pi_held_mutexes);
     list_init(&idle->pi_held_futexes);
     idle->td_pi_lock = (spinlock_t) SPINLOCK_INITIALIZER;
@@ -1172,7 +1169,6 @@ static struct sched_task *sched_task_alloc_init(void)
     task->td_cleanup_queued = false;
 
     list_init(&task->sleep_list);
-    list_init(&task->kres_list);
     list_init(&task->pi_held_mutexes);
     list_init(&task->pi_held_futexes);
     task->td_pi_lock = (spinlock_t) SPINLOCK_INITIALIZER;
@@ -1703,7 +1699,6 @@ void sched_init(void)
     global_main_task.td_affinity = 0; /* pin init flow to BSP */
     global_main_task.td_last_cpu = 0; /* main task starts on BSP */
     list_init(&global_main_task.sleep_list);
-    list_init(&global_main_task.kres_list);
     list_init(&global_main_task.pi_held_mutexes);
     list_init(&global_main_task.pi_held_futexes);
     global_main_task.td_pi_lock = (spinlock_t) SPINLOCK_INITIALIZER;

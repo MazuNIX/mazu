@@ -1653,7 +1653,7 @@ static i64 sys_fdatasync(struct trap_frame *tf, struct sched_task *td)
 static i64 sys_mutex_init_h(struct trap_frame *tf __unused,
                             struct sched_task *td __unused)
 {
-    i32 object_index = sync_mutex_alloc(td->proc);
+    i32 object_index = sync_mutex_alloc();
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_MUTEX,
@@ -1777,7 +1777,7 @@ static i64 sys_mutex_unlock_h(struct trap_frame *tf,
 static i64 sys_cond_init_h(struct trap_frame *tf __unused,
                            struct sched_task *td __unused)
 {
-    i32 object_index = sync_condvar_alloc(td->proc);
+    i32 object_index = sync_condvar_alloc();
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_CONDVAR,
@@ -2082,7 +2082,7 @@ static i64 sys_cond_broadcast_h(struct trap_frame *tf,
 static i64 sys_sem_init_h(struct trap_frame *tf, struct sched_task *td __unused)
 {
     i32 initial = (i32) tf->a0;
-    i32 object_index = sync_sem_alloc(td->proc, initial);
+    i32 object_index = sync_sem_alloc(initial);
     if (object_index < 0)
         return (i64) object_index;
     i32 handle =
@@ -2204,7 +2204,7 @@ static i64 sys_barrier_init_h(struct trap_frame *tf,
                               struct sched_task *td __unused)
 {
     u32 count = (u32) tf->a0;
-    i32 object_index = sync_barrier_alloc(td->proc, count);
+    i32 object_index = sync_barrier_alloc(count);
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_BARRIER,
@@ -2271,7 +2271,7 @@ static i64 sys_barrier_destroy_h(struct trap_frame *tf,
 static i64 sys_rwlock_init_h(struct trap_frame *tf __unused,
                              struct sched_task *td __unused)
 {
-    i32 object_index = sync_rwlock_alloc(td->proc);
+    i32 object_index = sync_rwlock_alloc();
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_RWLOCK,

@@ -201,10 +201,10 @@ static i32 selftest_sys_mutex_init_emfile_rollback(void)
 
     i32 handles[SYNC_MAX_MUTEXES];
     for (i32 i = 0; i < SYNC_MAX_MUTEXES; i++) {
-        handles[i] = sync_mutex_alloc(NULL);
+        handles[i] = sync_mutex_alloc();
         assert(handles[i] >= 0);
     }
-    assert(sync_mutex_alloc(NULL) == -(i32) EAGAIN);
+    assert(sync_mutex_alloc() == -(i32) EAGAIN);
     for (i32 i = 0; i < SYNC_MAX_MUTEXES; i++)
         sync_mutex_put_idx(handles[i]);
 

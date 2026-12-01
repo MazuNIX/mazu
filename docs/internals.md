@@ -186,8 +186,9 @@ by whichever is smaller: available data or destination capacity. The
 return value is the byte count copied; `0` means no data is available.
 
 The TCP subsystem also supports outbound (active open) connections via
-`tcp_conn_connect`. This allocates an ephemeral port (49152-65535),
-sends a SYN, and returns a handle in SYN_SENT state. The caller polls
+`tcp_conn_connect`, although no in-tree service uses it yet. The call
+allocates an ephemeral port (49152-65535), sends a SYN, and returns a
+handle in SYN_SENT state. The caller polls
 `tcp_conn_is_connected` until the three-way handshake completes (or
 `tcp_conn_is_reset` to detect failure). Once connected, `tcp_conn_send`
 and `tcp_conn_recv` work identically to server-side connections; the
@@ -391,7 +392,9 @@ low fragmentation and speedy allocations.
 
 ## RAM fs
 
-The RAM file system (ramfs) stores content served by the web server. The
+The RAM file system (ramfs) stores content served by the web server.
+Directories can be created but not removed: neither ramfs nor SFS has a
+directory removal operation, and `unlink` returns `EISDIR` for one. The
 core data structure is `struct ram_fs_node`:
 
 ```c

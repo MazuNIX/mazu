@@ -18,7 +18,7 @@ PSE51 interfaces fare on top of that base.
 Mazu's PSE51-oriented userspace ABI is feature-complete: every
 mandatory PSE51 syscall is wired and exercised by selftests, and
 the thread plus primitive attribute families ship as header-only
-libraries at `include/mazu/pthread.h` on top of the kernel surface.
+libraries at `user/include/pthread.h` on top of the kernel surface.
 
 Deliberate deviations (not fix-it gaps):
 
@@ -37,7 +37,7 @@ delivery, CLOCK_THREAD_CPUTIME_ID, CLOCK_PROCESS_CPUTIME_ID,
 absolute-timespec timed waits, thread-exit trampoline (with
 magic verification), pthread_{attr,mutexattr,condattr,
 rwlockattr,barrierattr}_* families (header-only library at
-`include/mazu/pthread.h` plus explicit-priority
+`user/include/pthread.h` plus explicit-priority
 spawn via `SYS_THREAD_CREATE_EXPLICIT`.
 
 Public docs should describe the implementation as "bounded
@@ -120,8 +120,8 @@ sync handle table (`kernel/sync/sync_handle.c`).
 | `pthread_detach` | `SYS_THREAD_DETACH` | implemented | Tries `JOINABLE -> DETACHED` first; if the target already exited, claims `EXITED -> REAPED` and reaps inline. Either claim wakes pending joiners. |
 | `pthread_exit` | `SYS_THREAD_EXIT` | implemented | Last-thread exit collapses into `proc_exit`; non-last exit unwinds the thread's robust futex list. A user thread that returns from its entry function lands on the per-process unmapped trampoline at `signal_trampoline_pc(p)+4`; the trap handler synthesizes `SYS_THREAD_EXIT(0)`, so an implicit return is equivalent to an explicit pthread_exit. |
 | `pthread_setschedparam` / `_getschedparam` | `SYS_THREAD_SETSCHEDPARAM` / `_GETSCHEDPARAM` | implemented-with-mazu-abi | Take a `CAP_TYPE_THREAD` handle (0 = self) and a scalar priority. Privilege bound: cannot raise above caller's own base priority. |
-| `pthread_attr_*` | (libc) | implemented | Header-only library at `include/mazu/pthread.h`. Covers `pthread_attr_init` / `_destroy` / `_setdetachstate` / `_getdetachstate` / `_setinheritsched` / `_getinheritsched` / `_setschedpolicy` / `_getschedpolicy` / `_setschedparam` / `_getschedparam` / `_setstacksize` / `_getstacksize` / `_setstack` / `_getstack`. All functions return positive errno on failure (POSIX convention). Stack address selection is delegated to the kernel (shared-VA model); `pthread_attr_setstack` always returns `ENOTSUP`, and `pthread_attr_setstacksize` succeeds only for `USER_STACK_SIZE`, so callers do not observe a stack contract the kernel cannot honor. The accompanying `pthread_attr_resolve_create_syscall` and `pthread_attr_resolve_prio_arg` helpers produce the syscall number and a2 encoding for the future `pthread_create` wrapper. |
-| `pthread_mutexattr_*` / `pthread_condattr_*` / `pthread_rwlockattr_*` / `pthread_barrierattr_*` | (libc) | implemented | Header-only library at `include/mazu/pthread.h`. Attribute objects are data-only and return positive errno on failure. `pthread_mutexattr_setprotocol` accepts `PTHREAD_PRIO_INHERIT`; `PTHREAD_PRIO_NONE` / `PTHREAD_PRIO_PROTECT` return `ENOTSUP`. `pthread_condattr_setclock` round-trips `CLOCK_MONOTONIC` and `CLOCK_REALTIME`. |
+| `pthread_attr_*` | (libc) | implemented | Header-only library at `user/include/pthread.h`. Covers `pthread_attr_init` / `_destroy` / `_setdetachstate` / `_getdetachstate` / `_setinheritsched` / `_getinheritsched` / `_setschedpolicy` / `_getschedpolicy` / `_setschedparam` / `_getschedparam` / `_setstacksize` / `_getstacksize` / `_setstack` / `_getstack`. All functions return positive errno on failure (POSIX convention). Stack address selection is delegated to the kernel (shared-VA model); `pthread_attr_setstack` always returns `ENOTSUP`, and `pthread_attr_setstacksize` succeeds only for `USER_STACK_SIZE`, so callers do not observe a stack contract the kernel cannot honor. The accompanying `pthread_attr_resolve_create_syscall` and `pthread_attr_resolve_prio_arg` helpers produce the syscall number and a2 encoding for the future `pthread_create` wrapper. |
+| `pthread_mutexattr_*` / `pthread_condattr_*` / `pthread_rwlockattr_*` / `pthread_barrierattr_*` | (libc) | implemented | Header-only library at `user/include/pthread.h`. Attribute objects are data-only and return positive errno on failure. `pthread_mutexattr_setprotocol` accepts `PTHREAD_PRIO_INHERIT`; `PTHREAD_PRIO_NONE` / `PTHREAD_PRIO_PROTECT` return `ENOTSUP`. `pthread_condattr_setclock` round-trips `CLOCK_MONOTONIC` and `CLOCK_REALTIME`. |
 | `pthread_spin_init` / `_lock` / `_trylock` / `_unlock` / `_destroy` | (none) | stubbed | Mazu has kernel-internal spinlocks, but no userspace-visible busy-wait primitive. The `_POSIX_SPIN_LOCKS` macro is therefore intentionally *not* defined and `_SC_SPIN_LOCKS` returns -1 so applications detect the absence of the userspace surface cleanly. If a future libc wrapper is added, it should be an explicit futex-backed design choice rather than an implied property of the current ABI. |
 | `pthread_cancel` / `pthread_setcancelstate` / `pthread_testcancel` | `SYS_THREAD_CANCEL` / `SYS_THREAD_SETCANCELSTATE` / `SYS_THREAD_TESTCANCEL` | implemented | Deferred cancellation: pthread_cancel sets `td_cancel_pending`; the target observes the bit at the next cancellation point and exits with code -ECANCELED. ASYNC type is treated as DEFERRED because Mazu has no in-kernel cancellation points other than blocking syscalls. |
 
@@ -283,7 +283,7 @@ invariant. The gating items below are wrapper-side, not kernel-side.
    shape has a race window where the new thread can run at the
    creator's priority before its requested priority takes effect; the
    explicit syscall closes that gap. The `pthread_attr_resolve_*`
-   helpers in `include/mazu/pthread.h` already produce the correct
+   helpers in `user/include/pthread.h` already produce the correct
    syscall number and `a2` encoding for a given `pthread_attr_t`.
 
 2. `pthread_mutex_*` and `pthread_cond_*` wrappers.

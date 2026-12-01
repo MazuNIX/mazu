@@ -237,7 +237,7 @@ static i32 selftest_cap_mutex_token_drop(void)
     struct proc *p = proc_alloc();
     assert(p);
 
-    i32 object_index = sync_mutex_alloc(p);
+    i32 object_index = sync_mutex_alloc();
     assert(object_index >= 0);
     i32 handle = cap_open_handle(p, (u16) object_index, CAP_TYPE_MUTEX,
                                  CAP_RIGHT_WRITE, 5, true);
@@ -265,7 +265,7 @@ static i32 selftest_cap_lookup_object_pins_sync(void)
     struct proc *p = proc_alloc();
     assert(p);
 
-    i32 object_index = sync_mutex_alloc(p);
+    i32 object_index = sync_mutex_alloc();
     assert(object_index >= 0);
     i32 handle = cap_open_handle(p, (u16) object_index, CAP_TYPE_MUTEX,
                                  CAP_RIGHT_WRITE, 5, true);
@@ -427,7 +427,7 @@ static i32 selftest_proc_exit_sync_slot_reuse(void)
     struct proc *a = alloc_child_of(parent);
     SELFTEST_ASSERT(a, 2);
 
-    i32 idx_a = sync_mutex_alloc(a);
+    i32 idx_a = sync_mutex_alloc();
     SELFTEST_ASSERT(idx_a >= 0, 3);
     SELFTEST_ASSERT(cap_open_handle(a, (u16) idx_a, CAP_TYPE_MUTEX,
                                     CAP_RIGHT_WRITE, -1, false) >= 0,
@@ -437,7 +437,7 @@ static i32 selftest_proc_exit_sync_slot_reuse(void)
 
     struct proc *b = alloc_running_proc();
     SELFTEST_ASSERT(b, 6);
-    i32 idx_b = sync_mutex_alloc(b);
+    i32 idx_b = sync_mutex_alloc();
     SELFTEST_ASSERT(idx_b == idx_a, 7); /* the reuse this test is about */
     SELFTEST_ASSERT(cap_open_handle(b, (u16) idx_b, CAP_TYPE_MUTEX,
                                     CAP_RIGHT_WRITE, -1, false) >= 0,

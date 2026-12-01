@@ -17,8 +17,8 @@
 #include <mazu/time.h>
 #include <mazu/vfs.h>
 
-#include "../../lib/json.h"
 #include "../shell.h"
+#include "json.h"
 #if CONFIG_WEBSOCKET
 #include "../../lib/base64.h"
 #include "../../lib/sha1.h"

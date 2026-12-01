@@ -72,7 +72,7 @@ kernel_files-y += kernel/fs/devfs.c kernel/fs/procfs.c kernel/fs/netfs.c
 kernel_files-$(CONFIG_VIRTIO_BLK) += kernel/fs/bcache.c kernel/fs/sfs.c
 
 # Scheduler
-kernel_files-y += kernel/sched/core.c kernel/sched/waitqueue.c kernel/sched/kthread.c kernel/kres.c
+kernel_files-y += kernel/sched/core.c kernel/sched/waitqueue.c
 kernel_files-$(CONFIG_SCHED_DEADLINE) += kernel/sched/deadline.c
 kernel_files-$(CONFIG_MIXED_CRIT) += kernel/sched/mixed_crit.c
 
@@ -89,10 +89,6 @@ kernel_files-y += kernel/ipc/mqueue.c
 # Kernel log ring buffer
 kernel_files-y += kernel/klog.c
 
-# Structured event log (KTRACE): KTRACE is header-only; this file only hosts
-# its selftest.
-kernel_files-$(CONFIG_SEMIHOSTING) += kernel/eventlog.c
-
 # Random number generator (ChaCha20)
 kernel_files-y += kernel/random.c
 
@@ -108,7 +104,7 @@ kernel_files-$(CONFIG_NET_TCP) += \
     kernel/net/arp.c kernel/net/icmp.c kernel/net/netdev.c kernel/net/send_buf.c
 
 # User-facing services (require TCP)
-user_files-$(CONFIG_NET_TCP) += user/net/web.c user/shell.c
+user_files-$(CONFIG_NET_TCP) += user/net/web.c user/net/json.c user/shell.c
 
 # UDP listener table (generic dispatch + send path)
 kernel_files-$(CONFIG_NET_UDP) += kernel/net/udp.c
@@ -121,7 +117,7 @@ kernel_files-$(CONFIG_DHCP) += kernel/net/dhcp.c
 kernel_files-$(CONFIG_NET_MDNS) += kernel/net/mdns.c
 
 # Library (always compiled)
-lib_files-y := lib/string.c lib/json.c lib/ip_addr.c lib/builtins.c
+lib_files-y := lib/string.c lib/ip_addr.c lib/builtins.c
 lib_files-$(CONFIG_STACK_PROTECTOR) += lib/stack_chk.c
 
 # WebSocket support (requires TCP)

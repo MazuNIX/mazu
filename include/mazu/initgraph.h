@@ -14,6 +14,7 @@
 #define MAZU_INITGRAPH_H
 
 #include <mazu/base.h>
+#include <mazu/stringdef.h>
 
 /* CPU lifecycle passes: the boot hart runs PRIMARY once, and each secondary
  * hart runs SECONDARY as it comes up. A task runs in every pass whose flag it
@@ -52,7 +53,7 @@ typedef void (*initgraph_fn_t)(u32 lifecycle_flag);
  * INIT_TASK macro.
  */
 struct initgraph_task {
-    const char *name;  /* human-readable, for debug/cycle reports */
+    struct str name;   /* human-readable, for debug/cycle reports */
     initgraph_fn_t fn; /* init function */
     u8
         requires[
@@ -71,7 +72,7 @@ struct initgraph_task {
 #define INIT_TASK(name_, fn_, req_, ent_, flags_)                \
     static const __used __section(".initgraph")                  \
         __aligned(8) struct initgraph_task __initgraph_##fn_ = { \
-            .name = (name_),                                     \
+            .name = STR_STATIC(name_),                           \
             .fn = (fn_),                                         \
             .requires = {req_},                                  \
             .entails = {ent_},                                   \
