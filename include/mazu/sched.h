@@ -68,7 +68,8 @@ struct sched_dl_entity {
 /* Scheduling domain: CPU time budget enforcement per task group. Once
  * consumed_ticks reaches quantum_ticks, the domain becomes DEPLETED and member
  * tasks stop re-entering READY until the refill callout restores the budget.
- * This keeps domain throttling timer-driven and deterministic.
+ * The refill is timer-driven; depletion takes effect when a member next
+ * switches out.
  */
 #define SCHED_DOMAIN_MAX_MEMBERS 8
 
@@ -77,37 +78,14 @@ enum sched_domain_state {
     DOMAIN_DEPLETED = 1,
 };
 
-#ifdef CONFIG_MIXED_CRIT
-/* Criticality levels for scheduling domains. */
-#define SCHED_DOMAIN_CRIT_LO 0
-#define SCHED_DOMAIN_CRIT_HI 1
-
-/* Escalation state: NORMAL (both running) or ESCALATED (LO suspended). */
-enum mc_escalation_state {
-    MC_NORMAL = 0,
-    MC_ESCALATED = 1,
-};
-
-#ifndef CONFIG_MIXED_CRIT_HI_PCT
-#define CONFIG_MIXED_CRIT_HI_PCT 70
-#endif
-#endif /* CONFIG_MIXED_CRIT */
-
 struct sched_domain {
     u64 quantum_ticks;  /* budget allowed per period */
     u64 period_ticks;   /* period length in ticks */
     u64 consumed_ticks; /* ticks consumed this period */
-    u64 next_refill;    /* absolute rdtime of next refill */
     enum sched_domain_state state;
     struct callout refill_callout;
     struct sched_task *members[SCHED_DOMAIN_MAX_MEMBERS];
     u32 nr_members;
-
-#ifdef CONFIG_MIXED_CRIT
-    u8 criticality; /* SCHED_DOMAIN_CRIT_HI or _LO */
-    enum mc_escalation_state mc_state;
-    struct sched_domain *mc_peer; /* peer domain (HI<->LO link) */
-#endif
 };
 
 /* Initialize a scheduling domain with the given budget and period. */
@@ -517,9 +495,6 @@ struct sched_latency_stats {
     u64 wakeup_latency_hist[6];
 };
 
-/* Mark the timestamp of a READY transition for wakeup-latency telemetry. */
-void sched_note_wakeup(struct sched_task *task);
-
 /* Transition a blocked task back to READY and enqueue it. This is the canonical
  * wake path used by wait queues and timer callbacks.
  */
@@ -707,24 +682,5 @@ struct sched_dl_stats {
 /* Snapshot the admission and enforcement counters. */
 void sched_dl_get_stats(struct sched_dl_stats *out);
 #endif /* CONFIG_SCHED_DEADLINE */
-
-#ifdef CONFIG_MIXED_CRIT
-/* Initialize mixed-criticality for a domain pair. hi_dom gets criticality=HI,
- * lo_dom gets criticality=LO. They become peers for escalation/recovery
- * signaling.
- */
-void sched_mc_init_pair(struct sched_domain *hi_dom,
-                        struct sched_domain *lo_dom);
-
-/* Check escalation state after HI domain budget accounting. Called from domain
- * refill callback and budget charge paths.
- */
-void sched_mc_check_escalation(struct sched_domain *hi_dom);
-
-/* Check recovery: called after HI domain budget is replenished. If HI load
- * dropped below threshold, resume LO domain.
- */
-void sched_mc_check_recovery(struct sched_domain *hi_dom);
-#endif /* CONFIG_MIXED_CRIT */
 
 #endif /* MAZU_SCHED_H */

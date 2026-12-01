@@ -55,8 +55,8 @@ Timer-driven quanta force reschedule points at every priority level. When
 `CONFIG_SMP` is enabled, each hart has its own run queue with a per-CPU
 lock, an idle-steal path for pull migration, and a periodic load balancer
 using exponential-decay estimation. Equal-priority threads rotate by
-FIFO order under timer-driven quanta. Deadline scheduling and
-mixed-criticality extensions build on the same SMP-first model.
+FIFO order under timer-driven quanta. Deadline scheduling builds on the
+same SMP-first model.
 Scheduling domains (`struct sched_domain`) enforce per-group CPU budgets
 with automatic refill.
 

@@ -21,11 +21,15 @@
 /* Lock ordering (global):
  *   wq->lock  ->  pcpu_runq_lock[cpu]  (never reversed)
  *   sched_lock  ->  pcpu_runq_lock[cpu]  (never reversed)
+ *   proc_table_lock  ->  sched_lock  (signal and POSIX timer wakes)
  *
  * pcpu_runq_lock[cpu] protects: pcpu_runq[cpu][], pcpu_runq_bitmap[cpu], and
  * run-queue membership on that CPU.
  *
- * sched_lock protects: global_sleep_list, global_next_id.
+ * sched_lock protects: global_sleep_list, td_sleep_until with the sleep
+ * callout's arm and cancel, domain membership and task->domain writes, domain
+ * depletion against the refill's budget reset (the charge itself is a lock-free
+ * atomic add), and deadline admission and parameters.
  *
  * Per-hart fields (curthread, idle, need_resched, sched_deferred_free) are
  * accessed without lock - each hart writes only its own slot.
@@ -41,7 +45,7 @@ static bool global_sched_initialized;
 spinlock_t sched_lock = SPINLOCK_INITIALIZER;
 
 static struct sched_task global_main_task;
-static u16 global_next_id;
+static u32 global_next_id; /* atomic; IDs are its low 16 bits */
 static struct list_head global_sleep_list;
 
 /* Per-CPU run queues and bitmaps. Each hart has its own set of priority-sorted
@@ -210,12 +214,14 @@ static bool sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
     if (dom &&
         __atomic_load_n(&dom->state, __ATOMIC_ACQUIRE) == DOMAIN_DEPLETED) {
         sched_set_task_state(task, TD_STATE_BLOCKED);
-        /* Double-check: refill may have raced and set ACTIVE. */
-        if (__atomic_load_n(&dom->state, __ATOMIC_ACQUIRE) == DOMAIN_ACTIVE) {
-            sched_set_task_state(task, TD_STATE_READY);
-        } else {
+
+        /* Double-check: refill may have raced and set ACTIVE. The full fence
+         * pairs with the one in sched_domain_refill_cb: either this reads
+         * ACTIVE, or the refill reads BLOCKED and wakes the task.
+         */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&dom->state, __ATOMIC_ACQUIRE) != DOMAIN_ACTIVE)
             return false;
-        }
     }
 
     sched_set_task_state(task, TD_STATE_READY);
@@ -710,6 +716,24 @@ void sched_clear_block_cleanup(struct sched_task *task)
     task->td_block_cleanup_ctx = NULL;
 }
 
+/* Mark dom depleted if its budget is still spent. sched_lock orders this
+ * against the refill, which resets the budget and reactivates the domain under
+ * it, so a refill that came after the charge is not undone.
+ */
+static void sched_domain_deplete(struct sched_domain *dom)
+{
+    u64 flags = spin_lock_irqsave(&sched_lock);
+    u64 consumed = __atomic_load_n(&dom->consumed_ticks, __ATOMIC_RELAXED);
+    bool spent = consumed >= dom->quantum_ticks;
+    if (spent)
+        __atomic_store_n(&dom->state, DOMAIN_DEPLETED, __ATOMIC_RELAXED);
+    spin_unlock_irqrestore(&sched_lock, flags);
+
+    if (spent)
+        KTRACE("event=domain_depleted quantum=%lu consumed=%lu",
+               dom->quantum_ticks, consumed);
+}
+
 struct sched_task *sched_schedule(struct sched_task *old)
 {
     struct pcpu *pc = get_pcpu();
@@ -752,16 +776,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
                                               budget_delta, __ATOMIC_RELAXED);
         if (__atomic_load_n(&old_dom->state, __ATOMIC_RELAXED) ==
                 DOMAIN_ACTIVE &&
-            new_consumed >= old_dom->quantum_ticks) {
-            __atomic_store_n(&old_dom->state, DOMAIN_DEPLETED,
-                             __ATOMIC_RELAXED);
-            KTRACE("event=domain_depleted quantum=%lu consumed=%lu",
-                   old_dom->quantum_ticks, new_consumed);
-#if CONFIG_MIXED_CRIT
-            if (old_dom->criticality == SCHED_DOMAIN_CRIT_HI)
-                sched_mc_check_escalation(old_dom);
-#endif
-        }
+            new_consumed >= old_dom->quantum_ticks)
+            sched_domain_deplete(old_dom);
     }
 
     /* Per-CPU critical section: enqueue old and pick next. */
@@ -1062,18 +1078,24 @@ void sched_yield_trap(void)
     trigger_ssi();
 }
 
+/* Take the next task ID. */
+static u16 sched_alloc_id(void)
+{
+    return (u16) __atomic_fetch_add(&global_next_id, 1, __ATOMIC_RELAXED);
+}
+
 /* Helper to initialize an idle task for a given hart. */
-static void sched_init_idle(struct sched_task *idle, struct pcpu *pc, u8 prio)
+static void sched_init_idle(struct sched_task *idle, struct pcpu *pc)
 {
     byte_array_set(byte_array_new((void *) idle, sizeof(*idle)), 0);
     idle->magic = TASK_MAGIC;
-    idle->id = global_next_id++;
-    idle->td_prio = prio;
-    idle->td_base_prio = prio;
+    idle->id = sched_alloc_id();
+    idle->td_prio = SCHED_PRIO_IDLE;
+    idle->td_base_prio = SCHED_PRIO_IDLE;
     sched_set_task_state(idle, TD_STATE_READY);
     idle->td_affinity = (i32) pc->cpuid; /* pin idle to its hart */
     idle->td_last_cpu = pc->cpuid; /* idle tasks are pinned, no migration */
-    idle->td_quantum = sched_default_quantum[prio];
+    idle->td_quantum = sched_default_quantum[SCHED_PRIO_IDLE];
     idle->must_not_exit = true;
     idle->td_cleanup_queued = false;
     idle->callback = sched_idle_thread;
@@ -1196,11 +1218,7 @@ static struct sched_task *sched_task_alloc_init(void)
 /* Assign priority, allocate ID, enqueue into run queue. */
 static void sched_task_enqueue(struct sched_task *task, u8 prio)
 {
-    /* Allocate task ID under sched_lock (protects global_next_id). */
-    u64 id_flags = spin_lock_irqsave(&sched_lock);
-    task->id = global_next_id++;
-    spin_unlock_irqrestore(&sched_lock, id_flags);
-
+    task->id = sched_alloc_id();
     task->td_prio = prio;
     task->td_base_prio = prio;
     sched_set_task_state(task, TD_STATE_READY);
@@ -1551,7 +1569,7 @@ static void sched_mark_ready(struct sched_task *task)
                      __ATOMIC_RELAXED);
     __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
     sched_set_task_state(task, TD_STATE_READY);
-    sched_note_wakeup(task);
+    task->td_wakeup_ticks = time_rdtime();
 }
 
 /* Sleep
@@ -1585,18 +1603,19 @@ static void sleep_callout_cb(void *arg)
 
 /* Force-wake a sleeping task (e.g. for signal delivery). Cancels the sleep
  * callout, removes from global_sleep_list, and re-enqueues as READY. Safe to
- * call from any context. No-op if the task is not in TD_STATE_SLEEPING.
+ * call from any context: interrupts stay off while sched_lock is held, since
+ * timer callbacks and the scheduler take it too, and until the task is queued.
+ * No-op if the task is not in TD_STATE_SLEEPING.
  */
 void sched_wake_sleeping(struct sched_task *td)
 {
-    spin_lock(&sched_lock);
+    u64 flags = spin_lock_irqsave(&sched_lock);
     if (td->state != TD_STATE_SLEEPING) {
-        spin_unlock(&sched_lock);
+        spin_unlock_irqrestore(&sched_lock, flags);
         return;
     }
     list_del_init(&td->sleep_list);
-    sched_set_task_state(td, TD_STATE_READY);
-    sched_note_wakeup(td);
+    sched_mark_ready(td);
 
     /* Cancel under sched_lock, which sleep_ms also holds while it arms the next
      * sleep, so this can only cancel the sleep it just ended. A plain cancel: a
@@ -1608,6 +1627,7 @@ void sched_wake_sleeping(struct sched_task *td)
     callout_cancel(&td->td_sleep_callout);
     spin_unlock(&sched_lock);
     sched_enqueue_ready(td);
+    intr_restore(flags);
 }
 
 void sched_cancel_blocked(struct sched_task *task)
@@ -1692,7 +1712,7 @@ void sched_init(void)
         byte_array_new((void *) &global_main_task, sizeof(global_main_task)),
         0);
     global_main_task.magic = TASK_MAGIC;
-    global_main_task.id = global_next_id++;
+    global_main_task.id = sched_alloc_id();
     global_main_task.state = TD_STATE_RUNNING;
     global_main_task.td_prio = SCHED_PRIO_IDLE;
     global_main_task.td_base_prio = SCHED_PRIO_IDLE;
@@ -1728,7 +1748,7 @@ void sched_init(void)
 #endif
 
     /* BSP idle task: always-runnable fallback at lowest priority. */
-    sched_init_idle(&idle_tasks[0], pc, SCHED_PRIO_IDLE);
+    sched_init_idle(&idle_tasks[0], pc);
     idle_tasks[0].td_on_rq = true;
     sched_enqueue_cpu_locked(&idle_tasks[0], 0);
 
@@ -1755,7 +1775,7 @@ void sched_enter_secondary(void)
 
     lockdep_acquire(LOCK_LEVEL_SCHED);
     u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
-    sched_init_idle(idle, pc, SCHED_PRIO_IDLE);
+    sched_init_idle(idle, pc);
     spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
     lockdep_release(LOCK_LEVEL_SCHED);
 
@@ -1871,13 +1891,6 @@ void sched_for_each_task(sched_task_iter_cb_t cb, void *ctx)
     u64 flags = spin_lock_irqsave(&sched_lock);
     sched_for_each_task_locked(for_each_task_adapter, &fctx);
     spin_unlock_irqrestore(&sched_lock, flags);
-}
-
-void sched_note_wakeup(struct sched_task *task)
-{
-    if (!task)
-        return;
-    task->td_wakeup_ticks = time_rdtime();
 }
 
 bool sched_end_if_detached(struct sched_task *td, bool to_user)
@@ -2175,10 +2188,12 @@ int sched_domain_get_stats(u32 domain_id, struct sched_domain_stats *out)
  * the domain transitions to DEPLETED: member tasks are not re-enqueued after
  * yielding/preemption until the refill callout fires.
  *
- * Depletion is "lazy": tasks currently in run queues remain there but won't be
- * re-enqueued after their current slice. The running task finishes its current
- * context-switch normally. Budget overshoot is bounded by one quantum (each
- * task runs at most one quantum).
+ * Depletion is "lazy": members already in run queues remain there and are still
+ * picked, members running on other harts keep running, and each is held back
+ * only when it next switches out. No timer is armed for budget exhaustion, so
+ * each such run overshoots by up to a quantum when an equal-priority peer is
+ * queued, and otherwise lasts until the member blocks or another event preempts
+ * it.
  */
 
 /* Remove 'task' from 'dom->members[]' using swap-with-last. Caller must hold
@@ -2201,29 +2216,26 @@ static void sched_domain_refill_cb(void *arg)
 {
     struct sched_domain *dom = arg;
 
-    __atomic_store_n(&dom->consumed_ticks, 0, __ATOMIC_RELAXED);
-
-    /* RELEASE: ensures consumed_ticks=0 is visible before ACTIVE, so
-     * budget-check paths using ACQUIRE on state see consistent values.
-     */
-    __atomic_store_n(&dom->state, DOMAIN_ACTIVE, __ATOMIC_RELEASE);
-    dom->next_refill += dom->period_ticks;
-
-#if CONFIG_MIXED_CRIT
-    if (dom->criticality == SCHED_DOMAIN_CRIT_HI)
-        sched_mc_check_recovery(dom);
-#endif
-
     /* Re-arm for the next period. */
     callout_set_ticks(&dom->refill_callout, dom->period_ticks,
                       sched_domain_refill_cb, dom);
 
-    /* Re-enqueue members that were blocked by depletion. Only re-enqueue tasks
-     * that are in BLOCKED state and belong to this domain. Tasks that
-     * terminated or are sleeping stay in their current state.
+    /* Reset the budget and reactivate under sched_lock (see
+     * sched_domain_deplete), then re-enqueue members that were blocked by
+     * depletion. Only re-enqueue tasks that are in BLOCKED state and belong to
+     * this domain. Tasks that terminated or are sleeping stay in their current
+     * state.
      */
     u32 nr_requeued = 0;
     u64 flags = spin_lock_irqsave(&sched_lock);
+    __atomic_store_n(&dom->consumed_ticks, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&dom->state, DOMAIN_ACTIVE, __ATOMIC_RELEASE);
+
+    /* sched_enqueue_cpu_locked can block a member without sched_lock. The full
+     * fence pairs with the one there, so the loop cannot read the member's old
+     * state while that hart still reads DEPLETED.
+     */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (u32 i = 0; i < dom->nr_members; i++) {
         struct sched_task *t = dom->members[i];
         if (!t || t->state != TD_STATE_BLOCKED || t->domain != dom)
@@ -2247,7 +2259,6 @@ void sched_domain_init(struct sched_domain *dom,
     memset(dom, 0, sizeof(*dom));
     dom->quantum_ticks = quantum_ticks;
     dom->period_ticks = period_ticks;
-    dom->next_refill = time_rdtime() + period_ticks;
     callout_init(&dom->refill_callout);
 
     /* Arm the first refill callout. */

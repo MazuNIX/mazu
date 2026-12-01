@@ -59,8 +59,7 @@ Mazu-specific ABI shape rather than the exact POSIX shape, is tracked in
 - Hard-RT scheduling: mandatory kernel preemption, SMP per-CPU run
   queues, bounded-quantum rotation among equal-priority threads, EDF
   deadline scheduling with admission control, load balancing,
-  scheduling domains with budget enforcement (mixed-criticality
-  escalation is built but not yet wired).
+  scheduling domains with budget enforcement.
 - SMP by design: per-hart state via `gp` register, per-CPU run queues
   and merged deadline management, lockdep lock-ordering enforcement,
   cache-line-aligned per-CPU structures.

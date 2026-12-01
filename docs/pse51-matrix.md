@@ -264,7 +264,7 @@ work. They are part of the product, not optional compatibility extensions.
   kernel-object access; raw memory is shared by design).
 - `cpumask`-based affinity syscalls and EDF deadline scheduling
   (`SYS_SCHED_SETATTR` / `_GETATTR`). Outside PSE51, retained for SMP
-  control and mixed-criticality workloads.
+  control and hard-deadline workloads.
 
 ## Gating future "PSE51 complete" milestones
 

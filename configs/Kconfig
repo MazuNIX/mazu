@@ -24,20 +24,6 @@ menu "Scheduler"
         range 50 100
         depends on SCHED_DEADLINE
 
-    config MIXED_CRIT
-        bool "Mixed-criticality scheduling domains"
-        default n
-        help
-          Two criticality levels (HI/LO) for scheduling domains.
-          HI domains get guaranteed minimum bandwidth; LO domains
-          are suspended during escalation when HI tasks overrun.
-
-    config MIXED_CRIT_HI_PCT
-        int "HI domain guaranteed bandwidth (percent)"
-        default 70
-        range 50 95
-        depends on MIXED_CRIT
-
     config SMP
         bool "Symmetric multiprocessing"
         default y

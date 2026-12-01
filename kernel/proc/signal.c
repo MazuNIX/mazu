@@ -122,9 +122,10 @@ static inline void signal_restore_tf(struct trap_frame *dst,
 /* Interrupt a task that is blocked in a wait state so it can observe a newly
  * posted signal at the earliest opportunity.
  *
- * TD_STATE_SLEEPING (nanosleep): sched_wake_sleeping cancels the sleep callout,
- * removes from sleep_list, and enqueues as READY, all under sched_lock, which
- * serializes against the normal sleep callout wake.
+ * TD_STATE_SLEEPING (nanosleep): sched_wake_sleeping removes the task from the
+ * sleep list, marks it READY and cancels the sleep callout under sched_lock,
+ * which serializes against the normal sleep callout wake, then queues it with
+ * interrupts still off.
  *
  * TD_STATE_BLOCKED / TD_STATE_SEM_WAIT (sync primitives): we cannot safely call
  * sched_wake_ready because the normal wake path (sem_post, condvar_signal,

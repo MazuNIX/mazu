@@ -68,11 +68,8 @@ preemption off. Every trap exit drains `need_resched` via an atomic
 exchange. Priority levels dominate dispatch, and equal-priority peers
 rotate by bounded timer-driven quanta. EDF deadline scheduling with
 admission control and budget enforcement targets hard-deadline
-workloads. Mixed-criticality scheduling domains are meant to partition
-CPU time between high-criticality (control) and low-criticality
-(web/telemetry) task groups with escalation and recovery; the mechanism
-is built and tested, but nothing pairs domains yet, so it never acts in
-a running system (see below).
+workloads. Scheduling domains give a group of tasks, such as the web
+server, its own periodic CPU budget.
 
 ## Networking and real-time in the same kernel
 
@@ -145,11 +142,6 @@ never calls them:
   `tcp_conn_is_reset`, `tcp_conn_has_data`, and `tcp_conn_set_notify`
   is the client side of the TCP API. No in-tree service originates
   connections today.
-- Mixed criticality: `sched_mc_init_pair` is the only way to mark a
-  scheduling domain high-criticality, and no subsystem calls it, so the
-  escalation and recovery hooks in the scheduler find nothing to do.
-  Wiring it also needs the low-criticality domain's periodic refill to
-  respect an active escalation.
 - Path MTU: `pmtu_lookup` reads the cache that ICMP updates; TCP does
   not consult it yet.
 - Test support: `ipi_send_broadcast`, `sched_create_task_pinned`,

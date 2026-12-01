@@ -74,7 +74,6 @@ kernel_files-$(CONFIG_VIRTIO_BLK) += kernel/fs/bcache.c kernel/fs/sfs.c
 # Scheduler
 kernel_files-y += kernel/sched/core.c kernel/sched/waitqueue.c
 kernel_files-$(CONFIG_SCHED_DEADLINE) += kernel/sched/deadline.c
-kernel_files-$(CONFIG_MIXED_CRIT) += kernel/sched/mixed_crit.c
 
 # Callout engine (one-shot timers for sleep, preemption, idle)
 kernel_files-y += kernel/timer/callout.c kernel/timer/posix_timer.c

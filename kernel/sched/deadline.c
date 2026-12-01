@@ -41,8 +41,8 @@ static struct list_head pcpu_dl_runq[MAX_CPUS];
 static u32 pcpu_dl_count[MAX_CPUS];
 
 /* Admission control: Q20 fixed-point utilization tracking, written under
- * sched_lock (same lock used for global_next_id). dl_nr_admitted is also read
- * without the lock by /proc/sched, so it is updated atomically.
+ * sched_lock. dl_nr_admitted is also read without the lock by /proc/sched, so
+ * it is updated atomically.
  */
 #define DL_UTIL_SHIFT 20
 static u64 dl_total_util;

@@ -22,8 +22,8 @@ to the kernel image.
 
 | Defconfig | Description |
 |-----------|-------------|
-| `configs/defconfig` | Default hard-RT profile: SMP, EDF, mixed-criticality, TCP, UDP, mDNS, virtio-blk, semihosting (DHCP disabled; configure statically via `rootfs/config.txt`) |
-| `configs/rt_defconfig` | Leaner RT validation profile: SMP, UDP + mDNS, TCP, semihosting (no EDF, no mixed-criticality, no virtio-blk) |
+| `configs/defconfig` | Default hard-RT profile: SMP, EDF, TCP, UDP, mDNS, virtio-blk, semihosting (DHCP disabled; configure statically via `rootfs/config.txt`) |
+| `configs/rt_defconfig` | Leaner RT validation profile: SMP, UDP + mDNS, TCP, semihosting (no EDF, no virtio-blk) |
 
 ## Reusable configuration fragments
 
@@ -43,7 +43,6 @@ several Kconfig defaults).
 | `CONFIG_NET_TCP` | y | TCP/IP stack with connection pool, Reno CC, RTT retransmission, sliding window |
 | `CONFIG_WEBSOCKET` | y | WebSocket upgrade path (SHA-1, Base64, frame codec, PING/PONG/CLOSE) |
 | `CONFIG_SCHED_DEADLINE` | y | EDF deadline scheduling with admission control |
-| `CONFIG_MIXED_CRIT` | y | Mixed-criticality scheduling domains with budget enforcement |
 | `CONFIG_SMP` | y | Symmetric multiprocessing (per-CPU run queues, load balancing) |
 | `CONFIG_CPU_MAX` | 4 | Maximum number of supported harts |
 | `CONFIG_NET_UDP` | y | UDP transport (required by mDNS / DHCP) |
