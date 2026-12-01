@@ -11,7 +11,7 @@
  * Exits 0 on success, or a negative step number.
  */
 
-#include <mazu/syscall.h>
+#include <mazu/abi.h>
 
 #define CANARY_BYTES 4096
 #define SLEEPS 20

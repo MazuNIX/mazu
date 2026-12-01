@@ -11,6 +11,7 @@
 #include <mazu/eventlog.h>
 #include <mazu/klog.h>
 #include <mazu/string.h>
+#include "tests-common.h"
 
 #ifdef CONFIG_EVENTLOG
 
@@ -100,11 +101,14 @@ DEFINE_SELFTEST(eventlog_task_state_names, test_eventlog_task_state_names);
 
 #else /* !CONFIG_EVENTLOG */
 
-/* When CONFIG_EVENTLOG is disabled, verify the macro compiles to nothing. */
+/* When CONFIG_EVENTLOG is disabled, KTRACE must not even evaluate its
+ * arguments.
+ */
 static i32 test_eventlog_disabled(void)
 {
-    /* This should be a no-op with zero overhead when disabled. */
-    KTRACE("event=should_not_appear tid=%hu", (u32) 0);
+    u32 evaluated = 0;
+    KTRACE("event=should_not_appear tid=%u", ++evaluated);
+    SELFTEST_ASSERT(evaluated == 0, 1);
     return 0;
 }
 

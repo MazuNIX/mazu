@@ -4,9 +4,9 @@
 # Boots build/kernel.elf with QEMU's -netdev tap pointed at vm0 (created
 # beforehand by .ci/setup-tap.sh), waits for mazu's HTTP server to
 # answer at http://192.168.100.2, then runs scripts/check.sh against
-# that URL. Mirrors the boot+poll dance in the Makefile's check: target
-# but skips the semihosting selftest preamble (which the SLIRP make-check
-# step already covered) and binds to TAP instead of SLIRP.
+# that URL. Mirrors the boot+poll dance of scripts/qemu-run.sh, which
+# "make check" uses, but binds to TAP instead of SLIRP and skips the
+# semihosting selftests (the SLIRP make-check step already covered them).
 #
 # Designed to run unprivileged: vm0 was created with `user=` ownership
 # by setup-tap.sh, so QEMU can attach to it without sudo.

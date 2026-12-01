@@ -1,16 +1,16 @@
 # CI: lint, build, and HTTP integration check.
 #
-# Runners: ubuntu-24.04. The RISC-V cross toolchain is fetched at a pinned
-# release tag and verified against sha256 committed in .ci/riscv-toolchain.txt;
-# the sha256 is also cross-checked against the GitHub release-asset digest field
-# at runtime.
+# Runners: ubuntu-24.04. The RISC-V cross toolchain is installed by
+# .github/actions/riscv-toolchain from the pin in .ci/riscv-toolchain.txt.
 #
-# Jobs (5 parallel streams):
+# Jobs, all running in parallel:
 #   format               : commentflow + clang-format-22 conformance.
-#   analysis             : trailing newline, security grep, cppcheck.
-#   analyze              : full 'make analyze' pipeline (clang static analyzer +
+#   analysis             : trailing newline, security grep, Kconfig symbols.
+#   analyze [up, analyze]: full 'make analyze' pipeline (clang static analyzer +
 #                          clang-tidy + cppcheck via compile_commands.json from
-#                          the real build).
+#                          the real build), once per config fragment. The
+#                          analyze leg also fails on a new unreferenced global
+#                          function (.ci/check-unused.py).
 #   build-and-test [up]    : configs/defconfig + fragments/up.config
 #                            (CONFIG_SMP=n) on Ubuntu's QEMU 8.2; SLIRP + TAP
 #                            integration.
@@ -133,7 +133,7 @@ jobs:
           CLANG_FORMAT: clang-format-22
         run: COMMENTFLOW="$HOME/.cache/commentflow/commentflow" .ci/check-format.sh
 
-  # ---- Lightweight static analysis (no LLVM dependency) ----
+  # ---- Source checks that need no compiler ----
   analysis:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -157,7 +157,7 @@ jobs:
           mkdir -p ~/apt-cache
           sudo apt-get update
           sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-cache" \
-            cppcheck file
+            file
 
       - name: Trailing newline
         run: .ci/check-newline.sh
@@ -168,17 +168,20 @@ jobs:
       - name: Kconfig symbol consistency
         run: .ci/check-kconfig.py
 
-      - name: Static analysis (cppcheck)
-        run: .ci/check-cppcheck.sh
-
   # Full 'make analyze' pipeline (clang analyzer + tidy + cppcheck)
   # Uses the pinned RISC-V toolchain to generate compile_commands.json from the
   # real build (so the analyzer sees the same flags GCC uses), then runs
-  # scripts/analyze.sh.  Distinct from the lightweight 'analysis' job above,
-  # which is GCC-free and only runs cppcheck --enable=warning.
+  # scripts/analyze.sh.
   analyze:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # up: the CONFIG_SMP=n code paths. analyze: SMP and every optional
+        # source.
+        fragment: [up, analyze]
+    name: analyze (${{ matrix.fragment }})
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -213,89 +216,50 @@ jobs:
             clang clang-tidy cppcheck \
             curl jq python3 device-tree-compiler file ca-certificates xz-utils
 
-      # Same pin-resolve logic as build-and-test; analyze needs the cross
-      # toolchain because compile_commands.json embeds its CC / CFLAGS so
-      # analyzer flags match the real build exactly.
-      - name: Resolve and verify pinned RISC-V toolchain
-        id: tc
+      # compile_commands.json embeds the cross toolchain's CC and CFLAGS, so the
+      # analyzer flags match the real build.
+      - name: Install the pinned RISC-V toolchain
+        uses: ./.github/actions/riscv-toolchain
+
+      - name: defconfig (${{ matrix.fragment }} overlay)
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          pin=.ci/riscv-toolchain.txt
-          release=$(awk -F= '$1=="release"{print $2}' "$pin")
-          asset=$(awk -F= '$1=="asset"{print $2}' "$pin")
-          sha256=$(awk -F= '$1=="sha256"{print $2}' "$pin")
-          if [ -z "$release" ] || [ -z "$asset" ] || [ -z "$sha256" ]; then
-            echo "::error::$pin is missing release/asset/sha256"
-            exit 1
-          fi
-          api="https://api.github.com/repos/riscv-collab/riscv-gnu-toolchain/releases/tags/${release}"
-          api_digest=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" "$api" \
-            | jq -r --arg name "$asset" \
-              '.assets[] | select(.name == $name) | .digest')
-          if [ "$api_digest" != "sha256:${sha256}" ]; then
-            echo "::error::pinned sha256 ($sha256) does not match GitHub digest ($api_digest)"
-            exit 1
-          fi
-          url="https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/${release}/${asset}"
-          {
-            echo "release=$release"
-            echo "asset=$asset"
-            echo "sha256=$sha256"
-            echo "url=$url"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Cache RISC-V toolchain
-        id: cache-tc
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.TOOLCHAIN_DIR }}
-          key: riscv-tc-${{ runner.os }}-${{ steps.tc.outputs.release }}-${{ steps.tc.outputs.sha256 }}
-
-      - name: Download and install RISC-V GNU toolchain
-        if: steps.cache-tc.outputs.cache-hit != 'true'
-        env:
-          TC_URL: ${{ steps.tc.outputs.url }}
-          TC_SHA256: ${{ steps.tc.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${TOOLCHAIN_DIR}"
-          curl -fsSL -o /tmp/riscv.tar.xz "$TC_URL"
-          echo "${TC_SHA256}  /tmp/riscv.tar.xz" | sha256sum -c -
-          stage=$(mktemp -d)
-          tar -xJf /tmp/riscv.tar.xz -C "$stage"
-          shopt -s nullglob
-          entries=( "$stage"/* )
-          shopt -u nullglob
-          if [ "${#entries[@]}" -ne 1 ] || [ ! -d "${entries[0]}" ]; then
-            echo "::error::unexpected tarball layout (expected single root dir):"
-            ls -la "$stage"
-            exit 1
-          fi
-          mv "${entries[0]}"/* "${TOOLCHAIN_DIR}/"
-          test -x "${TOOLCHAIN_DIR}/bin/${CROSS_COMPILE}gcc" \
-            || { echo "::error::${CROSS_COMPILE}gcc not found after extraction"; exit 1; }
-          rm -rf "$stage" /tmp/riscv.tar.xz
-
-      - name: Add toolchain to PATH
-        run: echo "${TOOLCHAIN_DIR}/bin" >> "$GITHUB_PATH"
-
-      - name: defconfig (ci-compatible UP overlay)
-        run: make DEFCONFIG=configs/defconfig CONFIG_FRAGMENTS=configs/fragments/up.config defconfig
+          FRAGMENT: ${{ matrix.fragment }}
+        run: make DEFCONFIG=configs/defconfig CONFIG_FRAGMENTS="configs/fragments/$FRAGMENT.config" defconfig
 
       - name: Generate compile_commands.json
         run: make compile_commands.json
 
+      # A source behind an option the overlay leaves off would go unanalyzed.
+      - name: Every source file is analyzed
+        if: matrix.fragment == 'analyze'
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in $(git ls-files 'arch/*.c' 'drivers/*.c' 'kernel/*.c' 'lib/*.c' 'user/*.c'); do
+            if ! grep -qF "\"file\": \"$f\"" compile_commands.json; then
+              echo "::error::$f is not analyzed; enable it in configs/fragments/analyze.config"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
       - name: Run make analyze
+        env:
+          # This is CI's only cppcheck run, so a missing cppcheck must fail it.
+          REQUIRE_CPPCHECK: "1"
         run: make analyze
+
+      - name: Check for unreferenced functions
+        if: matrix.fragment == 'analyze'
+        run: |
+          make CONFIG_FRAGMENTS=configs/fragments/all-features.config defconfig
+          .ci/check-unused.py
 
       - name: Upload analyze logs on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: analyze-logs
+          name: analyze-logs-${{ matrix.fragment }}
           path: build/analyze/
           if-no-files-found: ignore
           retention-days: 7
@@ -366,93 +330,8 @@ jobs:
           sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt-cache" \
             "${common[@]}" "${extra[@]}"
 
-      # Read the pinned release+asset+sha256 from .ci/riscv-toolchain.txt and
-      # cross-check the committed hash against the live GitHub release-asset
-      # digest. Both must agree before we even download.
-      - name: Resolve and verify pinned RISC-V toolchain
-        id: tc
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          pin=.ci/riscv-toolchain.txt
-          release=$(awk -F= '$1=="release"{print $2}' "$pin")
-          asset=$(awk -F= '$1=="asset"{print $2}' "$pin")
-          sha256=$(awk -F= '$1=="sha256"{print $2}' "$pin")
-          if [ -z "$release" ] || [ -z "$asset" ] || [ -z "$sha256" ]; then
-            echo "::error::$pin is missing release/asset/sha256"
-            exit 1
-          fi
-
-          # Cross-check committed sha256 against the GitHub release-asset
-          # digest field.  Catches the case where the pin file is stale or
-          # the upstream tag has been re-tagged.
-          api="https://api.github.com/repos/riscv-collab/riscv-gnu-toolchain/releases/tags/${release}"
-          api_digest=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" "$api" \
-            | jq -r --arg name "$asset" \
-              '.assets[] | select(.name == $name) | .digest')
-          if [ "$api_digest" != "sha256:${sha256}" ]; then
-            echo "::error::pinned sha256 ($sha256) does not match GitHub digest ($api_digest)"
-            exit 1
-          fi
-
-          url="https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/${release}/${asset}"
-          {
-            echo "release=$release"
-            echo "asset=$asset"
-            echo "sha256=$sha256"
-            echo "url=$url"
-          } >> "$GITHUB_OUTPUT"
-          echo "Pinned toolchain: $asset @ $release ($sha256)"
-
-      - name: Cache RISC-V toolchain
-        id: cache-tc
-        uses: actions/cache@v5
-        with:
-          path: ${{ env.TOOLCHAIN_DIR }}
-          # Cache key includes the verified sha256, not asset name: a mutated
-          # upstream asset (same name, different content) cannot silently reuse
-          # the prior cache entry.
-          key: riscv-tc-${{ runner.os }}-${{ steps.tc.outputs.release }}-${{ steps.tc.outputs.sha256 }}
-
-      - name: Download and install RISC-V GNU toolchain
-        if: steps.cache-tc.outputs.cache-hit != 'true'
-        env:
-          # Pass step outputs through env vars instead of ${{ … }} string
-          # interpolation: a hostile pin file otherwise gets to splice
-          # arbitrary shell into this 'run:'.
-          TC_URL: ${{ steps.tc.outputs.url }}
-          TC_SHA256: ${{ steps.tc.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          mkdir -p "${TOOLCHAIN_DIR}"
-          curl -fsSL -o /tmp/riscv.tar.xz "$TC_URL"
-
-          # Verify against the committed sha256 (already cross-checked
-          # against the live release digest in the previous step).
-          echo "${TC_SHA256}  /tmp/riscv.tar.xz" | sha256sum -c -
-
-          # Extract into a staging dir and confirm the layout is a single
-          # top-level directory before promoting it. Avoids --strip-components=1
-          # silently scattering a multi-root archive into TOOLCHAIN_DIR.
-          stage=$(mktemp -d)
-          tar -xJf /tmp/riscv.tar.xz -C "$stage"
-          shopt -s nullglob
-          entries=( "$stage"/* )
-          shopt -u nullglob
-          if [ "${#entries[@]}" -ne 1 ] || [ ! -d "${entries[0]}" ]; then
-            echo "::error::unexpected tarball layout (expected single root dir):"
-            ls -la "$stage"
-            exit 1
-          fi
-          mv "${entries[0]}"/* "${TOOLCHAIN_DIR}/"
-          test -x "${TOOLCHAIN_DIR}/bin/${CROSS_COMPILE}gcc" \
-            || { echo "::error::${CROSS_COMPILE}gcc not found after extraction"; exit 1; }
-          rm -rf "$stage" /tmp/riscv.tar.xz
-
-      - name: Add toolchain to PATH
-        run: echo "${TOOLCHAIN_DIR}/bin" >> "$GITHUB_PATH"
+      - name: Install the pinned RISC-V toolchain
+        uses: ./.github/actions/riscv-toolchain
 
       # QEMU from source (SMP variant only)
       # Ubuntu 24.04's QEMU 8.2.2 has a TCG rv64 SMP hart-wfi wakeup miss that
@@ -532,8 +411,8 @@ jobs:
       - name: defconfig (${{ matrix.variant }})
         # Pass matrix values through env rather than splicing them into shell
         # command. The matrix is statically defined so today's values are safe,
-        # but env-binding mirrors the rest of this workflow (TC_URL,
-        # QEMU_VERSION, etc.) and removes the splice in case a future variant
+        # but env-binding mirrors the rest of this workflow
+        # (QEMU_VERSION, etc.) and removes the splice in case a future variant
         # carries a value with shell-special characters.
         env:
           DEFCONFIG: ${{ matrix.defconfig }}

@@ -2090,37 +2090,6 @@ static i32 selftest_sigtimedwait_efault_rollback(void)
 DEFINE_SELFTEST(sigtimedwait_efault_rollback,
                 selftest_sigtimedwait_efault_rollback);
 
-/* ABI stability check: SYS_SIGQUEUE is appended at the end of the table; the
- * pre-existing trailing entries must keep their numbers.
- */
-static i32 selftest_sigqueue_abi_numbering(void)
-{
-    static_assert(SYS_THREAD_CANCEL == 93, "SYS_THREAD_CANCEL must stay at 93");
-    static_assert(SYS_THREAD_SETCANCELSTATE == 94,
-                  "SYS_THREAD_SETCANCELSTATE must stay at 94");
-    static_assert(SYS_THREAD_TESTCANCEL == 95,
-                  "SYS_THREAD_TESTCANCEL must stay at 95");
-    static_assert(SYS_CAP_DROP == 96, "SYS_CAP_DROP must stay at 96");
-    static_assert(SYS_CAP_TRANSFER == 97, "SYS_CAP_TRANSFER must stay at 97");
-    static_assert(SYS_CAP_REVOKE_DELEGATE == 98,
-                  "SYS_CAP_REVOKE_DELEGATE must stay at 98");
-    static_assert(SYS_CAP_GET_TOKEN == 99, "SYS_CAP_GET_TOKEN must stay at 99");
-    static_assert(SYS_SIGQUEUE == 100, "SYS_SIGQUEUE must be appended at 100");
-    static_assert(SYS_THREAD_CREATE_EXPLICIT == 101,
-                  "SYS_THREAD_CREATE_EXPLICIT must be appended at 101");
-    static_assert(SYS_CLOCK_NANOSLEEP == 102,
-                  "SYS_CLOCK_NANOSLEEP must be appended at 102");
-    static_assert(SYS_MUTEX_TIMEDLOCK == 103,
-                  "SYS_MUTEX_TIMEDLOCK must be appended at 103");
-    static_assert(SYS_MQ_TIMEDSEND == 104,
-                  "SYS_MQ_TIMEDSEND must be appended at 104");
-    static_assert(SYS_CLOCK_SETTIME == 105,
-                  "SYS_CLOCK_SETTIME must be appended at 105");
-    static_assert(SYS_NR == 106, "SYS_NR must stay at 106");
-    return 0;
-}
-DEFINE_SELFTEST(sigqueue_abi_numbering, selftest_sigqueue_abi_numbering);
-
 /* sys_pipe must roll back cleanly when the fd table runs out: with no free slot
  * the read end fails, and with one free slot the write end does. Each end must
  * be closed exactly once, so the pipe is freed and no fd is left behind.

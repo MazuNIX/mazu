@@ -38,7 +38,7 @@ include mk/kconfig.mk
 # Configuration (via Kconfiglib)
 ifeq ($(wildcard .config),)
 # Allow config targets to run without .config; all others require it.
-ifeq ($(filter config defconfig oldconfig clean distclean indent check-indent check-kconfig test-host test-tools,$(MAKECMDGOALS)),)
+ifeq ($(filter config defconfig oldconfig clean distclean indent check-indent check-kconfig test-host test-tools install-hooks,$(MAKECMDGOALS)),)
 $(info No .config found; run 'make defconfig' first.)
 $(error .config required — see configs/ for available defconfigs)
 endif
@@ -185,13 +185,16 @@ USER_BINS := $(patsubst user/%.S,rootfs/bin/%,$(USER_ASM_SRCS))
 
 # Keep the chained .o and .elf (symbols for GDB) instead of letting make delete
 # them as intermediates.
-.SECONDARY: $(patsubst user/%.S,$(BUILD_DIR)/user/%.o,$(USER_ASM_SRCS)) \
-            $(patsubst user/%.S,$(BUILD_DIR)/user/%.elf,$(USER_ASM_SRCS))
+USER_OBJS := $(patsubst user/%.S,$(BUILD_DIR)/user/%.o,$(USER_ASM_SRCS))
+.SECONDARY: $(USER_OBJS) $(USER_OBJS:.o=.elf)
 
 $(BUILD_DIR)/user/%.o: user/%.S $(HEADER_CONFIG) | $(BUILD_DIR)
 	$(Q)mkdir -p $(dir $@)
 	@echo "  AS      $<"
 	$(Q)$(CC) $(CPPFLAGS) -I$(dir $(HEADER_CONFIG)) $(ARCH_CFLAGS) -nostdlib -c $< -o $@
+
+# Rebuild a program when a header it includes changes.
+-include $(USER_OBJS:.o=.d)
 
 $(BUILD_DIR)/user/%.elf: $(BUILD_DIR)/user/%.o | $(BUILD_DIR)
 	@echo "  LD      $@"
@@ -224,11 +227,12 @@ QEMU_BASE := qemu-system-riscv64 -machine virt -cpu rv64 -m 1G \
 	     -device virtio-net-device,netdev=net0
 
 RUN_PORT       ?= 8080
-QEMU_SLIRP_NET := -netdev user,id=net0,net=192.168.100.0/24,host=192.168.100.1,hostfwd=tcp:127.0.0.1:$(RUN_PORT)-192.168.100.2:80
+# SLIRP networking with the guest's web server forwarded to host port $(1).
+slirp_net       = -netdev user,id=net0,net=192.168.100.0/24,host=192.168.100.1,hostfwd=tcp:127.0.0.1:$(1)-192.168.100.2:80
+QEMU_SLIRP_NET := $(call slirp_net,$(RUN_PORT))
 QEMU_TAP_NET   := -netdev tap,id=net0,ifname=vm0,script=no,downscript=no
 QEMU_PCAP      := -object filter-dump,id=dump0,netdev=net0,file=.packets.pcap
 CHECK_PORT     ?= 18080
-CHECK_QEMU_SLIRP_NET := -netdev user,id=net0,net=192.168.100.0/24,host=192.168.100.1,hostfwd=tcp:127.0.0.1:$(CHECK_PORT)-192.168.100.2:80
 CHECK_WEB_URL  := http://localhost:$(CHECK_PORT)
 
 ifneq ($(TAP),)
@@ -271,6 +275,12 @@ endif
 
 CHECK_DEPS := $(KERNEL_ELF) $(if $(filter y,$(CONFIG_VIRTIO_BLK)),$(BUILD_DIR)/disk.img)
 
+# QEMU booting this kernel, without a network backend or a serial console.
+# Each target adds its network; run adds a stdio console, and
+# scripts/qemu-run.sh a serial log.
+QEMU_BOOT = $(QEMU_BASE) -kernel $(KERNEL_ELF) $(QEMU_SEMI) $(QEMU_SMP) \
+	    $(QEMU_BLK) -display none -no-reboot
+
 run: $(CHECK_DEPS)
 	@rm -f .packets.pcap
 	@echo "Mazu kernel on QEMU ($(QEMU_NET_MODE) networking)"
@@ -283,21 +293,13 @@ run: $(CHECK_DEPS)
 			exit 1; \
 		fi; \
 	fi
-	@$(QEMU_BASE) -kernel $< \
-		$(QEMU_NETDEV) \
-		$(QEMU_SEMI) \
-		$(QEMU_SMP) \
-		$(QEMU_BLK) \
-		-serial stdio -display none -no-reboot \
-		$(QEMU_GDB_FLAGS)
+	@$(QEMU_BOOT) $(QEMU_NETDEV) -serial stdio $(QEMU_GDB_FLAGS)
 
 # --- Integration test ---------------------------------------------------------
 
-CHECK_PID     := $(BUILD_DIR)/check_qemu.pid
 CHECK_LOG     := $(BUILD_DIR)/check_serial.log
 CHECK_TIMEOUT ?= 30
 CHECK_SELFTEST_TIMEOUT ?= 120
-CHECK_SELFTEST_PID := $(BUILD_DIR)/check_selftest_qemu.pid
 CHECK_SELFTEST_LOG := $(BUILD_DIR)/check_selftest_serial.log
 
 check: $(CHECK_DEPS)
@@ -311,67 +313,9 @@ endif
 	@echo "-- pre-boot checks --"
 	@python3 ./scripts/archive.py test $(ROOTFS_DIR)
 	@echo "-- booting kernel (SLIRP) --"
-	@if command -v lsof >/dev/null 2>&1; then \
-		if lsof -i :$(CHECK_PORT) -sTCP:LISTEN -t >/dev/null 2>&1; then \
-			echo "FAIL: port $(CHECK_PORT) already in use (stale QEMU or another process)"; \
-			echo "Kill it or use CHECK_PORT=<port> make check"; \
-			exit 1; \
-		fi; \
-	fi
-	@rm -f "$(CHECK_PID)" "$(CHECK_LOG)"; \
-	$(QEMU_BASE) -kernel $(KERNEL_ELF) \
-		$(CHECK_QEMU_SLIRP_NET) \
-		$(QEMU_SEMI) \
-		$(QEMU_SMP) \
-		$(QEMU_BLK) \
-		-serial file:$(CHECK_LOG) -monitor none -display none -no-reboot \
-		-pidfile $(CHECK_PID) 2>/dev/null & \
-	BGPID=$$!; \
-	cleanup() { \
-	  kill "$$BGPID" 2>/dev/null; \
-	  sleep 0.5; \
-	  kill -0 "$$BGPID" 2>/dev/null && kill -9 "$$BGPID" 2>/dev/null; \
-	  wait "$$BGPID" 2>/dev/null; \
-	  rm -f "$(CHECK_PID)"; \
-	}; \
-	trap cleanup EXIT INT TERM; \
-	 echo "Waiting for kernel (timeout $(CHECK_TIMEOUT)s)..."; \
-	 READY=0; \
-	 for i in $$(seq 1 $(CHECK_TIMEOUT)); do \
-	   if kill -0 $$BGPID 2>/dev/null; then \
-	     printf "  [%02d/%02d] kernel not ready yet (qemu pid=%s)\n" "$$i" "$(CHECK_TIMEOUT)" "$$BGPID"; \
-	   else \
-	     printf "  [%02d/%02d] qemu is not running\n" "$$i" "$(CHECK_TIMEOUT)"; \
-	   fi; \
-	   if curl -s -o /dev/null --max-time 1 $(CHECK_WEB_URL)/ 2>/dev/null; then \
-	     READY=1; break; \
-	   fi; \
-	   sleep 1; \
-	 done; \
-	 if [ "$$READY" != "1" ]; then \
-	   echo "FAIL: kernel did not become ready in $(CHECK_TIMEOUT)s"; \
-	   if [ -f $(CHECK_LOG) ]; then \
-	     echo "Hint: see $(CHECK_LOG) (last 40 lines):"; \
-	     tail -n 40 $(CHECK_LOG); \
-	   else \
-	     echo "Hint: no serial log found at $(CHECK_LOG)"; \
-	   fi; \
-	   exit 1; \
-	 fi; \
-	 if ! kill -0 $$BGPID 2>/dev/null; then \
-	   echo "FAIL: QEMU is not running (port $(CHECK_PORT) served by another process?)"; \
-	   exit 1; \
-	 fi; \
-	 echo "Kernel ready (pid $$BGPID)"; \
-	 if [ "$(filter y,$(CONFIG_EVENTLOG))" = "y" ]; then \
-	   echo "-- KTRACE replay verification (early snapshot) --"; \
-	   curl -s --max-time 5 $(CHECK_WEB_URL)/api/klog 2>/dev/null | \
-	     python3 ./scripts/check_eventv1.py -q || \
-	     echo "  (KTRACE replay: warnings above are non-fatal)"; \
-	 fi; \
-	 echo "-- running integration tests --"; \
-	 bash ./scripts/check.sh $(CHECK_WEB_URL); \
-	 exit $$?
+	@CONFIG_EVENTLOG=$(CONFIG_EVENTLOG) ./scripts/qemu-run.sh web \
+		$(CHECK_LOG) $(CHECK_TIMEOUT) $(CHECK_WEB_URL) -- \
+		$(QEMU_BOOT) $(call slirp_net,$(CHECK_PORT)) -monitor none
 
 # --- Self-test (semihosting) --------------------------------------------------
 
@@ -380,62 +324,9 @@ ifeq ($(filter y,$(CONFIG_SEMIHOSTING)),)
 	@echo "ERROR: CONFIG_SEMIHOSTING is not enabled (set CONFIG_SEMIHOSTING=y in .config)"; exit 1
 else
 	@echo "=== Mazu self-test (semihosting) ==="
-	@rm -f "$(CHECK_SELFTEST_PID)" "$(CHECK_SELFTEST_LOG)"; \
-	$(QEMU_BASE) -kernel $(KERNEL_ELF) \
-		-semihosting-config enable=on,target=native \
-		$(QEMU_SMP) \
-		$(QEMU_BLK) \
-		-append "selftest" \
-		-serial file:$(CHECK_SELFTEST_LOG) -display none -no-reboot \
-		-netdev user,id=net0 \
-		-pidfile $(CHECK_SELFTEST_PID) 2>/dev/null & \
-	BGPID=$$!; \
-	cleanup() { \
-	  kill "$$BGPID" 2>/dev/null; \
-	  sleep 0.5; \
-	  kill -0 "$$BGPID" 2>/dev/null && kill -9 "$$BGPID" 2>/dev/null; \
-	  wait "$$BGPID" 2>/dev/null; \
-	  rm -f "$(CHECK_SELFTEST_PID)"; \
-	}; \
-	trap cleanup EXIT INT TERM; \
-	printf "  [001/%03d] starting selftests\n" "$(CHECK_SELFTEST_TIMEOUT)"; \
-	PREV_LAST=""; STALL_COUNT=0; STALL_SHOWN=""; \
-	for i in $$(seq 2 $(CHECK_SELFTEST_TIMEOUT)); do \
-	  sleep 1; \
-	  if kill -0 "$$BGPID" 2>/dev/null; then \
-	    LAST=$$(tail -n 1 "$(CHECK_SELFTEST_LOG)" 2>/dev/null | tr -d '\r'); \
-	    if [ -n "$$LAST" ]; then \
-	      if [ "$$LAST" = "$$PREV_LAST" ]; then \
-	        STALL_COUNT=$$((STALL_COUNT + 1)); \
-	        if [ "$$STALL_COUNT" -ge 5 ] && [ -z "$$STALL_SHOWN" ]; then \
-	          printf "  [%03d/%03d] stalled on: %s (waiting...)\n" "$$i" "$(CHECK_SELFTEST_TIMEOUT)" "$$LAST"; \
-	          STALL_SHOWN=1; \
-	        fi; \
-	      else \
-	        printf "  [%03d/%03d] selftests running: %s\n" "$$i" "$(CHECK_SELFTEST_TIMEOUT)" "$$LAST"; \
-	        PREV_LAST="$$LAST"; STALL_COUNT=0; STALL_SHOWN=""; \
-	      fi; \
-	    fi; \
-	  else \
-	    break; \
-	  fi; \
-	done; \
-	if kill -0 "$$BGPID" 2>/dev/null; then \
-	  echo "FAIL (selftests timed out after $(CHECK_SELFTEST_TIMEOUT)s; override with CHECK_SELFTEST_TIMEOUT=<sec>)"; \
-	  echo "Hint: see $(CHECK_SELFTEST_LOG) (last 60 lines):"; \
-	  tail -n 60 "$(CHECK_SELFTEST_LOG)" 2>/dev/null || true; \
-	  exit 1; \
-	fi; \
-	wait "$$BGPID" 2>/dev/null; \
-	RC=$$?; \
-	if [ "$$RC" -eq 0 ]; then \
-	  echo "PASS"; \
-	else \
-	  echo "FAIL (exit $$RC)"; \
-	  echo "Hint: see $(CHECK_SELFTEST_LOG) (last 60 lines):"; \
-	  tail -n 60 "$(CHECK_SELFTEST_LOG)" 2>/dev/null || true; \
-	  exit 1; \
-	fi
+	@./scripts/qemu-run.sh selftest \
+		$(CHECK_SELFTEST_LOG) $(CHECK_SELFTEST_TIMEOUT) -- \
+		$(QEMU_BOOT) -netdev user,id=net0 -append selftest
 endif
 
 # --- SMP integration test -----------------------------------------------------

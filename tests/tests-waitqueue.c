@@ -71,22 +71,23 @@ static i32 test_wait_queue_wake_all(void)
 }
 DEFINE_SELFTEST(wait_queue_wake_all, test_wait_queue_wake_all);
 
-/* Test 3: no lost wakeup. Wake fires before the task yields. The task should
- * proceed without blocking.
- */
+/* Test 3: a condition that already holds returns without queueing. */
 static volatile bool wq_no_lost_flag;
 static struct wait_queue_head wq_no_lost_head;
 
 static i32 test_wait_queue_no_lost_wakeup(void)
 {
-    wq_no_lost_flag = false;
     init_waitqueue_head(&wq_no_lost_head);
-
-    /* Set the condition BEFORE entering wait_event. */
     wq_no_lost_flag = true;
 
-    /* wait_event checks condition first; should not block at all. */
-    wait_event(wq_no_lost_head, wq_no_lost_flag);
+    /* The condition is checked first, so the wait returns without queueing: one
+     * evaluation, and the unblock reason says the condition held.
+     */
+    enum wait_unblock_reason reason = WAIT_UNBLOCK_WAKEUP;
+    u32 checks = 0;
+    wait_event_reason(wq_no_lost_head, (checks++, wq_no_lost_flag), reason);
+    SELFTEST_ASSERT(checks == 1, 1);
+    SELFTEST_ASSERT(reason == WAIT_UNBLOCK_CONDITION, 2);
     return 0;
 }
 DEFINE_SELFTEST(wait_queue_no_lost_wakeup, test_wait_queue_no_lost_wakeup);

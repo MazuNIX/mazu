@@ -1,0 +1,98 @@
+# Install the RISC-V GNU toolchain pinned in .ci/riscv-toolchain.txt into
+# TOOLCHAIN_DIR and put it on PATH. The workflow sets TOOLCHAIN_DIR and
+# CROSS_COMPILE, and must check the repository out first.
+name: Install the pinned RISC-V toolchain
+description: Verify the pin, then restore or download the toolchain.
+
+runs:
+  using: composite
+  steps:
+    # Read the pinned release+asset+sha256 and cross-check the committed hash
+    # against the live GitHub release-asset digest. Both must agree before the
+    # download.
+    - name: Resolve and verify pinned RISC-V toolchain
+      id: tc
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        pin=.ci/riscv-toolchain.txt
+        release=$(awk -F= '$1=="release"{print $2}' "$pin")
+        asset=$(awk -F= '$1=="asset"{print $2}' "$pin")
+        sha256=$(awk -F= '$1=="sha256"{print $2}' "$pin")
+        if [ -z "$release" ] || [ -z "$asset" ] || [ -z "$sha256" ]; then
+          echo "::error::$pin is missing release/asset/sha256"
+          exit 1
+        fi
+
+        # Cross-check committed sha256 against the GitHub release-asset digest
+        # field.  Catches the case where the pin file is stale or the upstream
+        # tag has been re-tagged.
+        api="https://api.github.com/repos/riscv-collab/riscv-gnu-toolchain/releases/tags/${release}"
+        api_digest=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+          -H "Accept: application/vnd.github+json" "$api" \
+          | jq -r --arg name "$asset" \
+            '.assets[] | select(.name == $name) | .digest')
+        if [ "$api_digest" != "sha256:${sha256}" ]; then
+          echo "::error::pinned sha256 ($sha256) does not match GitHub digest ($api_digest)"
+          exit 1
+        fi
+
+        url="https://github.com/riscv-collab/riscv-gnu-toolchain/releases/download/${release}/${asset}"
+        {
+          echo "release=$release"
+          echo "sha256=$sha256"
+          echo "url=$url"
+        } >> "$GITHUB_OUTPUT"
+        echo "Pinned toolchain: $asset @ $release ($sha256)"
+
+    - name: Cache RISC-V toolchain
+      id: cache-tc
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.TOOLCHAIN_DIR }}
+        # Cache key includes the verified sha256, not asset name: a mutated
+        # upstream asset (same name, different content) cannot silently reuse
+        # the prior cache entry.
+        key: riscv-tc-${{ runner.os }}-${{ steps.tc.outputs.release }}-${{ steps.tc.outputs.sha256 }}
+
+    - name: Download and install RISC-V GNU toolchain
+      if: steps.cache-tc.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        # Pass step outputs through env vars instead of ${{ … }} string
+        # interpolation: a hostile pin file otherwise gets to splice arbitrary
+        # shell into this 'run:'.
+        TC_URL: ${{ steps.tc.outputs.url }}
+        TC_SHA256: ${{ steps.tc.outputs.sha256 }}
+      run: |
+        set -euo pipefail
+        mkdir -p "${TOOLCHAIN_DIR}"
+        curl -fsSL -o /tmp/riscv.tar.xz "$TC_URL"
+
+        # Verify against the committed sha256 (already cross-checked against the
+        # live release digest in the previous step).
+        echo "${TC_SHA256}  /tmp/riscv.tar.xz" | sha256sum -c -
+
+        # Extract into a staging dir and confirm the layout is a single
+        # top-level directory before promoting it. Avoids --strip-components=1
+        # silently scattering a multi-root archive into TOOLCHAIN_DIR.
+        stage=$(mktemp -d)
+        tar -xJf /tmp/riscv.tar.xz -C "$stage"
+        shopt -s nullglob
+        entries=( "$stage"/* )
+        shopt -u nullglob
+        if [ "${#entries[@]}" -ne 1 ] || [ ! -d "${entries[0]}" ]; then
+          echo "::error::unexpected tarball layout (expected single root dir):"
+          ls -la "$stage"
+          exit 1
+        fi
+        mv "${entries[0]}"/* "${TOOLCHAIN_DIR}/"
+        test -x "${TOOLCHAIN_DIR}/bin/${CROSS_COMPILE}gcc" \
+          || { echo "::error::${CROSS_COMPILE}gcc not found after extraction"; exit 1; }
+        rm -rf "$stage" /tmp/riscv.tar.xz
+
+    - name: Add toolchain to PATH
+      shell: bash
+      run: echo "${TOOLCHAIN_DIR}/bin" >> "$GITHUB_PATH"

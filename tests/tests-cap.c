@@ -6,7 +6,6 @@
 #include <kernel/timer/posix_timer.h>
 #include <mazu/cap.h>
 #include <mazu/ipi.h>
-#include <mazu/kvalloc.h>
 #include <mazu/pcpu.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
@@ -322,16 +321,8 @@ static i32 selftest_cap_dup_reserved_slot_preserves_thread_handle(void)
     struct proc *p = proc_alloc();
     assert(p);
 
-    /* sched_task carries an embedded kernel stack and guard page; allocate it
-     * on the kvalloc heap rather than the selftest task's own stack to avoid
-     * overflowing into the guard.
-     */
-    struct option_byte_array td_mem =
-        kvalloc_alloc(sizeof(struct sched_task), alignof(struct sched_task));
-    assert(!td_mem.is_none);
-    struct byte_array td_ba = option_byte_array_checked(td_mem);
-    struct sched_task *td = byte_array_ptr(td_ba);
-    memset(td, 0, sizeof(*td));
+    struct sched_task *td = alloc_mock_task();
+    assert(td);
 
     td->proc = p;
     {
@@ -361,7 +352,7 @@ static i32 selftest_cap_dup_reserved_slot_preserves_thread_handle(void)
         proc_detach_task(p, td);
         proc_table_unlock_irqrestore(flags);
     }
-    kvalloc_free(td_ba);
+    free_mock_task(td);
     proc_free(p);
     return 0;
 }

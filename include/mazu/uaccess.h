@@ -11,6 +11,7 @@
 #ifndef MAZU_UACCESS_H
 #define MAZU_UACCESS_H
 
+#include <mazu/abi.h>
 #include <mazu/base.h>
 
 struct trap_frame;
@@ -29,7 +30,6 @@ struct trap_frame;
 #define USER_STACK_TOP 0x80000000UL
 static_assert(USER_CODE_BASE >> 30 == (USER_STACK_TOP - 1) >> 30,
               "user window must fit in one Sv39 root entry (1 GiB)");
-#define USER_STACK_SIZE (4UL * PAGE_SIZE)
 
 /* Check whether [uaddr, uaddr+len) is a valid user-accessible range.
  * Returns true if the range falls within the user address window and every

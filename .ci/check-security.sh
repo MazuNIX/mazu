@@ -8,15 +8,18 @@
 # 2. Hard-coded secrets -- catch accidental key leaks in source.
 # 3. Dangerous preprocessor -- flag disabled hardening options.
 #
-# This is a coarse gate, not a parser.  AST-aware semantics live in cppcheck
-# (`.ci/check-cppcheck.sh`) and clang-tidy (`scripts/analyze.sh`); this script
-# stays a fast grep so it can run without the cross toolchain.
+# This is a coarse gate, not a parser.  AST-aware semantics live in clang-tidy
+# and cppcheck (`scripts/analyze.sh`); this script stays a fast grep so it can
+# run without the cross toolchain.
 
 set -euo pipefail
 
 failed=0
 
-banned='(^|[^[:alnum:]_])(gets|sprintf|vsprintf|strcpy|stpcpy|strcat|atoi|atol|atoll|atof|mktemp|tmpnam|tempnam)[[:space:]]*\('
+# shellcheck source=../scripts/common.sh
+. "$(dirname "$0")/../scripts/common.sh"
+
+banned="(^|[^[:alnum:]_])($BANNED_FUNCTIONS)[[:space:]]*\("
 secrets='(password|secret|api_key|private_key|token)[[:space:]]*=[[:space:]]*"[^"]+'
 dangerous_pp='#[[:space:]]*(undef|define)[[:space:]]+((_FORTIFY_SOURCE[[:space:]]+0)|(__SSP__))'
 
@@ -42,6 +45,7 @@ report() {
     return 1
 }
 
+# Git pathspecs let '*' cross directories, so these cover every depth.
 while IFS= read -r -d '' f; do
     if report "$banned" "$f" "Banned function"; then
         failed=1
@@ -53,12 +57,12 @@ while IFS= read -r -d '' f; do
         failed=1
     fi
 done < <(git ls-files -z -- \
-    'arch/**/*.c' 'arch/**/*.h' \
-    'drivers/**/*.c' 'drivers/**/*.h' \
-    'include/**/*.h' \
-    'kernel/**/*.c' 'kernel/**/*.h' \
-    'lib/*.c' 'lib/*.h' \
-    'user/**/*.c' 'user/**/*.h')
+    'arch/*.[ch]' \
+    'drivers/*.[ch]' \
+    'include/*.h' \
+    'kernel/*.[ch]' \
+    'lib/*.[ch]' \
+    'user/*.[ch]')
 
 if [ "$failed" -eq 0 ]; then
     echo "Security checks passed."

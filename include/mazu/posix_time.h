@@ -9,19 +9,13 @@
 #ifndef MAZU_POSIX_TIME_H
 #define MAZU_POSIX_TIME_H
 
+#include <mazu/abi.h>
 #include <mazu/base.h>
 
 struct timespec {
     i64 tv_sec;
     i64 tv_nsec;
 };
-
-#define CLOCK_REALTIME 0
-#define CLOCK_MONOTONIC 1
-#define CLOCK_PROCESS_CPUTIME_ID 2
-#define CLOCK_THREAD_CPUTIME_ID 3
-
-#define TIMER_ABSTIME 1
 
 #define NSEC_PER_SEC 1000000000LL
 #define NSEC_PER_MSEC 1000000LL

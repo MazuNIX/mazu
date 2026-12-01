@@ -160,4 +160,7 @@ never calls them:
   as `__bswapdi2` and `__clzdi2`, may be called by code the compiler
   generates.
 
-The linker drops all of these from an image that does not use them.
+The linker drops all of these from an image that does not use them. CI links an
+image with every optional feature and no selftests, and
+`.ci/check-unused.py` fails when the global functions the linker drops differ
+from this list.

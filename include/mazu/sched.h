@@ -13,6 +13,7 @@
 #define MAZU_SCHED_H
 
 #include <isr.h>
+#include <mazu/abi.h>
 #include <mazu/base.h>
 #include <mazu/callout.h>
 #include <mazu/error.h>
@@ -23,13 +24,6 @@
 #include <mazu/tls.h>
 #include <mazu/waitqueue.h>
 
-/* Direct defconfig copies may omit implicit Kconfig defaults. Keep scheduler
- * buildable by providing the canonical defaults here.
- */
-#ifndef CONFIG_SCHED_NPRIO
-#define CONFIG_SCHED_NPRIO 4
-#endif
-
 /* Magic number for struct sched_task (ASCII 'task'). */
 #define TASK_MAGIC 0x7461736BU
 
@@ -39,14 +33,6 @@ struct futex_pi_state;
 
 #define TASK_STACK_SIZE 0x4000
 #define TASK_GUARD_SIZE PAGE_SIZE
-
-/* Priority levels: higher numeric value = higher priority. CONFIG_SCHED_NPRIO
- * determines the total number of levels (default 4).
- */
-#define SCHED_PRIO_IDLE 0
-#define SCHED_PRIO_NORMAL 1
-#define SCHED_PRIO_HIGH 2
-#define SCHED_PRIO_REALTIME 3
 
 #ifdef CONFIG_SCHED_DEADLINE
 

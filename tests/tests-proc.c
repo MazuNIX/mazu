@@ -421,18 +421,10 @@ static i32 selftest_proc_task_list(void)
      */
     proc_set_state(p, PROC_STATE_RUNNING);
 
-    struct option_byte_array a_mem =
-        kvalloc_alloc(sizeof(struct sched_task), alignof(struct sched_task));
-    struct option_byte_array b_mem =
-        kvalloc_alloc(sizeof(struct sched_task), alignof(struct sched_task));
-    assert(!a_mem.is_none);
-    assert(!b_mem.is_none);
-    struct byte_array a_ba = option_byte_array_checked(a_mem);
-    struct byte_array b_ba = option_byte_array_checked(b_mem);
-    struct sched_task *dummy_a = byte_array_ptr(a_ba);
-    struct sched_task *dummy_b = byte_array_ptr(b_ba);
-    memset(dummy_a, 0, sizeof(*dummy_a));
-    memset(dummy_b, 0, sizeof(*dummy_b));
+    struct sched_task *dummy_a = alloc_mock_task();
+    struct sched_task *dummy_b = alloc_mock_task();
+    assert(dummy_a);
+    assert(dummy_b);
 
     /* First attach (n_tasks == 0) bypasses the reservation requirement;
      * proc_attach_task picks slot 0 and elects the leader.
@@ -501,8 +493,8 @@ static i32 selftest_proc_task_list(void)
     assert(p->n_tasks == 0);
     assert(proc_thread_group_leader(p) == NULL);
 
-    kvalloc_free(a_ba);
-    kvalloc_free(b_ba);
+    free_mock_task(dummy_a);
+    free_mock_task(dummy_b);
     proc_set_state(p, PROC_STATE_ZOMBIE);
     proc_free(p);
     return 0;

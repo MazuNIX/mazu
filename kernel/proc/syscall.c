@@ -48,6 +48,30 @@
  * silently writes past the end during dispatch.
  */
 static_assert(SYS_NR <= 128, "syscall_allow[2] only covers nrs 0..127");
+
+/* Syscall numbers are ABI: new entries are only appended. */
+static_assert(SYS_THREAD_CANCEL == 93, "SYS_THREAD_CANCEL must stay at 93");
+static_assert(SYS_THREAD_SETCANCELSTATE == 94,
+              "SYS_THREAD_SETCANCELSTATE must stay at 94");
+static_assert(SYS_THREAD_TESTCANCEL == 95,
+              "SYS_THREAD_TESTCANCEL must stay at 95");
+static_assert(SYS_CAP_DROP == 96, "SYS_CAP_DROP must stay at 96");
+static_assert(SYS_CAP_TRANSFER == 97, "SYS_CAP_TRANSFER must stay at 97");
+static_assert(SYS_CAP_REVOKE_DELEGATE == 98,
+              "SYS_CAP_REVOKE_DELEGATE must stay at 98");
+static_assert(SYS_CAP_GET_TOKEN == 99, "SYS_CAP_GET_TOKEN must stay at 99");
+static_assert(SYS_SIGQUEUE == 100, "SYS_SIGQUEUE must be appended at 100");
+static_assert(SYS_THREAD_CREATE_EXPLICIT == 101,
+              "SYS_THREAD_CREATE_EXPLICIT must be appended at 101");
+static_assert(SYS_CLOCK_NANOSLEEP == 102,
+              "SYS_CLOCK_NANOSLEEP must be appended at 102");
+static_assert(SYS_MUTEX_TIMEDLOCK == 103,
+              "SYS_MUTEX_TIMEDLOCK must be appended at 103");
+static_assert(SYS_MQ_TIMEDSEND == 104,
+              "SYS_MQ_TIMEDSEND must be appended at 104");
+static_assert(SYS_CLOCK_SETTIME == 105,
+              "SYS_CLOCK_SETTIME must be appended at 105");
+static_assert(SYS_NR == 106, "SYS_NR must stay at 106");
 static_assert(SYS_NR <= SPAWN_SYSCALL_RESTRICTED,
               "the restricted-list marker must not be a syscall");
 

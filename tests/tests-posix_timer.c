@@ -1,25 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 
-#include <mazu/kvalloc.h>
 #include <mazu/proc.h>
 #include <mazu/selftest.h>
 #include "tests-common.h"
-
-static struct sched_task *alloc_mock_task(void)
-{
-    struct option_byte_array td_mem =
-        kvalloc_alloc(sizeof(struct sched_task), alignof(struct sched_task));
-    if (td_mem.is_none)
-        return NULL;
-    struct sched_task *td = byte_array_ptr(option_byte_array_checked(td_mem));
-    memset(td, 0, sizeof(*td));
-    return td;
-}
-
-static void free_mock_task(struct sched_task *td)
-{
-    kvalloc_free(byte_array_new((byte *) td, sizeof(*td)));
-}
+#include "tests-proc-helpers.h"
 
 static bool attach_mock_task(struct proc *p, struct sched_task *td)
 {

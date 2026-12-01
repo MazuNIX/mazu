@@ -8,9 +8,9 @@
 /* Test stages and tasks. */
 
 /* Test stages: private to this file, offset past production stages. */
-#define TEST_STAGE_A 3
-#define TEST_STAGE_B 4
-#define TEST_STAGE_C 5
+#define TEST_STAGE_A (INITGRAPH_STAGE_COUNT + 0)
+#define TEST_STAGE_B (INITGRAPH_STAGE_COUNT + 1)
+#define TEST_STAGE_C (INITGRAPH_STAGE_COUNT + 2)
 
 static_assert(TEST_STAGE_C < INITGRAPH_MAX_STAGES,
               "test stages exceed INITGRAPH_MAX_STAGES");

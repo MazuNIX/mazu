@@ -3,6 +3,7 @@
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
 #include <mazu/time.h>
+#include "tests-common.h"
 
 /* Test: admission control rejects over-utilization. */
 static i32 test_dl_admission_reject(void)
@@ -265,13 +266,22 @@ static i32 test_dl_clearattr_idempotent(void)
 }
 DEFINE_SELFTEST(dl_clearattr_idempotent, test_dl_clearattr_idempotent);
 
-/* Test: telemetry stats API. */
+/* Test: the admission count follows setattr and clearattr. */
 static i32 test_dl_stats(void)
 {
-    struct sched_dl_stats stats;
-    sched_dl_get_stats(&stats);
-    (void) stats.nr_admitted;
-    (void) stats.nr_deadline_misses;
+    struct sched_task *cur = get_pcpu()->curthread;
+    SELFTEST_ASSERT(cur, 1);
+
+    struct sched_dl_stats before, admitted, cleared;
+    sched_dl_get_stats(&before);
+    SELFTEST_ASSERT(
+        !sched_dl_setattr(cur, 10000000ULL, 50000000ULL, 100000000ULL), 2);
+    sched_dl_get_stats(&admitted);
+    sched_dl_clearattr(cur);
+    sched_dl_get_stats(&cleared);
+
+    SELFTEST_ASSERT(admitted.nr_admitted == before.nr_admitted + 1, 3);
+    SELFTEST_ASSERT(cleared.nr_admitted == before.nr_admitted, 4);
     return 0;
 }
 DEFINE_SELFTEST(dl_stats, test_dl_stats);
