@@ -67,7 +67,6 @@ struct result sfs_format(struct bcache *cache, u32 total_sectors);
 struct_result(sfs, struct sfs *);
 struct result_sfs sfs_mount(struct bcache *cache);
 
-struct result sfs_fsck(struct sfs *fs);
 struct vfs_ops sfs_vfs_ops(void);
 
 #endif /* MAZU_SFS_H */

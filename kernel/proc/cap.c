@@ -764,6 +764,16 @@ bool cap_fd_is_valid(struct proc *p, i32 fd)
     return slot.valid && slot.type == CAP_TYPE_FD;
 }
 
+bool cap_fd_is_pipe(struct proc *p, i32 fd)
+{
+    struct cap_ref ref = cap_lookup_fd(p, fd, 0);
+    if (!ref.ptr)
+        return false;
+    bool is_pipe = ((struct fd_pool_entry *) ref.ptr)->kind == CAP_FD_KIND_PIPE;
+    cap_put_ref(&ref);
+    return is_pipe;
+}
+
 bool cap_fd_has_rights(struct proc *p, i32 fd, u8 rights)
 {
     struct cap_slot_view slot = cap_slot_read(p, fd);
@@ -779,26 +789,6 @@ bool cap_fd_is_seekable(struct proc *p, i32 fd)
     bool seekable = ((struct fd_pool_entry *) ref.ptr)->is_seekable;
     cap_put_ref(&ref);
     return seekable;
-}
-
-bool cap_fd_is_pipe(struct proc *p, i32 fd)
-{
-    struct cap_ref ref = cap_lookup_fd(p, fd, 0);
-    if (!ref.ptr)
-        return false;
-    bool is_pipe = ((struct fd_pool_entry *) ref.ptr)->kind == CAP_FD_KIND_PIPE;
-    cap_put_ref(&ref);
-    return is_pipe;
-}
-
-bool cap_fd_pipe_read_end(struct proc *p, i32 fd)
-{
-    struct cap_ref ref = cap_lookup_fd(p, fd, 0);
-    if (!ref.ptr)
-        return false;
-    bool read_end = ((struct fd_pool_entry *) ref.ptr)->pipe_read_end;
-    cap_put_ref(&ref);
-    return read_end;
 }
 
 u32 cap_fd_open_flags(struct proc *p, i32 fd)

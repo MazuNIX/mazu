@@ -8,7 +8,6 @@
  */
 
 #include "sync_handle.h"
-#include <mazu/init.h>
 #include <mazu/proc.h>
 #include <mazu/spinlock.h>
 
@@ -141,20 +140,6 @@ static inline bool sync_owner_ok(struct proc *owner,
         }                                                                    \
     } while (0)
 
-void sync_handle_init(void)
-{
-    for (i32 i = 0; i < SYNC_MAX_MUTEXES; i++)
-        mutex_pool[i].in_use = false;
-    for (i32 i = 0; i < SYNC_MAX_CONDVARS; i++)
-        condvar_pool[i].in_use = false;
-    for (i32 i = 0; i < SYNC_MAX_SEMAPHORES; i++)
-        sem_pool[i].in_use = false;
-    for (i32 i = 0; i < SYNC_MAX_BARRIERS; i++)
-        barrier_pool[i].in_use = false;
-    for (i32 i = 0; i < SYNC_MAX_RWLOCKS; i++)
-        rwlock_pool[i].in_use = false;
-}
-
 /* sync_*_get returns the kernel-internal primitive pointer for a live pool
  * slot. It assumes the capability layer has already authorized the caller (and
  * pinned an active-use refcount via sync_*_inc_idx); the historical owner check
@@ -237,9 +222,3 @@ i32 sync_rwlock_alloc(struct proc *owner)
     spin_unlock_irqrestore(&sync_lock, flags);
     return idx < 0 ? -(i32) EAGAIN : idx;
 }
-
-static void sync_handle_boot_init(u32 flag __unused)
-{
-    sync_handle_init();
-}
-DEFINE_INIT_HOOK(sync_handle_boot_init, INIT_LEVEL_SUBSYS, INIT_FLAG_PRIMARY);

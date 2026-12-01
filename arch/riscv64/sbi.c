@@ -26,7 +26,7 @@ char intr_stacks[MAX_CPUS][INTR_STACK_SIZE] __aligned(16);
 volatile u32 nr_cpus_online = 1;
 #endif
 
-/* Global CPU state masks -- used by cpumask.h inline helpers. */
+/* Global CPU state, accessed through the cpumask.h inline helpers. */
 struct mp_state mp_state;
 
 bool sbi_has_hsm;
@@ -98,6 +98,4 @@ void sbi_set_timer(u64 stime_value)
     sbi_ecall(SBI_EXT_TIMER, SBI_TIMER_SET_TIMER, stime_value, 0, 0);
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(sbi)
-#endif /* CONFIG_SEMIHOSTING */

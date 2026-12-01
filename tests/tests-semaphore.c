@@ -11,6 +11,17 @@
 #include <kernel/sync/semaphore.h>
 #include "tests-common.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static void sem_wait(struct semaphore *sem)
+{
+    /* Test tasks are kernel tasks with no signal pending, so the interruptible
+     * wait never returns early.
+     */
+    i32 rc = sem_wait_interruptible(sem);
+    ALWAYS_ASSERT(rc == 0);
+}
+
 /* Test 1: sem_post then sem_wait does not block. */
 static i32 test_sem_basic(void)
 {

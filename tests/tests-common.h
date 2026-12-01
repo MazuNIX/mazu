@@ -11,7 +11,15 @@
 #ifndef TESTS_COMMON_H
 #define TESTS_COMMON_H
 
+#include <mazu/sched.h>
 #include <mazu/selftest.h>
+
+/* Create a test task at SCHED_PRIO_NORMAL on any hart. */
+static inline struct result sched_create_task(sched_callback_func_t callback,
+                                              void *context)
+{
+    return sched_create_task_prio(callback, context, SCHED_PRIO_NORMAL);
+}
 
 /* Return 'rc' from the enclosing function if 'cond' is false. Keeps the
  * lightweight selftest convention (return nonzero = fail) while giving each

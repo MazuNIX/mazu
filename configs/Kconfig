@@ -225,25 +225,6 @@ menu "Networking Features"
           Set Don't-Fragment on all outbound TCP packets and handle
           ICMP Fragmentation Needed (Type 3 Code 4) to discover the
           path MTU.  Reduces TCP MSS to avoid IP fragmentation.
-
-    config TCP_SACK
-        bool "TCP Selective Acknowledgment (RFC 2018)"
-        default y
-        help
-          Negotiate SACK-permitted on SYN and generate SACK blocks in
-          ACKs when out-of-order segments are received.  On the sender
-          side, parse peer SACK blocks to selectively retransmit only
-          missing segments during fast recovery.
-
-    config SYN_COOKIES
-        bool "SYN cookies (RFC 4987)"
-        default n
-        help
-          When the SYN backlog exceeds a threshold, encode connection
-          state into the ISN (SYN cookie) instead of allocating a
-          connection slot.  This defends against SYN flood attacks at
-          the cost of losing TCP options (SACK, timestamps, window
-          scale) for cookie-validated connections.
 endmenu
 
 menu "Memory Layout"
@@ -289,8 +270,10 @@ menu "Build Options"
         default n
         help
           Enable the RISC-V semihosting protocol for host
-          communication (early console, exit codes, host file I/O).
-          Development tool; compile out for production.
+          communication (early console, exit codes, command line).
+          Also compiles in the selftests and their runner; with it
+          off, no test code reaches the kernel. Development tool;
+          compile out for production.
 
     config UBSAN
         bool "Undefined behavior sanitizer (UBSan trap mode)"

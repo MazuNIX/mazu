@@ -150,9 +150,15 @@ typedef __builtin_va_list va_list;
 
 /* Include a test file: #include __INC_TEST(vfs) expands to <tests/tests-vfs.c>.
  * Two-level expansion ensures macro arguments substitute before header-name
- * formation, following L4's __INC_ARCH() pattern.
+ * formation, following L4's __INC_ARCH() pattern. Selftests run only under
+ * semihosting, so without it every site includes an empty header instead and no
+ * test code, test INIT_TASK, or test global reaches the kernel.
  */
+#if CONFIG_SEMIHOSTING
 #define __INC_TEST2(x) <tests/tests-x.c>
+#else
+#define __INC_TEST2(x) <mazu/no-selftest.h>
+#endif
 #define __INC_TEST(x) __INC_TEST2(x)
 
 #endif /* MAZU_BASE_H */

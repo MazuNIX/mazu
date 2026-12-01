@@ -12,6 +12,20 @@
 #include <mazu/sched.h>
 #include "tests-common.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static void rwlock_rdlock(struct rwlock *rw)
+{
+    i32 rc = rwlock_rdlock_interruptible(rw);
+    ALWAYS_ASSERT(rc == 0);
+}
+
+static void rwlock_wrlock(struct rwlock *rw)
+{
+    i32 rc = rwlock_wrlock_interruptible(rw);
+    ALWAYS_ASSERT(rc == 0);
+}
+
 /* Test 1: two readers can hold concurrently. */
 static struct rwlock test_rw;
 static volatile i32 rw_readers_active;

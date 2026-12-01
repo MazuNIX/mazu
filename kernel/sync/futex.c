@@ -12,7 +12,6 @@
 
 #include "futex.h"
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/list.h>
 #include <mazu/print.h>

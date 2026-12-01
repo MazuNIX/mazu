@@ -22,8 +22,8 @@ to the kernel image.
 
 | Defconfig | Description |
 |-----------|-------------|
-| `configs/defconfig` | Default hard-RT profile: SMP, EDF, mixed-criticality, latency tracing, TCP + SACK, UDP, mDNS, virtio-blk, semihosting (DHCP disabled; configure statically via `rootfs/config.txt`) |
-| `configs/rt_defconfig` | Leaner RT validation profile: SMP, latency tracing, UDP + mDNS, TCP + SACK, semihosting (no EDF, no mixed-criticality, no virtio-blk) |
+| `configs/defconfig` | Default hard-RT profile: SMP, EDF, mixed-criticality, latency tracing, TCP, UDP, mDNS, virtio-blk, semihosting (DHCP disabled; configure statically via `rootfs/config.txt`) |
+| `configs/rt_defconfig` | Leaner RT validation profile: SMP, latency tracing, UDP + mDNS, TCP, semihosting (no EDF, no mixed-criticality, no virtio-blk) |
 
 ## Reusable configuration fragments
 
@@ -41,7 +41,6 @@ several Kconfig defaults).
 | Symbol | Defconfig | Description |
 |--------|-----------|-------------|
 | `CONFIG_NET_TCP` | y | TCP/IP stack with connection pool, Reno CC, RTT retransmission, sliding window |
-| `CONFIG_TCP_SACK` | y | TCP selective acknowledgment (RFC 2018) |
 | `CONFIG_WEBSOCKET` | y | WebSocket upgrade path (SHA-1, Base64, frame codec, PING/PONG/CLOSE) |
 | `CONFIG_SCHED_PREEMPTIVE` | y | Mandatory timer-driven kernel preemption |
 | `CONFIG_SCHED_DEADLINE` | y | EDF deadline scheduling with admission control |

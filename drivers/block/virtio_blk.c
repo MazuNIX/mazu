@@ -578,6 +578,4 @@ struct result virtio_blk_probe(void)
     return res;
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(virtio_blk)
-#endif

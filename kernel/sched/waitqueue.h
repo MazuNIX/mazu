@@ -42,7 +42,6 @@ void init_waitqueue_head(struct wait_queue_head *wq);
 void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e);
 void finish_wait(struct wait_queue_head *wq, struct wait_queue_entry *e);
 int wake_up(struct wait_queue_head *wq, int nr);
-int wake_up_cancel(struct wait_queue_head *wq, int nr);
 
 static inline bool wait_unblock_is_terminal(enum wait_unblock_reason reason)
 {

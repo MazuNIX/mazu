@@ -17,7 +17,6 @@
 #include <mazu/callout.h>
 #include <mazu/cpumask.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/ipi.h>
 #include <mazu/paging.h>

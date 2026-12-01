@@ -21,7 +21,6 @@
  * inline (good enough for mDNS queriers in practice).
  */
 
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/net/ip.h>
 #include <mazu/net/mac_addr.h>

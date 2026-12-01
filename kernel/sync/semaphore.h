@@ -28,10 +28,9 @@ struct semaphore {
 
 void sem_init(struct semaphore *sem, i32 initial_count);
 
-/* Acquire a token, blocking if count is zero. */
-void sem_wait(struct semaphore *sem);
-
-/* Like sem_wait, but returns -EINTR if a signal becomes pending. */
+/* Take a token, blocking until one is posted; returns -EINTR if a signal
+ * becomes pending first.
+ */
 i32 sem_wait_interruptible(struct semaphore *sem);
 
 /* Try to acquire without blocking.  Returns 0 on success, -EAGAIN if empty. */

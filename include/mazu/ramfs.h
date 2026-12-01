@@ -127,11 +127,6 @@ struct result ram_fs_unlink(struct ram_fs_node *root, struct str path);
  */
 struct result ram_fs_rmdir(struct ram_fs_node *root, struct str path);
 
-/* Truncate a file to zero length. */
-struct result ram_fs_truncate(struct ram_fs_node *node);
 #endif
-
-/* Return the Nth child of a directory node, or NULL if index out of range. */
-struct ram_fs_node *ram_fs_child_at(struct ram_fs_node *dir, sz index);
 
 #endif /* MAZU_RAMFS_H */

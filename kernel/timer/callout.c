@@ -188,11 +188,6 @@ void callout_set_ticks(struct callout *c,
     intr_restore(flags);
 }
 
-void callout_set_usec(struct callout *c, u64 usec, callout_fn_t func, void *arg)
-{
-    callout_set_ticks(c, time_usec_to_ticks(usec), func, arg);
-}
-
 void callout_cancel(struct callout *c)
 {
     assert(c);
@@ -389,12 +384,6 @@ void callout_subsys_init(void)
     u32 cpu = get_cpuid();
     list_init(&callout_list[cpu]);
     callout_lock[cpu] = (spinlock_t) SPINLOCK_INITIALIZER;
-}
-
-bool callout_list_empty(void)
-{
-    u32 cpu = get_cpuid();
-    return list_empty(&callout_list[cpu]);
 }
 
 void callout_get_stats(struct callout_stats *out)

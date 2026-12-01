@@ -37,7 +37,6 @@ typedef void (*sig_handler_fn_t)(i32);
 struct sigaction_entry {
     sig_handler_fn_t handler;
     u32 sa_mask;
-    u32 sa_flags;
 };
 
 struct signal_value_queue {
@@ -296,7 +295,6 @@ struct proc *proc_alloc(void);
 
 /* Close a single file descriptor in a process. */
 void proc_close_fd(struct proc *p, i32 fd);
-void proc_close_fd_locked(struct proc *p, i32 fd);
 
 /* Free a process entry back to the table. */
 void proc_free(struct proc *p);
@@ -391,9 +389,6 @@ void proc_free_user_pages(struct proc *p);
 /* Register a VMA in the process.  Returns 0 on success, -ENOMEM if full. */
 __must_check i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms);
 bool proc_remove_vma(struct proc *p, vaddr_t base, sz len);
-
-/* Check whether [addr, addr+len) falls entirely within a registered VMA. */
-bool proc_vma_contains(struct proc *p, ptr addr, sz len);
 
 /* Check spatial containment AND that the VMA's perms satisfy required_perms.
  * Pass 0 for required_perms to check containment only (same as above).

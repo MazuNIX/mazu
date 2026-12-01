@@ -84,7 +84,6 @@ void netdev_unregister_device(struct netdev *dev);
  * lookups are expected to be unique.
  */
 struct netdev *netdev_lookup_ip_addr(struct ipv4_addr ip_addr);
-struct netdev *netdev_lookup_mac_addr(struct mac_addr mac_addr);
 void netdev_put(struct netdev *netdev);
 void netdev_get_info(struct netdev *netdev, struct netdev_info *out);
 void netdev_set_ip_addr(struct netdev *netdev, struct ipv4_addr ip_addr);

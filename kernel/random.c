@@ -42,7 +42,6 @@
 #include <fdt.h>
 #include <mazu/base.h>
 #include <mazu/byte.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/pcpu.h>
 #include <mazu/print.h>
@@ -461,6 +460,4 @@ INIT_TASK("random",
           INIT_ENTAILS_NONE,
           INIT_FLAG_PRIMARY);
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(random)
-#endif

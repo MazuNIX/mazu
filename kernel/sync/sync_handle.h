@@ -71,9 +71,6 @@ struct sync_rwlock_slot {
     bool in_use;
 };
 
-/* Initialize the sync handle table.  Called once during boot. */
-void sync_handle_init(void);
-
 /* All alloc functions take the owning process for isolation. All get functions
  * validate the caller matches the owner. The _inc_idx helpers atomically take
  * an active-use reference on the underlying primitive.

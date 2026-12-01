@@ -121,10 +121,10 @@ static i32 selftest_sys_mq_open_emfile_rollback(void)
 
     i32 handles[MQ_MAX_QUEUES];
     for (i32 i = 0; i < MQ_MAX_QUEUES; i++) {
-        handles[i] = mqueue_open(NULL, 4, 8);
+        handles[i] = mqueue_open(4, 8);
         assert(handles[i] >= 0);
     }
-    assert(mqueue_open(NULL, 4, 8) == -(i32) EAGAIN);
+    assert(mqueue_open(4, 8) == -(i32) EAGAIN);
     for (i32 i = 0; i < MQ_MAX_QUEUES; i++)
         assert(mqueue_close(handles[i]) == 0);
 

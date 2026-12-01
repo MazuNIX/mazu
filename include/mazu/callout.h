@@ -45,12 +45,6 @@ void callout_set_ticks(struct callout *c,
                        callout_fn_t func,
                        void *arg);
 
-/* Convenience: arm a callout to fire after 'usec' microseconds. */
-void callout_set_usec(struct callout *c,
-                      u64 usec,
-                      callout_fn_t func,
-                      void *arg);
-
 /* Cancel an armed callout. No-op if not armed. Reprograms the hardware timer if
  * the canceled callout was at the head. On cross-hart head cancellation, sends
  * IPI_TIMER so the owning hart recomputes its merged deadline and reprograms
@@ -81,9 +75,6 @@ void callout_process(void);
  * time_init_secondary (secondary harts).
  */
 void callout_subsys_init(void);
-
-/* Return true if the current hart's callout list is empty. */
-bool callout_list_empty(void);
 
 /* Callout telemetry: aggregated across all harts. */
 struct callout_stats {

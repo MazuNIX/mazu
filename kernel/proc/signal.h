@@ -46,12 +46,6 @@ static inline u32 sig_bit(i32 signo)
     return 1U << signo;
 }
 
-/* Initialize per-process signal state for a new process. The per-thread fields
- * (pending/blocked/frame_*) live in struct sched_task::td_sig and are zeroed at
- * task creation, not here.
- */
-void signal_init(struct signal_state *ss);
-
 /* Enqueue a signal to a process. Process-directed delivery records the bit in
  * proc_pending and picks one thread only as a wakeup hint.
  * Returns 0 or -errno.

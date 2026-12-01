@@ -36,8 +36,8 @@ void klog_security_event(const char *action,
                          u16 tid,
                          u64 syscall_nr,
                          u16 err_code);
-sz klog_drain(char *out, sz max);
 sz klog_peek(char *out, sz max);
+sz klog_drain(char *out, sz max);
 bool klog_has_data(void);
 u64 klog_dropped(void);
 

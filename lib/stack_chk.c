@@ -58,6 +58,4 @@ __attribute__((no_stack_protector)) void stack_chk_init(void)
     __stack_chk_guard = guard;
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(stack_chk)
-#endif

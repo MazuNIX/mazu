@@ -160,7 +160,7 @@ static void wq_reason_waiter(void *ctx __unused)
         prepare_to_wait(&wq_reason_head, &wqe);
 
         /* Signal readiness AFTER linking into the queue so the main task's
-         * wake_up_cancel always finds us queued.
+         * cancel wake always finds us queued.
          */
         wq_reason_ready = true;
         if (wq_reason_flag || wait_unblock_is_terminal(wqe.reason))
@@ -187,7 +187,7 @@ static i32 test_wait_queue_reason_preserve(void)
     SELFTEST_ASSERT(!selftest_poll_flag(&(wq_reason_ready), 20, 50), 2);
     SELFTEST_KICK_AND_YIELD(20);
 
-    wake_up_cancel(&wq_reason_head, 1);
+    wake_up_reason(&wq_reason_head, 1, WAIT_UNBLOCK_CANCEL);
 
     /* Wait for the waiter to observe the cancel reason. */
     for (i32 i = 0; i < 40 && wq_reason_seen == WAIT_UNBLOCK_NONE; i++) {

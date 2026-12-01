@@ -98,15 +98,6 @@ struct shell_session *shell_create(u32 sid)
     return shell_alloc_slot(sid);
 }
 
-struct shell_session *shell_find_or_create(u32 sid)
-{
-    for (sz i = 0; i < SHELL_MAX_SESSIONS; i++) {
-        if (global_sessions[i].active && global_sessions[i].sid == sid)
-            return &global_sessions[i];
-    }
-    return shell_alloc_slot(sid);
-}
-
 struct shell_session *shell_find(u32 sid)
 {
     for (sz i = 0; i < SHELL_MAX_SESSIONS; i++) {

@@ -12,6 +12,13 @@
 #include <mazu/sched.h>
 #include "tests-common.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static i32 barrier_wait(struct barrier *b)
+{
+    return barrier_wait_interruptible(b);
+}
+
 /* Test 1+2: barrier synchronization and serial-thread. */
 #define BARRIER_TEST_TASKS 4
 static struct barrier test_barrier;

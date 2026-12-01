@@ -224,7 +224,7 @@ static i32 test_tcp_syn_sent_state_name(void)
 DEFINE_SELFTEST(tcp_syn_sent_state_name, test_tcp_syn_sent_state_name);
 
 #ifdef TCP_DELAYED_ACK_MS
-/* Test 6: Delayed ACK constants are in sane range (P2.9n). */
+/* Test 6: Delayed ACK constants are in sane range. */
 static i32 test_tcp_delayed_ack_constants(void)
 {
     /* RFC 1122 §4.2.3.2: delayed ACK must not exceed 500ms. Uses 200ms
@@ -242,9 +242,9 @@ static i32 test_tcp_delayed_ack_constants(void)
 }
 DEFINE_SELFTEST(tcp_delayed_ack_constants, test_tcp_delayed_ack_constants);
 
-/* Test 7: Delayed ACK field initialization and layout (P2.9n). Verifies that
- * delayed ACK fields in tcp_conn are writable and read back correctly. Cannot
- * call tcp_send_ack_or_defer without a fully wired connection, so this is a
+/* Test 7: Delayed ACK field initialization and layout. Verifies that delayed
+ * ACK fields in tcp_conn are writable and read back correctly. Cannot call
+ * tcp_send_ack_or_defer without a fully wired connection, so this is a
  * structural sanity check.
  */
 static i32 delayed_ack_pending_body(struct tcp_conn *conn)
@@ -270,64 +270,11 @@ static i32 test_tcp_delayed_ack_pending(void)
 DEFINE_SELFTEST(tcp_delayed_ack_pending, test_tcp_delayed_ack_pending);
 #endif /* TCP_DELAYED_ACK_MS */
 
-#if CONFIG_TCP_SACK
-/* Test 8: SACK constants and struct layout (P2.9o). */
-static i32 test_tcp_sack_constants(void)
-{
-    /* SACK-permitted option kind must be 4 (RFC 2018). */
-    if (TCP_OPT_SACK_PERMITTED_KIND != 4)
-        return 1;
-    if (TCP_OPT_SACK_PERMITTED_LENGTH != 2)
-        return 1;
-
-    /* SACK option kind must be 5 (RFC 2018). */
-    if (TCP_OPT_SACK_KIND != 5)
-        return 1;
-
-    /* Must support at least 3 SACK blocks. */
-    if (TCP_SACK_MAX_BLOCKS < 3)
-        return 1;
-
-    /* SACK-permitted struct must be 4 bytes (2 NOP + kind + length). */
-    if (sizeof(struct tcp_option_sack_permitted) != 4)
-        return 1;
-
-    return 0;
-}
-DEFINE_SELFTEST(tcp_sack_constants, test_tcp_sack_constants);
-
-/* Test 9: SACK scoreboard insert and sort (P2.9o). Allocates a free conn slot
- * and exercises the OOO slot machinery by directly writing fields (cannot call
- * tcp_sack_stash_ooo without a fully wired connection).
+/* SYN options (MSS, window scale) apply only in the SYN states: the same SYN
+ * seen in ESTABLISHED must leave the connection unchanged. The SYN also carries
+ * SACK-permitted (kind 4), which Mazu does not implement, ahead of the window
+ * scale, so the parser must skip an unknown option by its length.
  */
-static i32 sack_scoreboard_body(struct tcp_conn *conn)
-{
-    /* Simulate 3 OOO blocks: [300,400), [100,200), [500,600). */
-    conn->n_ooo_slots = 3;
-    conn->ooo_blocks[0].left_edge = 300;
-    conn->ooo_blocks[0].right_edge = 400;
-    conn->ooo_blocks[1].left_edge = 100;
-    conn->ooo_blocks[1].right_edge = 200;
-    conn->ooo_blocks[2].left_edge = 500;
-    conn->ooo_blocks[2].right_edge = 600;
-
-    if (conn->ooo_blocks[0].left_edge != 300)
-        return 1;
-    if (conn->n_ooo_slots != 3)
-        return 1;
-    if (conn->n_ooo_slots > TCP_SACK_MAX_BLOCKS)
-        return 1;
-
-    conn->n_ooo_slots = 0;
-    return 0;
-}
-
-static i32 test_tcp_sack_scoreboard(void)
-{
-    return test_with_conn_slot(sack_scoreboard_body);
-}
-DEFINE_SELFTEST(tcp_sack_scoreboard, test_tcp_sack_scoreboard);
-
 static i32 syn_option_state_gate_body(struct tcp_conn *conn)
 {
     u8 syn_opts[10] = {
@@ -335,12 +282,12 @@ static i32 syn_option_state_gate_body(struct tcp_conn *conn)
         TCP_OPT_MSS_LENGTH,
         0x02,
         0x00,
+        4, /* SACK-permitted kind (RFC 2018) */
+        2, /* its length */
+        TCP_OPT_NOP_KIND,
         TCP_OPT_WS_KIND,
         TCP_OPT_WS_LENGTH,
         7,
-        TCP_OPT_NOP_KIND,
-        TCP_OPT_SACK_PERMITTED_KIND,
-        TCP_OPT_SACK_PERMITTED_LENGTH,
     };
     struct byte_view syn_view = byte_view_new(syn_opts, sizeof(syn_opts));
 
@@ -349,31 +296,21 @@ static i32 syn_option_state_gate_body(struct tcp_conn *conn)
     conn->send_window_scale = 3;
     conn->use_window_scale = false;
 
-    struct tsopt ignored =
-        tcp_handle_options(conn, TCP_HDR_FLAG_SYN | TCP_HDR_FLAG_ACK, syn_view);
-    if (conn->mss != 1460)
-        return 1;
-    if (conn->send_window_scale != 3)
-        return 1;
-    if (conn->use_window_scale)
-        return 1;
-    if (ignored.have_sack_permitted)
-        return 1;
+    (void) tcp_handle_options(conn, TCP_HDR_FLAG_SYN | TCP_HDR_FLAG_ACK,
+                              syn_view);
+    SELFTEST_ASSERT(conn->mss == 1460, 1);
+    SELFTEST_ASSERT(conn->send_window_scale == 3, 2);
+    SELFTEST_ASSERT(!conn->use_window_scale, 3);
 
     conn->state = TCP_CONN_STATE_SYN_SENT;
     conn->mss = TCP_CONN_DEFAULT_MSS;
     conn->send_window_scale = 0;
     conn->use_window_scale = false;
 
-    struct tsopt applied = tcp_handle_options(conn, TCP_HDR_FLAG_SYN, syn_view);
-    if (conn->mss != 512)
-        return 1;
-    if (conn->send_window_scale != 7)
-        return 1;
-    if (!conn->use_window_scale)
-        return 1;
-    if (!applied.have_sack_permitted)
-        return 1;
+    (void) tcp_handle_options(conn, TCP_HDR_FLAG_SYN, syn_view);
+    SELFTEST_ASSERT(conn->mss == 512, 4);
+    SELFTEST_ASSERT(conn->send_window_scale == 7, 5);
+    SELFTEST_ASSERT(conn->use_window_scale, 6);
 
     return 0;
 }
@@ -384,136 +321,7 @@ static i32 test_tcp_syn_option_state_gate(void)
 }
 DEFINE_SELFTEST(tcp_syn_option_state_gate, test_tcp_syn_option_state_gate);
 
-/* Test 10: SACK block in tsopt parsing (P2.9o). Verifies the option parser can
- * decode a SACK option from raw bytes.
- */
-static i32 sack_option_parse_body(struct tcp_conn *conn)
-{
-    /* Build a raw SACK-permitted option: kind=4, length=2. */
-    u8 sack_perm_opt[2] = {TCP_OPT_SACK_PERMITTED_KIND,
-                           TCP_OPT_SACK_PERMITTED_LENGTH};
-    struct byte_view perm_view = byte_view_new(sack_perm_opt, 2);
-    struct tsopt tsopt = tcp_handle_options(conn, TCP_HDR_FLAG_SYN, perm_view);
-    (void) tsopt;
-    if (!tsopt.have_sack_permitted)
-        return 1;
-
-    /* Build a raw SACK option: NOP NOP kind=5 length=10 [1000..2000] */
-    u8 sack_opt[12];
-    sack_opt[0] = TCP_OPT_NOP_KIND;
-    sack_opt[1] = TCP_OPT_NOP_KIND;
-    sack_opt[2] = TCP_OPT_SACK_KIND;
-    sack_opt[3] = 10; /* 2 + 1*8 */
-    sack_opt[4] = 0x00;
-    sack_opt[5] = 0x00;
-    sack_opt[6] = 0x03;
-    sack_opt[7] = 0xE8; /* left_edge = 1000 */
-    sack_opt[8] = 0x00;
-    sack_opt[9] = 0x00;
-    sack_opt[10] = 0x07;
-    sack_opt[11] = 0xD0; /* right_edge = 2000 */
-
-    struct byte_view sack_view = byte_view_new(sack_opt, 12);
-    struct tsopt tsopt2 = tcp_handle_options(conn, TCP_HDR_FLAG_ACK, sack_view);
-    (void) tsopt2;
-    if (tsopt2.n_sack_blocks != 1)
-        return 1;
-    if (tsopt2.sack_blocks[0].left_edge != 1000)
-        return 1;
-    if (tsopt2.sack_blocks[0].right_edge != 2000)
-        return 1;
-
-    return 0;
-}
-
-static i32 test_tcp_sack_option_parse(void)
-{
-    return test_with_conn_slot(sack_option_parse_body);
-}
-DEFINE_SELFTEST(tcp_sack_option_parse, test_tcp_sack_option_parse);
-#endif /* CONFIG_TCP_SACK */
-
-#if CONFIG_SYN_COOKIES
-/* Test 11: SYN cookie generate and validate round-trip (P2.9u). */
-static i32 test_tcp_syncookie_roundtrip(void)
-{
-    struct ipv4_addr local = ipv4_addr_new(192, 168, 100, 2);
-    struct ipv4_addr remote = ipv4_addr_new(10, 0, 2, 42);
-
-    u32 cookie = tcp_syncookie_generate(local, 80, remote, 55555, 1460);
-
-    /* Validate should succeed with the same 4-tuple. */
-    u16 mss = tcp_syncookie_validate(local, 80, remote, 55555, cookie);
-    if (mss == 0)
-        return 1;
-
-    /* MSS should be one of the table entries (nearest to 1460). */
-    bool valid_mss = false;
-    for (u32 i = 0; i < 8; i++) {
-        if (mss == tcp_syncookie_mss_table[i]) {
-            valid_mss = true;
-            break;
-        }
-    }
-    if (!valid_mss)
-        return 1;
-
-    return 0;
-}
-DEFINE_SELFTEST(tcp_syncookie_roundtrip, test_tcp_syncookie_roundtrip);
-
-/* Test 12: SYN cookie rejects forged/wrong-tuple cookie (P2.9u). */
-static i32 test_tcp_syncookie_reject_forged(void)
-{
-    struct ipv4_addr local = ipv4_addr_new(192, 168, 100, 2);
-    struct ipv4_addr remote = ipv4_addr_new(10, 0, 2, 42);
-    struct ipv4_addr wrong_remote = ipv4_addr_new(10, 0, 2, 99);
-
-    u32 cookie = tcp_syncookie_generate(local, 80, remote, 55555, 1460);
-
-    /* Validate with wrong source IP must fail. */
-    u16 mss = tcp_syncookie_validate(local, 80, wrong_remote, 55555, cookie);
-    if (mss != 0)
-        return 1;
-
-    /* Validate with wrong source port must fail. */
-    mss = tcp_syncookie_validate(local, 80, remote, 44444, cookie);
-    if (mss != 0)
-        return 1;
-
-    /* Random garbage cookie must fail. */
-    mss = tcp_syncookie_validate(local, 80, remote, 55555, 0xDEADBEEF);
-    if (mss != 0)
-        return 1;
-
-    return 0;
-}
-DEFINE_SELFTEST(tcp_syncookie_reject_forged, test_tcp_syncookie_reject_forged);
-
-/* Test 13: MSS encoding round-trip (P2.9u). */
-static i32 test_tcp_syncookie_mss_encoding(void)
-{
-    /* 1460 should map to the table entry closest to 1460. */
-    __unused u32 idx = tcp_syncookie_encode_mss(1460);
-    if (tcp_syncookie_mss_table[idx] != 1460)
-        return 1;
-
-    /* 536 should map to the first entry. */
-    idx = tcp_syncookie_encode_mss(536);
-    if (tcp_syncookie_mss_table[idx] != 536)
-        return 1;
-
-    /* 1500 should map to 1500 (last entry). */
-    idx = tcp_syncookie_encode_mss(1500);
-    if (tcp_syncookie_mss_table[idx] != 1500)
-        return 1;
-
-    return 0;
-}
-DEFINE_SELFTEST(tcp_syncookie_mss_encoding, test_tcp_syncookie_mss_encoding);
-#endif /* CONFIG_SYN_COOKIES */
-
-/* TCP event notification tests (P2.9q). */
+/* TCP event notification tests. */
 
 static u32 test_notify_flags;
 #define NOTIFY_ESTABLISH (1u << 0)
@@ -733,9 +541,9 @@ static i32 test_tcp_send_max_segment_fits(void)
 }
 DEFINE_SELFTEST(tcp_send_max_segment_fits, test_tcp_send_max_segment_fits);
 
-/* N3: a retransmission whose send fails (here the mocked route lookup, as an
- * ARP miss or a full TX ring would) must still count as an attempt and back
- * off, the next due connection must still be serviced in the same poll, and the
+/* A retransmission whose send fails (here the mocked route lookup, as an ARP
+ * miss or a full TX ring would) must still count as an attempt and back off,
+ * the next due connection must still be serviced in the same poll, and the
  * connection must reach RESET at the retransmission cap instead of keeping the
  * poll task spinning.
  */
@@ -898,7 +706,7 @@ static i32 test_tcp_retx_eagain_backoff(void)
 }
 DEFINE_SELFTEST(tcp_retx_eagain_backoff, test_tcp_retx_eagain_backoff);
 
-/* N5: blind RST and out-of-order FIN must not tear a connection down (RFC 793
+/* A blind RST and out-of-order FIN must not tear a connection down (RFC 793
  * 3.9, RFC 5961). The connection expects seq 5000 with a 1000-byte window and
  * has sent up to 2001, its FIN included where the state implies one.
  */
@@ -1002,8 +810,9 @@ static i32 n5_rst_body(struct tcp_conn *c)
     return 0;
 }
 
-/* The handlers send ACKs; route them into the N3 mock, which fails the route
- * lookup, so nothing leaves and the routing table does not matter.
+/* The handlers send ACKs; route them into the failing-route mock above, which
+ * fails the route lookup, so nothing leaves and the routing table does not
+ * matter.
  */
 static i32 n5_with_mock_ops(i32 (*body)(struct tcp_conn *))
 {

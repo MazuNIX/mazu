@@ -783,6 +783,4 @@ u64 paging_user_validation_gen(void)
     return __atomic_load_n(&user_validation_gen, __ATOMIC_RELAXED);
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(paging)
-#endif

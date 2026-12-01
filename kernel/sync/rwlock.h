@@ -30,16 +30,11 @@ struct rwlock {
 
 void rwlock_init(struct rwlock *rw);
 
-/* Acquire shared read lock.  Blocks if a writer holds or is waiting. */
-void rwlock_rdlock(struct rwlock *rw);
 i32 rwlock_rdlock_interruptible(struct rwlock *rw);
 
 /* Try shared read lock.  Returns 0 on success, -EBUSY if would block. */
 i32 rwlock_tryrdlock(struct rwlock *rw);
 
-/* Acquire exclusive write lock. Blocks until all readers and writers release.
- */
-void rwlock_wrlock(struct rwlock *rw);
 i32 rwlock_wrlock_interruptible(struct rwlock *rw);
 
 /* Try exclusive write lock.  Returns 0 on success, -EBUSY if would block. */

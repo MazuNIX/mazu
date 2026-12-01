@@ -6,7 +6,6 @@
 #include <mazu/base.h>
 #include <mazu/buddy.h>
 #include <mazu/byte.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/klog.h>
 #include <mazu/kvalloc.h>

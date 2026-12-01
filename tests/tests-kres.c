@@ -3,6 +3,8 @@
 #include <mazu/ipi.h>
 #include <mazu/selftest.h>
 
+#include "tests-common.h"
+
 /* Test 1: register + unregister.  Destructor should NOT be called. */
 static volatile bool kres_test_destroyed;
 

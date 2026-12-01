@@ -11,6 +11,15 @@
 #include <mazu/base.h>
 #include <semihost.h>
 
+/* Semihosting operation numbers (ARM's, adopted by RISC-V). */
+#define SEMIHOST_OP_OPEN 0x01
+#define SEMIHOST_OP_WRITE 0x05
+#define SEMIHOST_OP_GET_CMDLINE 0x15
+#define SEMIHOST_OP_EXIT 0x18
+
+/* ADP reason code for normal application exit. */
+#define ADP_STOPPED_APPLICATION_EXIT 0x20026
+
 /* Trap primitives
  *
  * Use extended asm with explicit register constraints so the compiler cannot
@@ -18,7 +27,7 @@
  * 16-byte) inside the asm satisfies the semihosting alignment requirement.
  */
 
-u64 semihost_call(u64 op, void *params)
+static u64 semihost_call(u64 op, void *params)
 {
     register u64 a0 __asm__("a0") = op;
     register u64 a1 __asm__("a1") = (u64) params;
@@ -36,7 +45,7 @@ u64 semihost_call(u64 op, void *params)
     return a0;
 }
 
-__noreturn void semihost_call_noreturn(u64 op, void *params)
+static __noreturn void semihost_call_noreturn(u64 op, void *params)
 {
     register u64 a0 __asm__("a0") = op;
     register u64 a1 __asm__("a1") = (u64) params;
@@ -55,17 +64,23 @@ __noreturn void semihost_call_noreturn(u64 op, void *params)
     }
 }
 
-/* M2: Console I/O */
+/* Host file operations used by the console writer */
 
-void semihost_putc(char c)
+static i32 semihost_open(const char *path, i32 mode, sz path_len)
 {
-    semihost_call(SYS_WRITEC, &c);
+    u64 params[3] = {(u64) path, (u64) mode, (u64) path_len};
+    return (i32) semihost_call(SEMIHOST_OP_OPEN, params);
 }
 
-void semihost_puts(const char *s)
+/* SEMIHOST_OP_WRITE returns the bytes not written; return those written. */
+static sz semihost_write(i32 fd, const void *buf, sz len)
 {
-    semihost_call(SYS_WRITE0, (void *) s);
+    u64 params[3] = {(u64) fd, (u64) buf, (u64) len};
+    sz not_written = (sz) semihost_call(SEMIHOST_OP_WRITE, params);
+    return len - not_written;
 }
+
+/* Console output */
 
 /* Lazily-opened stdout handle via semihosting ":tt" (mode 4 = write). */
 static i32 semi_stdout_fd = -1;
@@ -77,8 +92,8 @@ static i32 semi_stdout(void)
     return semi_stdout_fd;
 }
 
-/* Write a fat string to the host console using SYS_WRITE (length-based).
- * Binary-safe - embedded NUL bytes are transmitted faithfully.
+/* Write a fat string to the host console using SEMIHOST_OP_WRITE
+ * (length-based). Binary-safe - embedded NUL bytes are transmitted faithfully.
  */
 void semihost_write_str(struct str s)
 {
@@ -88,85 +103,19 @@ void semihost_write_str(struct str s)
     semihost_write(fd, s.dat, s.len);
 }
 
-i32 semihost_getc(void)
-{
-    return (i32) semihost_call(SYS_READC, NULL);
-}
-
-/* M3: Host file I/O */
-
-i32 semihost_open(const char *path, i32 mode, sz path_len)
-{
-    u64 params[3] = {(u64) path, (u64) mode, (u64) path_len};
-    return (i32) semihost_call(SYS_OPEN, params);
-}
-
-i32 semihost_close(i32 fd)
-{
-    u64 params[1] = {(u64) fd};
-    return (i32) semihost_call(SYS_CLOSE, params);
-}
-
-/* SYS_READ returns bytes NOT transferred.  Invert to bytes transferred. */
-sz semihost_read(i32 fd, void *buf, sz len)
-{
-    u64 params[3] = {(u64) fd, (u64) buf, (u64) len};
-    sz not_read = (sz) semihost_call(SYS_READ, params);
-    return len - not_read;
-}
-
-/* SYS_WRITE returns bytes NOT transferred.  Invert to bytes transferred. */
-sz semihost_write(i32 fd, const void *buf, sz len)
-{
-    u64 params[3] = {(u64) fd, (u64) buf, (u64) len};
-    sz not_written = (sz) semihost_call(SYS_WRITE, params);
-    return len - not_written;
-}
-
-i32 semihost_seek(i32 fd, sz pos)
-{
-    u64 params[2] = {(u64) fd, (u64) pos};
-    return (i32) semihost_call(SYS_SEEK, params);
-}
-
-i64 semihost_flen(i32 fd)
-{
-    u64 params[1] = {(u64) fd};
-    return (i64) semihost_call(SYS_FLEN, params);
-}
+/* System operations */
 
 __noreturn void semihost_exit(i32 code)
 {
     u64 params[2] = {ADP_STOPPED_APPLICATION_EXIT, (u64) code};
-    semihost_call_noreturn(SYS_EXIT, params);
+    semihost_call_noreturn(SEMIHOST_OP_EXIT, params);
 }
 
 i32 semihost_get_cmdline(char *buf, sz len, sz *actual_len)
 {
     u64 params[2] = {(u64) buf, (u64) len};
-    i32 ret = (i32) semihost_call(SYS_GET_CMDLINE, params);
+    i32 ret = (i32) semihost_call(SEMIHOST_OP_GET_CMDLINE, params);
     if (ret == 0 && actual_len)
         *actual_len = (sz) params[1];
     return ret;
-}
-
-i64 semihost_clock(void)
-{
-    return (i64) semihost_call(SYS_CLOCK, NULL);
-}
-
-u64 semihost_time(void)
-{
-    return semihost_call(SYS_TIME, NULL);
-}
-
-i32 semihost_errno(void)
-{
-    return (i32) semihost_call(SYS_ERRNO, NULL);
-}
-
-i32 semihost_system(const char *cmd, sz cmd_len)
-{
-    u64 params[2] = {(u64) cmd, (u64) cmd_len};
-    return (i32) semihost_call(SYS_SYSTEM, params);
 }

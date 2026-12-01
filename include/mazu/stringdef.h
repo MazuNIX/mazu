@@ -50,12 +50,6 @@ static inline struct str_buf str_buf_new(char *dat, sz len, sz cap)
     return (struct str_buf) {.dat = dat, .len = len, .cap = cap};
 }
 
-static inline void str_buf_clear(struct str_buf *buf)
-{
-    if (buf)
-        buf->len = 0;
-}
-
 static inline struct str str_from_buf(struct str_buf buf)
 {
     return (struct str) {.dat = buf.dat, .len = buf.len};

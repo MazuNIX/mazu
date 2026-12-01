@@ -10,7 +10,6 @@
 #include "barrier.h"
 #include <mazu/assert.h>
 #include <mazu/eventlog.h>
-#include <mazu/ipi.h> /* needed by tests-common.h selftest helpers */
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include "../lockdep.h"
@@ -169,11 +168,6 @@ i32 barrier_wait_interruptible(struct barrier *b)
     spin_unlock_irqrestore(&b->lock, flags);
     lockdep_release(LOCK_LEVEL_WAITQ);
     return ret;
-}
-
-i32 barrier_wait(struct barrier *b)
-{
-    return barrier_wait_interruptible(b);
 }
 
 i32 barrier_destroy(struct barrier *b)

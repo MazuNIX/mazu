@@ -2510,7 +2510,7 @@ static i64 sys_mq_open(struct trap_frame *tf, struct sched_task *td)
     u32 max_msgs = (u32) tf->a0;
     sz max_msg_size = (sz) tf->a1;
     struct proc *p = td ? td->proc : NULL;
-    i32 object_index = mqueue_open(p, max_msgs, max_msg_size);
+    i32 object_index = mqueue_open(max_msgs, max_msg_size);
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(p, (u16) object_index, CAP_TYPE_MQUEUE,

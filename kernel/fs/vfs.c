@@ -310,18 +310,6 @@ struct result vfs_mkdir(struct str path)
     return m->ops.mkdir(m->ctx, rem);
 }
 
-struct result vfs_rmdir(struct str path)
-{
-    struct str rem;
-    struct vfs_mount *m = vfs_route_mount(path, &rem);
-    if (!m)
-        return result_error(ENOENT);
-
-    if (!m->ops.rmdir)
-        return result_error(ENOSYS);
-    return m->ops.rmdir(m->ctx, rem);
-}
-
 /* Init */
 
 void vfs_init(struct ram_fs *rfs)

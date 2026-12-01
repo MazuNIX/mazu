@@ -73,15 +73,18 @@ based test registration via `DEFINE_SELFTEST(name, fn)` (see
 `include/mazu/selftest.h`). Tests are collected into the `.selftest`
 section and iterated by `run_selftests()`. Boot-mode selection via
 QEMU `-append "selftest"` triggers self-test mode: run tests, exit
-with pass/fail code.
+with pass/fail code. Each `tests/tests-<name>.c` is pulled into its
+source file through `#include __INC_TEST(name)`. With
+`CONFIG_SEMIHOSTING=n` that include expands to an empty header, so no
+test code, test `INIT_TASK`, or test global ships in the kernel.
 
 ### Semihosting console
 
 `arch/riscv64/semihost.c`. RISC-V semihosting protocol for host
 communication, enabled by `CONFIG_SEMIHOSTING=y`. Provides early
-console output (before UART init), host file I/O, and clean QEMU exit
-codes. The 3-instruction trap sequence (`slli` / `ebreak` / `srai`) is
-recognized by QEMU when started with
+console output (before UART init), the boot command line, and clean
+QEMU exit codes. The 3-instruction trap sequence (`slli` / `ebreak` /
+`srai`) is recognized by QEMU when started with
 `-semihosting-config enable=on,target=native`. Compiled out entirely
 when disabled. The `printk` console backend uses semihosting for
 early output; once `arch_init()` runs, `uart_console_init()` calls

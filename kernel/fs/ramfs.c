@@ -536,16 +536,6 @@ struct result_sz ram_fs_write(struct ram_fs_node *rfs_node,
     return result_sz_ok(write_len);
 }
 
-struct ram_fs_node *ram_fs_child_at(struct ram_fs_node *dir, sz index)
-{
-    if (!dir || dir->type != RAM_FS_TYPE_DIR)
-        return NULL;
-    struct ram_fs_node *child = dir->first;
-    for (sz i = 0; i < index && child; i++)
-        child = child->next;
-    return child;
-}
-
 #if CONFIG_RAMFS_WRITABLE
 
 struct result ram_fs_unlink(struct ram_fs_node *root, struct str path)
@@ -647,17 +637,6 @@ struct result ram_fs_rmdir(struct ram_fs_node *root, struct str path)
     }
 
     return result_error(ENOENT);
-}
-
-struct result ram_fs_truncate(struct ram_fs_node *node)
-{
-    assert(node);
-    if (node->type != RAM_FS_TYPE_FILE)
-        return result_error(EINVAL);
-    if (node->flags & RAM_FS_FLAG_READONLY)
-        return result_error(EROFS);
-    node->data.len = 0;
-    return result_ok();
 }
 
 #endif /* CONFIG_RAMFS_WRITABLE */

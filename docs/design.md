@@ -12,17 +12,16 @@ size.
 ## Lineage: what Mazu takes from Linux and Plan 9
 
 From Linux, Mazu borrows the patterns that keep a concurrent kernel honest:
-level-ordered init hooks (`DEFINE_INIT_HOOK` with `INIT_LEVEL_CORE` /
-`INIT_LEVEL_SUBSYS` levels, plus a DAG-based initgraph for dependency
-ordering), irqchip vtables that decouple trap dispatch from PLIC-specific
-MMIO, IRQ descriptor tables with `request_irq()` / `free_irq()` registration,
-lockdep-style lock-ordering enforcement via per-CPU `held_locks` bitmasks,
-waitqueue-based blocking with timeout callouts, and per-CPU state accessed
-through the `gp` register so that hot-path scheduler and timer code never
-touches a global lock. The synchronization primitives (PI mutexes with
-direct handover, condition variables, semaphores with FIFO direct-handover,
-futexes with CMP_REQUEUE and PI) are not simplified versions of their Linux
-counterparts; they enforce the same invariants, just without the
+a dependency-ordered init graph (`INIT_TASK` declarations with required and
+entailed stages, sorted topologically), irqchip vtables that decouple trap
+dispatch from PLIC-specific MMIO, IRQ descriptor tables with `request_irq()` /
+`free_irq()` registration, lockdep-style lock-ordering enforcement via per-CPU
+`held_locks` bitmasks, waitqueue-based blocking with timeout callouts, and
+per-CPU state accessed through the `gp` register so that hot-path scheduler and
+timer code never touches a global lock. The synchronization primitives (PI
+mutexes with direct handover, condition variables, semaphores with FIFO
+direct-handover, futexes with CMP_REQUEUE and PI) are not simplified versions of
+their Linux counterparts; they enforce the same invariants, just without the
 backward-compatibility layers.
 
 From Plan 9, Mazu borrows the idea that system state belongs in the

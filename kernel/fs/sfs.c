@@ -419,37 +419,6 @@ struct result_sfs sfs_mount(struct bcache *cache)
     return result_sfs_ok(fs);
 }
 
-struct result sfs_fsck(struct sfs *fs)
-{
-    assert(fs);
-    struct bcache *cache = fs->cache;
-    struct sfs_super *super = &fs->super;
-
-    /* Verify every non-free dirent's sectors are marked allocated. */
-    for (u32 i = 0; i < super->n_dirents; i++) {
-        struct buf *b;
-        struct sfs_dirent *d = sfs_read_dirent(cache, super, i, &b);
-        if (!d)
-            continue;
-        if (d->type == SFS_TYPE_FILE && d->size > 0) {
-            u32 nsectors =
-                (d->size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE;
-            for (u32 s = d->start_sector; s < d->start_sector + nsectors; s++) {
-                if (!bitmap_get(cache, super, s)) {
-                    bcache_release(b);
-                    pr_warn(STR("sfs: fsck: dirent %u sector %u not "
-                                "allocated\n"),
-                            i, s);
-                    return result_error(EIO);
-                }
-            }
-        }
-        bcache_release(b);
-    }
-
-    return result_ok();
-}
-
 /* VFS adapter */
 
 struct sfs_file {

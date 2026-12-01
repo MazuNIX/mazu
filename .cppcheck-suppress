@@ -22,10 +22,9 @@ unassignedVariable:arch/riscv64/include/mazu/asm.h
 preprocessorErrorDirective:include/mazu/arena.h
 
 # Linker-section pointer arithmetic is standard kernel practice
-# (__initcall_start / __initcall_end, __selftest_start / __selftest_end)
+# (__initgraph_start / __initgraph_end, __selftest_start / __selftest_end)
 subtractPointers:kernel/init/initgraph.c
 comparePointers:kernel/init/initgraph.c
-comparePointers:kernel/init/hooks.c
 subtractPointers:lib/selftest.c
 comparePointers:lib/selftest.c
 

@@ -58,7 +58,7 @@ $(HEADER_CONFIG): .config | $(BUILD_DIR)
 
 # Core (always compiled)
 kernel_files-y := kernel/init/main.c kernel/printk.c kernel/rtcfg.c kernel/irq/irqdesc.c
-kernel_files-y += kernel/init/hooks.c kernel/init/initgraph.c
+kernel_files-y += kernel/init/initgraph.c
 
 # Memory
 kernel_files-y += kernel/mm/buddy.c kernel/mm/kvalloc.c
@@ -86,8 +86,9 @@ kernel_files-y += kernel/ipc/mqueue.c
 # Kernel log ring buffer
 kernel_files-y += kernel/klog.c
 
-# Structured event log (KTRACE) -- selftest host file
-kernel_files-y += kernel/eventlog.c
+# Structured event log (KTRACE): KTRACE is header-only; this file only hosts
+# its selftest.
+kernel_files-$(CONFIG_SEMIHOSTING) += kernel/eventlog.c
 
 # Random number generator (ChaCha20)
 kernel_files-y += kernel/random.c

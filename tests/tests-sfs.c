@@ -4,6 +4,39 @@
 #include "tests-common.h"
 #include "tests-mock-blkdev.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static struct result sfs_fsck(struct sfs *fs)
+{
+    assert(fs);
+    struct bcache *cache = fs->cache;
+    struct sfs_super *super = &fs->super;
+
+    /* Verify every non-free dirent's sectors are marked allocated. */
+    for (u32 i = 0; i < super->n_dirents; i++) {
+        struct buf *b;
+        struct sfs_dirent *d = sfs_read_dirent(cache, super, i, &b);
+        if (!d)
+            continue;
+        if (d->type == SFS_TYPE_FILE && d->size > 0) {
+            u32 nsectors =
+                (d->size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE;
+            for (u32 s = d->start_sector; s < d->start_sector + nsectors; s++) {
+                if (!bitmap_get(cache, super, s)) {
+                    bcache_release(b);
+                    pr_warn(STR("sfs: fsck: dirent %u sector %u not "
+                                "allocated\n"),
+                            i, s);
+                    return result_error(EIO);
+                }
+            }
+        }
+        bcache_release(b);
+    }
+
+    return result_ok();
+}
+
 /* Common setup: reset mock, init bcache, format, mount. Declares: struct bcache
  * bc, struct sfs *fs, struct vfs_ops ops.
  * Returns 1 on any init failure.

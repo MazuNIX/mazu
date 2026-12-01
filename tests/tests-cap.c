@@ -398,7 +398,7 @@ static i32 selftest_cap_mqueue_token_drop(void)
     struct proc *p = proc_alloc();
     assert(p);
 
-    i32 object_index = mqueue_open(p, 4, 16);
+    i32 object_index = mqueue_open(4, 16);
     assert(object_index >= 0);
     i32 handle = cap_open_handle(p, (u16) object_index, CAP_TYPE_MQUEUE,
                                  CAP_RIGHT_READ | CAP_RIGHT_WRITE, 6, true);

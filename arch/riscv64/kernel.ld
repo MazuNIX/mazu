@@ -37,14 +37,6 @@ SECTIONS
 
     . = ALIGN(8);
 
-    .inithook : {
-        PROVIDE(__inithook_start = .);
-        KEEP(*(.inithook))
-        PROVIDE(__inithook_end = .);
-    } :text
-
-    . = ALIGN(8);
-
     .initgraph : {
         PROVIDE(__initgraph_start = .);
         KEEP(*(.initgraph))

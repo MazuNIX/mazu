@@ -289,9 +289,7 @@ struct sched_task {
         u32 pending;
         u32 blocked;
         ptr frame_top;
-        ptr frame_prev;
         u32 frame_cookie;
-        u32 frame_prev_cookie;
 
         /* Signal mask to restore on return-to-user after sigsuspend.
          * sys_sigsuspend_h captures the prior blocked mask here and sets
@@ -395,18 +393,10 @@ struct result sched_create_task_pinned(sched_callback_func_t callback,
                                        u8 prio,
                                        u32 cpu);
 
-/* Create a new task at SCHED_PRIO_NORMAL (default). */
-struct result sched_create_task(sched_callback_func_t callback, void *context);
-
-/* Like sched_create_task, but the task is expected to run forever. If the
- * callback returns, the kernel panics immediately; an unexpected return from an
- * infinite-loop task indicates a bug or corrupted state, not a recoverable
- * error.
+/* Create a task at the given priority that is expected to run forever. If the
+ * callback returns, the kernel panics: an infinite-loop task that returns means
+ * a bug or corrupted state, not a recoverable error.
  */
-struct result sched_create_task_noreturn(sched_callback_func_t callback,
-                                         void *context);
-
-/* Like sched_create_task_noreturn, but at the given priority level. */
 struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
                                               void *context,
                                               u8 prio);
@@ -738,7 +728,6 @@ struct sched_dl_stats {
     u64 nr_throttles;
     u64 nr_replenishments;
 };
-void sched_dl_get_stats(struct sched_dl_stats *out);
 #endif /* CONFIG_SCHED_DEADLINE */
 
 #ifdef CONFIG_MIXED_CRIT

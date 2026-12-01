@@ -42,6 +42,4 @@ void *memset(void *dest, int c, sz n)
     return dest;
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(string)
-#endif /* CONFIG_SEMIHOSTING */

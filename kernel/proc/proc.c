@@ -442,13 +442,6 @@ void proc_reap_exited_thread(struct proc *p, struct sched_task *td)
     proc_drop_thread_token(p, token);
 }
 
-void proc_close_fd_locked(struct proc *p, i32 fd)
-{
-    assert(p);
-    assert(fd >= 0 && fd < PROC_FD_MAX);
-    (void) cap_close_fd(p, fd);
-}
-
 void proc_close_fd(struct proc *p, i32 fd)
 {
     (void) cap_close_fd(p, fd);
@@ -880,11 +873,6 @@ bool proc_remove_vma(struct proc *p, vaddr_t base, sz len)
     }
     proc_vma_write_end(p, flags);
     return removed;
-}
-
-bool proc_vma_contains(struct proc *p, ptr addr, sz len)
-{
-    return proc_vma_check_access(p, addr, len, 0);
 }
 
 /* Whether VMA i of p covers [uaddr, uend) with required_perms; *covers says

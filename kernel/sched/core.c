@@ -3,9 +3,7 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/cap.h>
-#include <mazu/cpumask.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/ipi.h>
 #include <mazu/kvalloc.h>
@@ -912,15 +910,12 @@ struct sched_task *sched_schedule(struct sched_task *old)
         __atomic_store_n(&pc->rt_deadline, next->dl.dl_abs_deadline,
                          __ATOMIC_RELAXED);
         __atomic_store_n(&pc->rt_active, true, __ATOMIC_RELEASE);
-        mp_set_cpu_realtime(cpuid);
     } else if (switch_prio >= SCHED_PRIO_REALTIME) {
         __atomic_store_n(&pc->rt_deadline, U64_MAX, __ATOMIC_RELAXED);
         __atomic_store_n(&pc->rt_active, true, __ATOMIC_RELEASE);
-        mp_set_cpu_realtime(cpuid);
     } else {
         __atomic_store_n(&pc->rt_active, false, __ATOMIC_RELEASE);
         __atomic_store_n(&pc->rt_deadline, U64_MAX, __ATOMIC_RELAXED);
-        mp_clear_cpu_realtime(cpuid);
     }
 #endif
 
@@ -950,17 +945,11 @@ struct sched_task *sched_schedule(struct sched_task *old)
      */
     pc->user_kstack_top = (u64 *) (next->stack + TASK_STACK_SIZE);
 
-    /* Update idle status for IPI notification. Atomic store: cross-hart readers
-     * (watchdog_check_harts, IPI sender) load with RELAXED.
+    /* Idle status for the watchdog and statistics. Atomic store: cross-hart
+     * readers load it with RELAXED.
      */
-    bool going_idle = (switch_prio == SCHED_PRIO_IDLE);
-    __atomic_store_n(&pc->idle, going_idle, __ATOMIC_RELAXED);
-
-    /* Maintain global CPU masks for cpumask-based IPI targeting. */
-    if (going_idle)
-        mp_set_cpu_idle(cpuid);
-    else
-        mp_clear_cpu_idle(cpuid);
+    __atomic_store_n(&pc->idle, switch_prio == SCHED_PRIO_IDLE,
+                     __ATOMIC_RELAXED);
 
     /* Context-switch telemetry: count and measure scheduler path cost. Only
      * count actual task transitions (skip when the same task is reselected
@@ -1288,23 +1277,11 @@ struct result sched_create_task_pinned(sched_callback_func_t callback,
     return sched_create_impl_ex(callback, context, prio, (i32) cpu, false);
 }
 
-struct result sched_create_task(sched_callback_func_t callback, void *context)
-{
-    return sched_create_task_prio(callback, context, SCHED_PRIO_NORMAL);
-}
-
 struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
                                               void *context,
                                               u8 prio)
 {
     return sched_create_impl_ex(callback, context, prio, -1, true);
-}
-
-struct result sched_create_task_noreturn(sched_callback_func_t callback,
-                                         void *context)
-{
-    return sched_create_task_noreturn_prio(callback, context,
-                                           SCHED_PRIO_NORMAL);
 }
 
 /* Per-thread user stack VA within the proc slot. Thread index 0 (the leader)
@@ -1789,7 +1766,6 @@ void sched_enter_secondary(void)
     idle->td_on_rq = true;
     idle->switch_in_ticks = time_rdtime();
     __atomic_store_n(&pc->idle, true, __ATOMIC_RELAXED);
-    mp_set_cpu_idle(cpuid);
 
     /* Do NOT enable interrupts here. Still running on the interrupt stack (set
      * by _secondary_start). A trap taken now would nest below this frame, and a

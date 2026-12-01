@@ -357,14 +357,4 @@ void sched_dl_charge(struct sched_task *task, u64 delta_ticks)
     }
 }
 
-void sched_dl_get_stats(struct sched_dl_stats *out)
-{
-    out->nr_admitted = __atomic_load_n(&dl_nr_admitted, __ATOMIC_RELAXED);
-    out->nr_deadline_misses =
-        __atomic_load_n(&dl_stat_misses, __ATOMIC_RELAXED);
-    out->nr_throttles = __atomic_load_n(&dl_stat_throttles, __ATOMIC_RELAXED);
-    out->nr_replenishments =
-        __atomic_load_n(&dl_stat_replenishments, __ATOMIC_RELAXED);
-}
-
 #include __INC_TEST(deadline)

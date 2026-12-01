@@ -13,7 +13,6 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/eventlog.h>
-#include <mazu/ipi.h> /* needed by tests-common.h selftest helpers */
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include "../lockdep.h"
@@ -205,12 +204,6 @@ i32 rwlock_rdlock_interruptible(struct rwlock *rw)
     return 0;
 }
 
-void rwlock_rdlock(struct rwlock *rw)
-{
-    i32 rc = rwlock_rdlock_interruptible(rw);
-    ALWAYS_ASSERT(rc == 0);
-}
-
 i32 rwlock_tryrdlock(struct rwlock *rw)
 {
     lockdep_acquire(LOCK_LEVEL_WAITQ);
@@ -295,12 +288,6 @@ i32 rwlock_wrlock_interruptible(struct rwlock *rw)
     spin_unlock_irqrestore(&rw->lock, flags);
     lockdep_release(LOCK_LEVEL_WAITQ);
     return 0;
-}
-
-void rwlock_wrlock(struct rwlock *rw)
-{
-    i32 rc = rwlock_wrlock_interruptible(rw);
-    ALWAYS_ASSERT(rc == 0);
 }
 
 i32 rwlock_trywrlock(struct rwlock *rw)

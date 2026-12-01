@@ -110,13 +110,6 @@ void irq_dispatch(u32 irq)
     (void) paging_tlb_set_lazy(lazy);
 }
 
-const struct irq_desc *irq_get_desc(int irq)
-{
-    if (irq < 0 || irq >= NR_IRQS)
-        return NULL;
-    return &irq_desc[irq];
-}
-
 /* Self-tests */
 
 #include __INC_TEST(irqdesc)

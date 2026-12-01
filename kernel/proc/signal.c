@@ -21,24 +21,6 @@
 
 #define SIGNAL_FRAME_MAGIC 0x53494746U
 
-void signal_init(struct signal_state *ss)
-{
-    /* Per-task signal state (pending/blocked/frame_*) is zeroed at task
-     * creation in sched_create_user_task; this initializer is for the
-     * per-process disposition table only.
-     */
-    ss->proc_pending = 0;
-    ss->proc_pending_plain = 0;
-    for (i32 i = 0; i < SIG_MAX; i++) {
-        ss->actions[i].handler = SIG_DFL;
-        ss->actions[i].sa_mask = 0;
-        ss->actions[i].sa_flags = 0;
-        ss->queued[i].head = 0;
-        ss->queued[i].tail = 0;
-        ss->queued[i].count = 0;
-    }
-}
-
 static inline bool sig_valid(i32 signo)
 {
     return signo > 0 && signo < SIG_MAX;
@@ -543,8 +525,6 @@ bool signal_deliver(struct sched_task *td, struct trap_frame *tf)
         td->td_sig.sigsuspend_active = false;
 
     td->td_sig.blocked |= p->sig_state.actions[signo].sa_mask | sig_bit(signo);
-    td->td_sig.frame_prev = frame.prev_frame;
-    td->td_sig.frame_prev_cookie = frame.prev_cookie;
     td->td_sig.frame_top = (ptr) sp;
     td->td_sig.frame_cookie = frame.cookie;
     proc_sig_unlock_irqrestore(p, flags);
@@ -605,8 +585,6 @@ i32 signal_return(struct sched_task *td, struct trap_frame *tf)
     }
     td->td_sig.frame_top = frame.prev_frame;
     td->td_sig.frame_cookie = frame.prev_cookie;
-    td->td_sig.frame_prev = (ptr) 0;
-    td->td_sig.frame_prev_cookie = 0;
     td->td_sig.blocked = frame.saved_blocked;
     proc_sig_unlock_irqrestore(p, flags);
 

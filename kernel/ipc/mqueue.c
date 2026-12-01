@@ -12,7 +12,6 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/ipi.h>
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
@@ -53,16 +52,6 @@ static void mq_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     lockdep_release(LOCK_LEVEL_WAITQ);
 }
 
-static void mqueue_init_one(struct mqueue *mq)
-{
-    mq->lock = (spinlock_t) SPINLOCK_INITIALIZER;
-    list_init(&mq->msgs);
-    list_init(&mq->send_waitq);
-    list_init(&mq->recv_waitq);
-    mq->msg_count = 0;
-    mq->in_use = false;
-}
-
 static void mqueue_reset_storage_locked(i32 qidx)
 {
     struct mqueue *mq = &mq_pool[qidx];
@@ -77,7 +66,7 @@ static void mqueue_reset_storage_locked(i32 qidx)
     }
 }
 
-i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size)
+i32 mqueue_open(u32 max_msgs, sz max_msg_size)
 {
     if (max_msgs == 0 || max_msgs > MQ_MAX_MSGS)
         return -(i32) EINVAL;
@@ -106,8 +95,6 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size)
             list_init(&mq->recv_waitq);
             mq->msg_count = 0;
             mq->in_use = true;
-            mq->owner = owner;
-            mq->owner_gen = owner ? owner->generation : 0;
             mq->generation = next_generation;
             mq->max_msgs = max_msgs;
             mq->max_msg_size = max_msg_size;
@@ -223,19 +210,6 @@ sz mqueue_get_msgsize(i32 handle)
     if (!mq)
         return -(sz) 1;
     return (sz) mq->max_msg_size;
-}
-
-bool mqueue_check_owner(i32 handle, struct proc *caller)
-{
-    if (handle < 0 || handle >= MQ_MAX_QUEUES)
-        return false;
-    struct mqueue *mq = &mq_pool[handle];
-    if (!mq->in_use)
-        return false;
-    /* NULL owner matches NULL caller (kernel tasks). */
-    if (!mq->owner && !caller)
-        return true;
-    return mq->owner == caller && caller && mq->owner_gen == caller->generation;
 }
 
 /* Find a free message slot for the given queue index. */
@@ -829,18 +803,5 @@ out_wait:
         callout_cancel_sync(&tmo);
     return ret;
 }
-
-static void mqueue_boot_init(u32 flag __unused)
-{
-    for (i32 i = 0; i < MQ_MAX_QUEUES; i++) {
-        mqueue_init_one(&mq_pool[i]);
-        for (i32 j = 0; j < MQ_MAX_MSGS; j++) {
-            msg_pool[i][j].len = 0;
-            msg_pool[i][j].in_use = false;
-            list_init(&msg_pool[i][j].node);
-        }
-    }
-}
-DEFINE_INIT_HOOK(mqueue_boot_init, INIT_LEVEL_SUBSYS, INIT_FLAG_PRIMARY);
 
 #include __INC_TEST(mqueue)

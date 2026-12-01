@@ -9,6 +9,13 @@
 #include "tests-common.h"
 #include "tests-proc-helpers.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static bool proc_vma_contains(struct proc *p, ptr addr, sz len)
+{
+    return proc_vma_check_access(p, addr, len, 0);
+}
+
 static i32 selftest_proc_alloc_free(void)
 {
     struct proc *p = proc_alloc();

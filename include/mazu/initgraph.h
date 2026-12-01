@@ -2,18 +2,25 @@
 /*
  * DAG-based init system.
  *
- * Replaces the level-based init hook framework with a dependency graph. Tasks
- * declare which stages they require (must be satisfied before running) and
- * which stages they entail (satisfied after running). A topological sort
+ * Tasks declare which stages they require (must be satisfied before running)
+ * and which stages they entail (satisfied after running). A topological sort
  * (Kahn's algorithm) determines execution order.
  *
- * All data lives in BSS or linker sections - no heap allocation needed.
+ * Descriptors live in a linker section and the sort works on the stack - no
+ * heap allocation needed.
  */
 
 #ifndef MAZU_INITGRAPH_H
 #define MAZU_INITGRAPH_H
 
 #include <mazu/base.h>
+
+/* CPU lifecycle passes: the boot hart runs PRIMARY once, and each secondary
+ * hart runs SECONDARY as it comes up. A task runs in every pass whose flag it
+ * carries.
+ */
+#define INIT_FLAG_PRIMARY BIT(0)
+#define INIT_FLAG_SECONDARY BIT(1)
 
 /* Maximum graph dimensions.  Sized for current kernel; bump if needed. */
 #define INITGRAPH_MAX_TASKS 32

@@ -5,7 +5,6 @@
 #include <mazu/assert.h>
 #include <mazu/byte.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/kvalloc.h>
 #include <mazu/list.h>
@@ -197,13 +196,6 @@ static_assert(sizeof(struct tcp_option_ts) == 12,
 
 #define TCP_OPT_TS_KIND 8
 #define TCP_OPT_TS_LENGTH 10
-
-#if CONFIG_TCP_SACK
-#define TCP_OPT_SACK_PERMITTED_KIND 4   /* RFC 2018 */
-#define TCP_OPT_SACK_PERMITTED_LENGTH 2 /* RFC 2018 */
-#define TCP_OPT_SACK_KIND 5             /* RFC 2018 */
-#define TCP_SACK_MAX_BLOCKS 3
-#endif
 
 /* Circular receive buffer
  *
@@ -589,21 +581,9 @@ static const struct tcp_cc_ops tcp_cc_reno = {
     .on_timeout = tcp_cc_reno_on_timeout,
 };
 
-#if CONFIG_TCP_SACK
-struct tcp_sack_block {
-    u32 left_edge;
-    u32 right_edge;
-};
-#endif
-
 struct tsopt {
     bool have_ts;
     u32 tsval, tsecr;
-#if CONFIG_TCP_SACK
-    bool have_sack_permitted;
-    u8 n_sack_blocks;
-    struct tcp_sack_block sack_blocks[3];
-#endif
 };
 
 /* Magic number for struct tcp_conn (ASCII 'tcp '). */
@@ -661,10 +641,6 @@ struct tcp_conn {
     struct ipv4_addr host_addr;
     struct ipv4_addr peer_addr;
     u8 ooo_buf[1500];
-#if CONFIG_TCP_SACK
-    u8 n_ooo_slots;
-    struct tcp_sack_block ooo_blocks[3];
-#endif
 };
 
 static inline const struct tcp_notify *tcp_notify_get(struct tcp_conn *conn)
@@ -2806,41 +2782,6 @@ static struct tsopt tcp_handle_options(struct tcp_conn *conn,
                           ((u32) opts.dat[i + 8] << 8) | (u32) opts.dat[i + 9];
             i += TCP_OPT_TS_LENGTH;
             break;
-#if CONFIG_TCP_SACK
-        case TCP_OPT_SACK_PERMITTED_KIND:
-            if (i + TCP_OPT_SACK_PERMITTED_LENGTH > opts.len)
-                return tsopt;
-            if (allow_syn_options)
-                tsopt.have_sack_permitted = true;
-            i += TCP_OPT_SACK_PERMITTED_LENGTH;
-            break;
-        case TCP_OPT_SACK_KIND: {
-            if (i + 2 > opts.len)
-                return tsopt;
-            u8 sack_len = opts.dat[i + 1];
-            if (sack_len < 2 || i + sack_len > opts.len)
-                return tsopt;
-            /* Each SACK block is 8 bytes (left_edge + right_edge). */
-            u8 n_blocks = (u8) ((sack_len - 2) / 8);
-            if (n_blocks > TCP_SACK_MAX_BLOCKS)
-                n_blocks = TCP_SACK_MAX_BLOCKS;
-            tsopt.n_sack_blocks = n_blocks;
-            sz off = i + 2;
-            for (u8 b = 0; b < n_blocks; b++) {
-                tsopt.sack_blocks[b].left_edge =
-                    ((u32) opts.dat[off] << 24) |
-                    ((u32) opts.dat[off + 1] << 16) |
-                    ((u32) opts.dat[off + 2] << 8) | (u32) opts.dat[off + 3];
-                tsopt.sack_blocks[b].right_edge =
-                    ((u32) opts.dat[off + 4] << 24) |
-                    ((u32) opts.dat[off + 5] << 16) |
-                    ((u32) opts.dat[off + 6] << 8) | (u32) opts.dat[off + 7];
-                off += 8;
-            }
-            i += sack_len;
-            break;
-        }
-#endif /* CONFIG_TCP_SACK */
         default:
             /* All options except for EOL and NOP have a "length" field after
              * the "kind" field. Use the "length" field to skip the rest of this
@@ -3523,107 +3464,6 @@ void tcp_pmtu_update(struct ipv4_addr dest, u16 new_mtu)
     spin_unlock_irqrestore(&tcp_pool_lock, flags);
 }
 #endif /* CONFIG_PMTUD */
-
-/* SACK stubs -- compile-time placeholders for CONFIG_TCP_SACK. These satisfy
- * the test harness (tests/tests-tcp.c) so that an allyesconfig builds. Every
- * stub test returns failure until the real implementation lands.
- */
-#if CONFIG_TCP_SACK
-
-struct tcp_option_sack_permitted {
-    u8 nop1;
-    u8 nop2;
-    u8 kind;
-    u8 length;
-} __packed;
-
-#endif /* CONFIG_TCP_SACK */
-
-/* SYN-cookie stubs -- compile-time placeholders for CONFIG_SYN_COOKIES. */
-#if CONFIG_SYN_COOKIES
-
-static const u16 tcp_syncookie_mss_table[] = {
-    536, 1220, 1360, 1440, 1452, 1460, 1480, 1500,
-};
-
-static u32 tcp_syncookie_encode_mss(u16 mss)
-{
-    /* Return the index of the closest table entry. */
-    u32 best = 0;
-    for (u32 i = 1; i < countof(tcp_syncookie_mss_table); i++) {
-        u16 d_cur = (mss > tcp_syncookie_mss_table[i])
-                        ? (u16) (mss - tcp_syncookie_mss_table[i])
-                        : (u16) (tcp_syncookie_mss_table[i] - mss);
-        u16 d_best = (mss > tcp_syncookie_mss_table[best])
-                         ? (u16) (mss - tcp_syncookie_mss_table[best])
-                         : (u16) (tcp_syncookie_mss_table[best] - mss);
-        if (d_cur < d_best)
-            best = i;
-    }
-    return best;
-}
-
-/* Simple hash of the 4-tuple for cookie generation. Uses a Jenkins
- * one-at-a-time hash seeded with a compile-time secret. The low 3 bits encode
- * the MSS table index; the remaining bits are the hash.
- */
-static u32 syncookie_hash(struct ipv4_addr la,
-                          u16 lp,
-                          struct ipv4_addr ra,
-                          u16 rp)
-{
-    u32 h = 0x5A17C00E; /* arbitrary seed */
-    u8 key[12];
-    key[0] = la.addr[0];
-    key[1] = la.addr[1];
-    key[2] = la.addr[2];
-    key[3] = la.addr[3];
-    key[4] = ra.addr[0];
-    key[5] = ra.addr[1];
-    key[6] = ra.addr[2];
-    key[7] = ra.addr[3];
-    key[8] = (u8) (lp >> 8);
-    key[9] = (u8) lp;
-    key[10] = (u8) (rp >> 8);
-    key[11] = (u8) rp;
-    for (u32 i = 0; i < 12; i++) {
-        h += key[i];
-        h += h << 10;
-        h ^= h >> 6;
-    }
-    h += h << 3;
-    h ^= h >> 11;
-    h += h << 15;
-    return h;
-}
-
-static u32 tcp_syncookie_generate(struct ipv4_addr local_addr,
-                                  u16 local_port,
-                                  struct ipv4_addr remote_addr,
-                                  u16 remote_port,
-                                  u16 mss)
-{
-    u32 mss_idx = tcp_syncookie_encode_mss(mss);
-    u32 h = syncookie_hash(local_addr, local_port, remote_addr, remote_port);
-    return (h & ~(u32) 7) | (mss_idx & 7);
-}
-
-static u16 tcp_syncookie_validate(struct ipv4_addr local_addr,
-                                  u16 local_port,
-                                  struct ipv4_addr remote_addr,
-                                  u16 remote_port,
-                                  u32 cookie)
-{
-    u32 h = syncookie_hash(local_addr, local_port, remote_addr, remote_port);
-    if ((cookie & ~(u32) 7) != (h & ~(u32) 7))
-        return 0;
-    u32 idx = cookie & 7;
-    if (idx >= countof(tcp_syncookie_mss_table))
-        return 0;
-    return tcp_syncookie_mss_table[idx];
-}
-
-#endif /* CONFIG_SYN_COOKIES */
 
 /* Self-tests */
 

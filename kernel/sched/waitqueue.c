@@ -177,11 +177,6 @@ int wake_up(struct wait_queue_head *wq, int nr)
     return wake_up_reason(wq, nr, WAIT_UNBLOCK_WAKEUP);
 }
 
-int wake_up_cancel(struct wait_queue_head *wq, int nr)
-{
-    return wake_up_reason(wq, nr, WAIT_UNBLOCK_CANCEL);
-}
-
 void wait_timeout_fn(void *arg)
 {
     struct wait_timeout_arg *a = arg;

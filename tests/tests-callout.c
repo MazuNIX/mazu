@@ -3,6 +3,14 @@
 #include <mazu/selftest.h>
 #include <mazu/time.h>
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static bool callout_list_empty(void)
+{
+    u32 cpu = get_cpuid();
+    return list_empty(&callout_list[cpu]);
+}
+
 static volatile bool selftest_callout_fired;
 static volatile int selftest_callout_order[4];
 static volatile int selftest_callout_idx;
@@ -220,7 +228,8 @@ static i32 test_callout_accuracy(void)
     selftest_accuracy_fire_time = 0;
 
     u64 t0 = time_rdtime();
-    callout_set_usec(&c, 10000, selftest_accuracy_cb, NULL); /* 10ms */
+    callout_set_ticks(&c, time_usec_to_ticks(10000), selftest_accuracy_cb,
+                      NULL); /* 10ms */
 
     /* Every exit must drain &c: a timed-out callout is still in the kernel
      * queue, and unwinding here would dangle the pointer.

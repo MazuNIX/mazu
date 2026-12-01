@@ -160,23 +160,6 @@ struct netdev *netdev_lookup_ip_addr(struct ipv4_addr addr)
     return last_match;
 }
 
-struct netdev *netdev_lookup_mac_addr(struct mac_addr addr)
-{
-    /* MAC addresses are unique within the global netdev table. */
-    u64 flags = spin_lock_irqsave(&netdev_table_lock);
-    for (sz i = 0; i < NETDEV_TABLE_SIZE; i++) {
-        if (global_netdev_table_used[i] &&
-            mac_addr_is_equal(addr, global_netdev_table[i]->mac_addr)) {
-            struct netdev *dev = netdev_get_locked(global_netdev_table[i]);
-            spin_unlock_irqrestore(&netdev_table_lock, flags);
-            return dev;
-        }
-    }
-    spin_unlock_irqrestore(&netdev_table_lock, flags);
-
-    return NULL;
-}
-
 void netdev_put(struct netdev *netdev)
 {
     assert(netdev);

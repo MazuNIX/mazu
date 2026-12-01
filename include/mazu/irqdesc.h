@@ -59,11 +59,4 @@ void free_irq(int irq);
  */
 void irq_dispatch(u32 irq);
 
-/* Return a read-only pointer to the descriptor for 'irq' (for future
- * /proc/interrupts).
- *
- * Returns NULL on out-of-range.
- */
-const struct irq_desc *irq_get_desc(int irq);
-
 #endif /* MAZU_IRQDESC_H */

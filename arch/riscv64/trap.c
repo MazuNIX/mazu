@@ -26,16 +26,7 @@
 #include <mazu/sched.h>
 #include <mazu/syscall.h>
 #include <mazu/uaccess.h>
-
-#if CONFIG_SEMIHOSTING
-/* Forward-declare instead of #include <semihost.h>: that header defines
- * SYS_OPEN / SYS_READ / SYS_WRITE / SYS_EXIT etc. for the semihosting ABI with
- * different values than mazu/syscall.h's kernel syscall numbers, and including
- * it after mazu/syscall.h triggers redefinition warnings. semihost_exit is the
- * only symbol we need here.
- */
-__noreturn void semihost_exit(i32 code);
-#endif
+#include <semihost.h>
 
 #include "../../kernel/proc/signal.h"
 

@@ -81,11 +81,6 @@ static inline struct result fmt_append_hex(u64 x,
     return str_buf_append(buf, str_from_range(beg, end));
 }
 
-static inline struct result fmt_append_ptr(void *p, struct str_buf *buf)
-{
-    return fmt_append_hex((u64) p, HEX_ALPHA_LOWER, buf);
-}
-
 static inline struct result fmt_vfmt(struct str_buf *buf,
                                      struct str fmt,
                                      va_list argp)
