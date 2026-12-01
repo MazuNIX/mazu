@@ -67,7 +67,7 @@ static inline struct result fmt_append_hex(u64 x,
     const char *a = NULL;
     switch (alpha) {
     case HEX_ALPHA_LOWER:
-        a = "0123456789abcdef";
+        a = ASCII_HEX_DIGITS;
         break;
     case HEX_ALPHA_UPPER:
         a = "0123456789ABCDEF";
@@ -79,11 +79,6 @@ static inline struct result fmt_append_hex(u64 x,
     } while (x >>= 4);
 
     return str_buf_append(buf, str_from_range(beg, end));
-}
-
-static inline struct result fmt_append_ptr(void *p, struct str_buf *buf)
-{
-    return fmt_append_hex((u64) p, HEX_ALPHA_LOWER, buf);
 }
 
 static inline struct result fmt_vfmt(struct str_buf *buf,

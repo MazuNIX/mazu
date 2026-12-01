@@ -20,13 +20,10 @@ void selftest_check_and_run(void);
 
 #else /* !CONFIG_SEMIHOSTING */
 
-/* No-op: test functions are compiled but never collected into .selftest. The
- * __unused attribute suppresses -Wunused-function warnings.
+/* Without semihosting __INC_TEST compiles no test file (see base.h), so nothing
+ * registers a selftest. A macro, not an inline stub, so even -O0 emits nothing.
  */
-#define DEFINE_SELFTEST(sname, fn) \
-    static __unused i32 (*__selftest_ref_##sname)(void) = fn
-
-static inline void selftest_check_and_run(void) {}
+#define selftest_check_and_run() ((void) 0)
 
 #endif /* CONFIG_SEMIHOSTING */
 #endif /* MAZU_SELFTEST_H */

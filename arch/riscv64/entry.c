@@ -61,13 +61,16 @@ BOOT_DATA(8)
 volatile u64 __boot_ap[BOOT_AP_SLOTS] __asm__("__boot_ap") = {0};
 #endif
 
-/* Placed first in .text.entry so it lands exactly at the kernel load address
- * (0x80200000) that OpenSBI jumps to.
+/* Placed first in .head.text so it lands exactly at the kernel load address
+ * (CONFIG_KERN_BASE_PADDR, 0x80200000 by default) that OpenSBI jumps to.
+ *
+ * The section name must not look like .text.<name>: -ffunction-sections puts a
+ * function called entry in .text.entry, which would land ahead of _start.
  *
  * naked: compiler must not emit any prologue or epilogue; sp is invalid until
  * it is pointed at _boot_stack.
  */
-__attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
+__attribute__((naked, section(".head.text"), noreturn)) void _start(void)
 {
     __asm__(
         /* Disable supervisor-mode interrupts (clear SIE, sstatus bit 1). */
@@ -164,7 +167,11 @@ __attribute__((naked, section(".text.entry"), noreturn)) void _start(void)
         "fence r, rw\n"
         /* a0 = hartid (already set), a1 = pcpu pointer from __boot_ap */
         "mv    a1, t1\n"
-        "j     _secondary_start\n"
+
+        /* tail (auipc + jr), not j: a UBSan build puts _secondary_start more
+         * than the 1 MiB a jal can reach from .head.text.
+         */
+        "tail  _secondary_start\n"
         /* Fallthrough park for out-of-range hart IDs. */
         "5:\n"
         "wfi\n"

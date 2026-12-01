@@ -42,7 +42,14 @@ void init_waitqueue_head(struct wait_queue_head *wq);
 void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e);
 void finish_wait(struct wait_queue_head *wq, struct wait_queue_entry *e);
 int wake_up(struct wait_queue_head *wq, int nr);
-int wake_up_cancel(struct wait_queue_head *wq, int nr);
+
+/* Block again on a queue e is still on, unless a wakeup has arrived. Both are
+ * under the queue lock, so none can land between the check and the block, and
+ * its reason is kept.
+ *
+ * Returns whether the task is blocked.
+ */
+bool wait_reblock(struct wait_queue_head *wq, struct wait_queue_entry *e);
 
 static inline bool wait_unblock_is_terminal(enum wait_unblock_reason reason)
 {

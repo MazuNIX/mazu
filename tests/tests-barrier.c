@@ -12,6 +12,13 @@
 #include <mazu/sched.h>
 #include "tests-common.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static i32 barrier_wait(struct barrier *b)
+{
+    return barrier_wait_interruptible(b);
+}
+
 /* Test 1+2: barrier synchronization and serial-thread. */
 #define BARRIER_TEST_TASKS 4
 static struct barrier test_barrier;
@@ -161,42 +168,43 @@ static i32 test_barrier_cyclic(void)
 }
 DEFINE_SELFTEST(barrier_cyclic, test_barrier_cyclic);
 
-/* K16: a barrier waiter woken without a trip must block again, and one whose
- * arrival sched_cancel_blocked undid must arrive again rather than spin and
- * leave active_waiters short. A kernel task stands in for a thread with
- * cancellation disabled.
+/* A barrier waiter woken without a trip must block again, and one whose arrival
+ * sched_cancel_blocked undid must arrive again rather than spin and leave
+ * active_waiters short. A kernel task stands in for a thread with cancellation
+ * disabled.
  */
-static struct barrier k16_barrier;
-static struct sched_task *k16_task;
-static i32 k16_rc;
-static bool k16_done;
+static struct barrier reblock_barrier;
+static struct sched_task *reblock_task;
+static i32 reblock_rc;
+static bool reblock_done;
 
-static void k16_waiter(void *ctx __unused)
+static void reblock_waiter(void *ctx __unused)
 {
-    __atomic_store_n(&k16_task, get_curthread(), __ATOMIC_RELEASE);
-    k16_rc = barrier_wait(&k16_barrier);
-    __atomic_store_n(&k16_done, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&reblock_task, get_curthread(), __ATOMIC_RELEASE);
+    reblock_rc = barrier_wait(&reblock_barrier);
+    __atomic_store_n(&reblock_done, true, __ATOMIC_RELEASE);
 }
 
 /* Blocked, its cleanup installed, and switched off its hart, twice 2 ms apart
  * since the three fields change separately.
  */
-static bool k16_parked_once(struct sched_task *td)
+static bool reblock_parked_once(struct sched_task *td)
 {
     return __atomic_load_n(&td->state, __ATOMIC_ACQUIRE) == TD_STATE_BLOCKED &&
            __atomic_load_n(&td->td_block_cleanup, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&td->td_on_cpu, __ATOMIC_ACQUIRE);
 }
 
-static i32 k16_wait_parked(void)
+static i32 reblock_wait_parked(void)
 {
     for (i32 i = 0; i < 400; i++) {
-        struct sched_task *td = __atomic_load_n(&k16_task, __ATOMIC_ACQUIRE);
-        if (__atomic_load_n(&k16_done, __ATOMIC_ACQUIRE))
+        struct sched_task *td =
+            __atomic_load_n(&reblock_task, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&reblock_done, __ATOMIC_ACQUIRE))
             return 1;
-        if (td && k16_parked_once(td)) {
+        if (td && reblock_parked_once(td)) {
             sleep_ms(time_ms_new(2));
-            if (k16_parked_once(td))
+            if (reblock_parked_once(td))
                 return 0;
         }
         sleep_ms(time_ms_new(1));
@@ -204,41 +212,41 @@ static i32 k16_wait_parked(void)
     return 2;
 }
 
-static i32 k16_round(bool cancel)
+static i32 reblock_round(bool cancel)
 {
-    barrier_init(&k16_barrier, 2);
-    __atomic_store_n(&k16_task, NULL, __ATOMIC_RELAXED);
-    __atomic_store_n(&k16_done, false, __ATOMIC_RELAXED);
-    if (sched_create_task(k16_waiter, NULL).is_error)
+    barrier_init(&reblock_barrier, 2);
+    __atomic_store_n(&reblock_task, NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&reblock_done, false, __ATOMIC_RELAXED);
+    if (sched_create_task(reblock_waiter, NULL).is_error)
         return 1;
-    if (k16_wait_parked() != 0)
+    if (reblock_wait_parked() != 0)
         return 2;
 
-    struct sched_task *td = __atomic_load_n(&k16_task, __ATOMIC_ACQUIRE);
+    struct sched_task *td = __atomic_load_n(&reblock_task, __ATOMIC_ACQUIRE);
     if (cancel)
         sched_cancel_blocked(td);
     else
         sched_wake_ready(td);
     sleep_ms(time_ms_new(5));
-    if (k16_wait_parked() != 0)
+    if (reblock_wait_parked() != 0)
         return 3;
 
-    i32 mine = barrier_wait(&k16_barrier);
-    if (selftest_poll_flag(&k16_done, 100, 5))
+    i32 mine = barrier_wait(&reblock_barrier);
+    if (selftest_poll_flag(&reblock_done, 100, 5))
         return 4;
     /* Exactly one of the two is the serial thread. */
     if ((mine == PTHREAD_BARRIER_SERIAL_THREAD) ==
-        (k16_rc == PTHREAD_BARRIER_SERIAL_THREAD))
+        (reblock_rc == PTHREAD_BARRIER_SERIAL_THREAD))
         return 5;
-    if (barrier_destroy(&k16_barrier) != 0)
+    if (barrier_destroy(&reblock_barrier) != 0)
         return 6;
     return 0;
 }
 
 static i32 test_barrier_wait_reblocks(void)
 {
-    SELFTEST_ASSERT(k16_round(true) == 0, 1);
-    SELFTEST_ASSERT(k16_round(false) == 0, 2);
+    SELFTEST_ASSERT(reblock_round(true) == 0, 1);
+    SELFTEST_ASSERT(reblock_round(false) == 0, 2);
     return 0;
 }
 DEFINE_SELFTEST(barrier_wait_reblocks, test_barrier_wait_reblocks);

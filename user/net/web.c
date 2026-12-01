@@ -17,14 +17,15 @@
 #include <mazu/time.h>
 #include <mazu/vfs.h>
 
-#include "../../lib/json.h"
 #include "../shell.h"
+#include "json.h"
+#include "percent.h"
 #if CONFIG_WEBSOCKET
 #include "../../lib/base64.h"
 #include "../../lib/sha1.h"
 #endif
 
-/* Per-connection resource limits (Task 9y).
+/* Per-connection resource limits.
  *
  *   Limit                     Value   Rejection
  *   -------------------------+-------+----------------------------------
@@ -65,6 +66,7 @@ enum http_version {
 };
 
 enum http_status {
+    HTTP_STATUS_SWITCHING_PROTOCOLS = 101,
     HTTP_STATUS_OK = 200,
     HTTP_STATUS_NOT_MODIFIED = 304,
     HTTP_STATUS_BAD_REQUEST = 400,
@@ -165,63 +167,9 @@ static enum http_content_type http_get_content_type_from_extension(
 
 /* URL normalization
  *
- * Maximum request path length (Task 30). Paths longer than this return 414.
+ * Maximum request path length. Paths longer than this return 414.
  */
 #define WEB_MAX_REQUEST_PATH 2048
-
-/* Convert an ASCII hex character to its numeric value (0 to 15).
- * Returns -1 for non-hex characters.
- */
-static int hex_digit(char c)
-{
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
-}
-
-static char http_ascii_to_lower(char c)
-{
-    if (c >= 'A' && c <= 'Z')
-        return (char) (c + ('a' - 'A'));
-    return c;
-}
-
-static bool http_str_is_equal_ci(struct str a, struct str b)
-{
-    if (a.len != b.len)
-        return false;
-    for (sz i = 0; i < a.len; i++) {
-        if (http_ascii_to_lower(a.dat[i]) != http_ascii_to_lower(b.dat[i]))
-            return false;
-    }
-    return true;
-}
-
-/* Percent-decode a string in-place into arena-allocated memory.
- * Returns the decoded str. Invalid %XX sequences are passed through.
- */
-static struct str percent_decode(struct str src, struct arena *tmp)
-{
-    char *dec = arena_alloc(tmp, src.len + 1);
-    sz dlen = 0;
-    for (sz i = 0; i < src.len;) {
-        if (src.dat[i] == '%' && i + 2 < src.len) {
-            int hi = hex_digit(src.dat[i + 1]);
-            int lo = hex_digit(src.dat[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                dec[dlen++] = (char) ((hi << 4) | lo);
-                i += 3;
-                continue;
-            }
-        }
-        dec[dlen++] = src.dat[i++];
-    }
-    return str_new(dec, dlen);
-}
 
 /* Look up the value of an HTTP header case-insensitively. Searches only within
  * the header section (before \r\n\r\n).
@@ -235,17 +183,8 @@ static struct str http_header_value(struct str request_data, struct str name)
                     : str_new(request_data.dat, option_sz_checked(sep));
 
     for (sz i = 0; i + name.len + 1 <= headers.len;) {
-        bool match = true;
-        for (sz k = 0; k < name.len && match; k++) {
-            char c = headers.dat[i + k];
-            char n = name.dat[k];
-            if (c >= 'a' && c <= 'z')
-                c -= 32;
-            if (n >= 'a' && n <= 'z')
-                n -= 32;
-            match = (c == n);
-        }
-        if (match && headers.dat[i + name.len] == ':') {
+        if (str_eq_ci(str_new(headers.dat + i, name.len), name) &&
+            headers.dat[i + name.len] == ':') {
             sz val_start = i + name.len + 1;
             while (val_start < headers.len && (headers.dat[val_start] == ' ' ||
                                                headers.dat[val_start] == '\t'))
@@ -282,7 +221,7 @@ static bool http_header_has_token(struct str request_data,
         while (part.len > 0 && (part.dat[part.len - 1] == ' ' ||
                                 part.dat[part.len - 1] == '\t'))
             part.len--;
-        if (http_str_is_equal_ci(part, token))
+        if (str_eq_ci(part, token))
             return true;
 
         if (i >= value.len)
@@ -299,7 +238,7 @@ static bool http_header_has_token(struct str request_data,
  * - Decodes all other valid percent-encoded octets.
  * - Collapses dot segments (. and ..) in-place after decoding.
  *
- * Writes the normalized path into 'out[0..out_cap]' and sets '*out_len'.
+ * Writes the normalized path into 'dec[0..dec_cap]' and sets '*out_len'.
  * Returns true on success, false on malformed/dangerous input.
  */
 static bool http_normalize_path(struct str path,
@@ -307,27 +246,11 @@ static bool http_normalize_path(struct str path,
                                 sz dec_cap,
                                 sz *out_len)
 {
-    /* Pass 1: percent-decode into dec[]. */
-    sz d = 0;
-    for (sz i = 0; i < path.len;) {
-        if (d >= dec_cap)
-            return false;
-        if (path.dat[i] == '%') {
-            if (i + 2 >= path.len)
-                return false; /* incomplete sequence */
-            int hi = hex_digit(path.dat[i + 1]);
-            int lo = hex_digit(path.dat[i + 2]);
-            if (hi < 0 || lo < 0)
-                return false; /* invalid hex digits */
-            unsigned ch = (unsigned) (hi << 4) | (unsigned) lo;
-            if (ch == 0x00 || ch == 0x2f || ch == 0x5c)
-                return false; /* null byte or encoded path separator */
-            dec[d++] = (char) ch;
-            i += 3;
-        } else {
-            dec[d++] = path.dat[i++];
-        }
-    }
+    /* Pass 1: percent-decode into dec[], refusing encoded separators. */
+    struct option_sz decoded = percent_decode(path, dec, dec_cap, false);
+    if (decoded.is_none)
+        return false;
+    sz d = option_sz_checked(decoded);
 
     /* Pass 2: dot-segment removal (RFC 3986 §5.2.4) directly on dec[0..d]. Uses
      * two indices: r (read) and w (write). w <= r always.
@@ -437,6 +360,8 @@ static struct str http_version_to_string(enum http_version version)
 static struct str http_status_to_string(enum http_status status)
 {
     switch (status) {
+    case HTTP_STATUS_SWITCHING_PROTOCOLS:
+        return STR("Switching Protocols");
     case HTTP_STATUS_OK:
         return STR("OK");
     case HTTP_STATUS_NOT_MODIFIED:
@@ -571,19 +496,27 @@ static struct http_request http_parse_request(struct str request_data)
     return req;
 }
 
+/* Body length for http_build_header when the body is sent in chunks. */
+#define HTTP_BODY_CHUNKED ((sz) - 1)
+
+/* Append a complete response header to response_buf, ending with the blank
+ * line. body_len is a byte count or HTTP_BODY_CHUNKED, content_type may be
+ * empty to omit it, and extra holds further header lines, each ending in CRLF.
+ * A 101 response upgrades the connection and, like a 304, frames no body, so
+ * body_len is ignored for both and keep_alive for a 101. Every other response
+ * is marked no-store. response_buf is unchanged on error.
+ */
 static struct result http_build_header(enum http_status status,
-                                       enum http_content_type content_type,
+                                       struct str content_type,
                                        sz body_len,
                                        bool keep_alive,
+                                       struct str extra,
                                        struct byte_buf *response_buf)
 {
     assert(response_buf);
 
-    /* Convert the byte buffer to a string buffer to format the header. Changes
-     * to the state of the string buffer do not affect 'response_buf'. Before
-     * returning from this function on successful completion, update
-     * 'response_buf'. As a side effect, 'response_buf' is not updated if the
-     * header was only built partially. This is neat.
+    /* Changes to the string buffer do not affect response_buf until the header
+     * is complete.
      */
     struct str_buf buf = str_buf_from_byte_buf(*response_buf);
 
@@ -592,8 +525,11 @@ static struct result http_build_header(enum http_status status,
     if (res.is_error)
         return res;
 
-    res = str_buf_append(&buf, keep_alive ? STR("Connection: keep-alive\r\n")
-                                          : STR("Connection: close\r\n"));
+    bool upgrade = status == HTTP_STATUS_SWITCHING_PROTOCOLS;
+    struct str connection = upgrade      ? STR("Connection: Upgrade\r\n")
+                            : keep_alive ? STR("Connection: keep-alive\r\n")
+                                         : STR("Connection: close\r\n");
+    res = str_buf_append(&buf, connection);
     if (res.is_error)
         return res;
 
@@ -601,12 +537,28 @@ static struct result http_build_header(enum http_status status,
     if (res.is_error)
         return res;
 
-    res = fmt(&buf, STR("Content-Type: %s\r\n"),
-              http_content_type_to_string(content_type));
-    if (res.is_error)
-        return res;
+    if (content_type.len > 0) {
+        res = fmt(&buf, STR("Content-Type: %s\r\n"), content_type);
+        if (res.is_error)
+            return res;
+    }
 
-    res = fmt(&buf, STR("Content-Length: %lu\r\n"), (u64) body_len);
+    if (!upgrade) {
+        res = str_buf_append(&buf, STR("Cache-Control: no-store\r\n"));
+        if (res.is_error)
+            return res;
+    }
+
+    if (!upgrade && status != HTTP_STATUS_NOT_MODIFIED) {
+        if (body_len == HTTP_BODY_CHUNKED)
+            res = str_buf_append(&buf, STR("Transfer-Encoding: chunked\r\n"));
+        else
+            res = fmt(&buf, STR("Content-Length: %lu\r\n"), (u64) body_len);
+        if (res.is_error)
+            return res;
+    }
+
+    res = str_buf_append(&buf, extra);
     if (res.is_error)
         return res;
 
@@ -619,7 +571,7 @@ static struct result http_build_header(enum http_status status,
     return result_ok();
 }
 
-/* Observability counters (item 22). */
+/* Observability counters. */
 static u64 global_web_stats_4xx;
 static u64 global_web_stats_5xx;
 
@@ -631,7 +583,7 @@ static struct result http_build_response(enum http_status status,
 {
     assert(response_buf);
 
-    /* Track 4xx and 5xx responses for the observability endpoint (item 22). */
+    /* Track 4xx and 5xx responses for the observability endpoint. */
     if (status >= 400 && status < 500)
         __atomic_add_fetch(&global_web_stats_4xx, 1, __ATOMIC_RELAXED);
     else if (status >= 500)
@@ -643,24 +595,11 @@ static struct result http_build_response(enum http_status status,
     if (response_buf->cap < response_buf->len + body.len)
         return result_error(ENOMEM);
 
-    struct result res = http_build_header(status, content_type, body.len,
-                                          keep_alive, response_buf);
+    struct result res =
+        http_build_header(status, http_content_type_to_string(content_type),
+                          body.len, keep_alive, STR(""), response_buf);
     if (res.is_error)
         return res;
-
-    /* Inject Cache-Control: no-store for all non-static responses. Retract the
-     * blank line that terminates the header, append the directive, then re-add
-     * the blank line before the body.
-     */
-    assert(response_buf->len >= 2);
-    response_buf->len -= 2; /* remove trailing \r\n */
-    {
-        struct str_buf hdr = str_buf_from_byte_buf(*response_buf);
-        res = str_buf_append(&hdr, STR("Cache-Control: no-store\r\n\r\n"));
-        *response_buf = byte_buf_from_str_buf(hdr);
-        if (res.is_error)
-            return res;
-    }
 
     sz n_appended = byte_buf_append(response_buf, body);
     if (n_appended != body.len)
@@ -679,49 +618,9 @@ static struct result web_respond(struct tcp_conn *conn,
 
 /* Chunked transfer encoding helpers.
  *
- * http_build_chunked_header() sends response headers with Transfer-Encoding:
- * chunked (no Content-Length). web_send_chunk() sends a single chunk:
- * hex-length CRLF data CRLF. web_end_chunked() sends the terminating 0-length
- * chunk.
+ * web_send_chunk() sends a single chunk: hex-length CRLF data CRLF.
+ * web_end_chunked() sends the terminating 0-length chunk.
  */
-static struct result http_build_chunked_header(enum http_status status,
-                                               enum http_content_type ctype,
-                                               struct byte_buf *response_buf)
-{
-    assert(response_buf);
-
-    struct str_buf buf = str_buf_from_byte_buf(*response_buf);
-
-    struct result res = fmt(&buf, STR("HTTP/1.1 %u %s\r\n"), (u32) status,
-                            http_status_to_string(status));
-    if (res.is_error)
-        return res;
-
-    res = str_buf_append(&buf, STR("Connection: close\r\n"));
-    if (res.is_error)
-        return res;
-
-    res = str_buf_append(&buf, STR("Server: Mazu\r\n"));
-    if (res.is_error)
-        return res;
-
-    res = fmt(&buf, STR("Content-Type: %s\r\n"),
-              http_content_type_to_string(ctype));
-    if (res.is_error)
-        return res;
-
-    res = str_buf_append(&buf, STR("Transfer-Encoding: chunked\r\n"));
-    if (res.is_error)
-        return res;
-
-    res = str_buf_append(&buf, STR("Cache-Control: no-store\r\n\r\n"));
-    if (res.is_error)
-        return res;
-
-    *response_buf = byte_buf_from_str_buf(buf);
-    return result_ok();
-}
-
 static struct result web_send_chunk(struct tcp_conn *conn,
                                     struct byte_view data,
                                     struct arena tmp)
@@ -763,48 +662,30 @@ static struct result web_end_chunked(struct tcp_conn *conn, struct arena tmp)
  */
 static struct str etag_format(u32 etag, char buf[10])
 {
-    static const char hex_chars[] = "0123456789abcdef";
     buf[0] = '"';
     for (int i = 0; i < 8; i++)
-        buf[1 + i] = hex_chars[(etag >> (28 - i * 4)) & 0xfu];
+        buf[1 + i] = ASCII_HEX_DIGITS[(etag >> (28 - i * 4)) & 0xfu];
     buf[9] = '"';
     return str_new(buf, 10);
 }
 
-/* Build a minimal HTTP 304 Not Modified response (no body) including the ETag
- * header so clients can update their cached copy's validator. Used by
- * http_serve_file() for conditional GET (Task 32).
+/* Append a response header carrying a static file's ETag, so clients can
+ * revalidate their cached copy.
  */
-static struct result http_build_304(u32 etag,
-                                    bool keep_alive,
-                                    struct byte_buf *response_buf)
+static struct result http_build_etag_header(enum http_status status,
+                                            struct str content_type,
+                                            sz body_len,
+                                            bool keep_alive,
+                                            struct str etag,
+                                            struct byte_buf *response_buf)
 {
-    assert(response_buf);
-
-    struct str_buf buf = str_buf_from_byte_buf(*response_buf);
-
-    struct result res = str_buf_append(&buf, STR("HTTP/1.1 304 Not "
-                                                 "Modified\r\n"));
+    char extra_mem[32];
+    struct str_buf extra = str_buf_new(extra_mem, 0, sizeof(extra_mem));
+    struct result res = fmt(&extra, STR("ETag: %s\r\n"), etag);
     if (res.is_error)
         return res;
-    res = str_buf_append(&buf, keep_alive ? STR("Connection: keep-alive\r\n")
-                                          : STR("Connection: close\r\n"));
-    if (res.is_error)
-        return res;
-    char etag_buf[10];
-    res = fmt(&buf, STR("ETag: %s\r\n"), etag_format(etag, etag_buf));
-    if (res.is_error)
-        return res;
-    res = str_buf_append(&buf, STR("Cache-Control: no-store\r\n"));
-    if (res.is_error)
-        return res;
-    res = str_buf_append(&buf, STR("\r\n"));
-    if (res.is_error)
-        return res;
-
-    *response_buf = byte_buf_from_str_buf(buf);
-    pr_info(STR("Responding with: 304 Not Modified\n"));
-    return result_ok();
+    return http_build_header(status, content_type, body_len, keep_alive,
+                             str_from_buf(extra), response_buf);
 }
 
 #define HTML_PAGE(title, content)                                             \
@@ -859,10 +740,10 @@ static struct str method_not_allowed_body =
                          "supported for static "
                          "files.</p>"));
 
-/* Serve a static file from the RAM filesystem (Task 32: ETag/304 support).
+/* Serve a static file from the RAM filesystem (ETag/304 support).
  * 'if_none_match' is the client's If-None-Match header value (may be empty).
  * 'norm_buf' is an arena-allocated scratch buffer of at least
- * WEB_MAX_REQUEST_PATH bytes used for URL normalization (Task 29).
+ * WEB_MAX_REQUEST_PATH bytes used for URL normalization.
  */
 static struct result http_serve_file(struct ram_fs_node *root,
                                      struct str path,
@@ -880,8 +761,8 @@ static struct result http_serve_file(struct ram_fs_node *root,
         path = STR("/index.html");
     }
 
-    /* Task 29: normalize path (percent-decode + dot-segment collapse + reject
-     * forbidden encodings). The normalized result replaces path.
+    /* Normalize path (percent-decode + dot-segment collapse + reject forbidden
+     * encodings). The normalized result replaces path.
      */
     sz norm_len = 0;
     if (!http_normalize_path(path, norm_buf, norm_cap, &norm_len)) {
@@ -939,7 +820,8 @@ static struct result http_serve_file(struct ram_fs_node *root,
     if (if_none_match.len > 0 && (str_is_equal(if_none_match, STR("*")) ||
                                   str_is_equal(if_none_match, etag_str))) {
         pr_info(STR("304 Not Modified for \"%s\" (ETag %s)\n"), path, etag_str);
-        return http_build_304(file_node->etag, keep_alive, response_buf);
+        return http_build_etag_header(HTTP_STATUS_NOT_MODIFIED, STR(""), 0,
+                                      keep_alive, etag_str, response_buf);
     }
 
     struct str extension = http_get_file_extension(path);
@@ -947,73 +829,22 @@ static struct result http_serve_file(struct ram_fs_node *root,
         http_get_content_type_from_extension(extension);
     struct byte_view body = byte_view_from_buf(file_node->data);
 
-    /* Zero-copy optimization (P2.9f): build headers into response_buf but pass
-     * file body as a separate byte_view referencing ramfs data directly. The
-     * send state machine transmits headers first, then the file body without an
+    /* Zero-copy optimization: build headers into response_buf but pass file
+     * body as a separate byte_view referencing ramfs data directly. The send
+     * state machine transmits headers first, then the file body without an
      * intermediate memcpy.
      */
-    struct result res = http_build_header(HTTP_STATUS_OK, content_type,
-                                          body.len, keep_alive, response_buf);
+    struct result res = http_build_etag_header(
+        HTTP_STATUS_OK, http_content_type_to_string(content_type), body.len,
+        keep_alive, etag_str, response_buf);
     if (res.is_error)
         return res;
-
-    /* Retract the trailing \r\n to append ETag and Cache-Control, then re-close
-     * the headers.
-     */
-    assert(response_buf->len >= 2);
-    response_buf->len -= 2;
-    struct str_buf etag_sbuf = str_buf_from_byte_buf(*response_buf);
-    res = str_buf_append(&etag_sbuf, STR("Cache-Control: no-store\r\n"));
-    if (res.is_error)
-        return res;
-    res = fmt(&etag_sbuf, STR("ETag: %s\r\n\r\n"), etag_str);
-    if (res.is_error)
-        return res;
-    *response_buf = byte_buf_from_str_buf(etag_sbuf);
 
     /* Pass file body as zero-copy reference (no memcpy). */
     *out_file_body = body;
 
     pr_info(STR("Serving file \"%s\" (ETag %s)\n"), path, etag_str);
     return result_ok();
-}
-
-static struct str stats_format = STR_STATIC(
-    "{"
-    "\"uptime-ms\": %lu,"
-    "\"connections\": %ld,"
-    "\"sbq-mem-bytes\": %ld,"
-    "\"recv-mem-bytes\": %ld,"
-    "\"tx-bytes\": %ld,"
-    "\"rx-bytes\": %ld,"
-    "\"retransmits\": %ld,"
-    "\"conn-pool-exhaustion\": %ld,"
-    "\"http-4xx\": %lu,"
-    "\"http-5xx\": %lu,"
-    "\"commit\": \"" GIT_COMMIT
-    "\""
-    "}\n");
-
-static struct result http_serve_stats(bool keep_alive,
-                                      struct byte_buf *response_buf,
-                                      struct arena tmp)
-{
-    assert(response_buf);
-
-    struct tcp_stats stats = tcp_stats_get();
-    struct str_buf sbuf = str_buf_from_arena(&tmp, 700);
-    struct result res =
-        fmt(&sbuf, stats_format, stats.uptime.ms, stats.n_connections,
-            stats.sbq_mem, stats.recv_mem, stats.bytes_tx, stats.bytes_rx,
-            stats.retransmits, stats.pool_exhaustion,
-            __atomic_load_n(&global_web_stats_4xx, __ATOMIC_RELAXED),
-            __atomic_load_n(&global_web_stats_5xx, __ATOMIC_RELAXED));
-    if (res.is_error)
-        return res;
-
-    return http_build_response(
-        HTTP_STATUS_OK, HTTP_CONTENT_TYPE_APPLICATION_JSON,
-        byte_view_from_str(str_from_buf(sbuf)), keep_alive, response_buf);
 }
 
 /* Query string and body helpers
@@ -1037,31 +868,12 @@ static struct str http_split_path_query(struct str path_with_query,
     return path_with_query;
 }
 
-static bool http_parse_u64(struct str s, u64 *out)
-{
-    if (s.len == 0)
-        return false;
-
-    u64 v = 0;
-    for (sz i = 0; i < s.len; i++) {
-        char c = s.dat[i];
-        if (c < '0' || c > '9')
-            return false;
-        u64 digit = (u64) (c - '0');
-        if (MUL_OVERFLOW(v, (u64) 10) || ADD_OVERFLOW(v * 10, digit))
-            return false;
-        v = v * 10 + digit;
-    }
-    *out = v;
-    return true;
-}
-
 static bool http_parse_u32(struct str s, u32 *out)
 {
-    u64 value = 0;
-    if (!http_parse_u64(s, &value) || value > U32_MAX)
+    struct option_u64 value = str_parse_u64(s);
+    if (value.is_none || option_u64_checked(value) > U32_MAX)
         return false;
-    *out = (u32) value;
+    *out = (u32) option_u64_checked(value);
     return true;
 }
 
@@ -1112,11 +924,11 @@ static bool http_parse_content_length(struct str request_data, sz *out_len)
         return true;
     }
 
-    u64 parsed = 0;
-    if (!http_parse_u64(val, &parsed) || parsed > (u64) ((sz) -1))
+    struct option_u64 parsed = str_parse_u64(val);
+    if (parsed.is_none || option_u64_checked(parsed) > (u64) SZ_MAX)
         return false;
 
-    *out_len = (sz) parsed;
+    *out_len = (sz) option_u64_checked(parsed);
     return true;
 }
 
@@ -1203,11 +1015,12 @@ static struct result http_serve_shell_in(struct str query,
                                    keep_alive, response_buf);
     }
 
-    u64 tok = 0;
-    if (!http_parse_u64(tok_str, &tok))
+    struct option_u64 parsed_tok = str_parse_u64(tok_str);
+    if (parsed_tok.is_none)
         return http_build_response(
             HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_TEXT_PLAIN,
             byte_view_from_str(shell_bad_tok_body), false, response_buf);
+    u64 tok = option_u64_checked(parsed_tok);
     struct shell_session *sess = shell_find(sid);
     if (!sess)
         return http_build_response(
@@ -1260,15 +1073,16 @@ static struct result http_serve_shell_out(struct str query,
             byte_view_from_str(shell_bad_tok_body), false, response_buf);
 
     u32 sid = 0;
-    u64 tok = 0;
     if (!http_parse_u32(sid_str, &sid))
         return http_build_response(
             HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_TEXT_PLAIN,
             byte_view_from_str(shell_bad_sid_body), false, response_buf);
-    if (!http_parse_u64(tok_str, &tok))
+    struct option_u64 parsed_tok = str_parse_u64(tok_str);
+    if (parsed_tok.is_none)
         return http_build_response(
             HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_TEXT_PLAIN,
             byte_view_from_str(shell_bad_tok_body), false, response_buf);
+    u64 tok = option_u64_checked(parsed_tok);
 
     struct shell_session *sess = shell_find(sid);
     if (!sess)
@@ -1282,10 +1096,14 @@ static struct result http_serve_shell_out(struct str query,
             byte_view_from_str(shell_forbidden_body), false, response_buf);
 
     u64 from = 0;
-    if (from_str.len > 0 && !http_parse_u64(from_str, &from))
-        return http_build_response(
-            HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_TEXT_PLAIN,
-            byte_view_from_str(shell_bad_from_body), false, response_buf);
+    if (from_str.len > 0) {
+        struct option_u64 parsed_from = str_parse_u64(from_str);
+        if (parsed_from.is_none)
+            return http_build_response(
+                HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_TEXT_PLAIN,
+                byte_view_from_str(shell_bad_from_body), false, response_buf);
+        from = option_u64_checked(parsed_from);
+    }
 
     /* Build response body: bytes from 'from' to write_total. Use the
      * response_buf directly; the header will be prepended last. Determine body
@@ -1316,8 +1134,8 @@ static bool http_request_keep_alive(struct str request_data,
                                   STR("close"));
 }
 
-/* /debug endpoint (Task 34) Guarded by CONFIG_DEBUG_ENDPOINT; never compiled in
- * release builds.
+/* /debug endpoint, guarded by CONFIG_DEBUG_ENDPOINT (off by default). Never
+ * enable it in release builds; the build does not enforce this.
  */
 
 #if CONFIG_DEBUG_ENDPOINT
@@ -1334,8 +1152,8 @@ static void debug_task_cb(struct sched_task_info info, void *ctx_ptr)
         (u64) (uptr) info.callback);
 }
 
-/* Serve a live kernel introspection page (Task 34). Reports: task list, TCP
- * pool stats, kvalloc free pages. No heap allocations beyond the arena.
+/* Serve a live kernel introspection page. Reports: task list, TCP pool stats,
+ * kvalloc free pages. No heap allocations beyond the arena.
  */
 static struct result http_serve_debug(bool keep_alive,
                                       struct byte_buf *response_buf,
@@ -1347,16 +1165,15 @@ static struct result http_serve_debug(bool keep_alive,
     str_buf_append(&sbuf, STR("=== Mazu Debug ===\n\nTasks:\n"));
     sched_for_each_task(debug_task_cb, &task_ctx);
 
-    struct tcp_stats ts = tcp_stats_get();
-    fmt(&sbuf,
-        STR("\nTCP:\n"
-            "  connections:      %ld\n"
-            "  pool_exhaustion:  %ld\n"
-            "  retransmits:      %ld\n"
-            "  bytes_tx:         %ld\n"
-            "  bytes_rx:         %ld\n"),
-        ts.n_connections, ts.pool_exhaustion, ts.retransmits, ts.bytes_tx,
-        ts.bytes_rx);
+    str_buf_append(&sbuf, STR("\nTCP:\n"));
+    struct result_vfs_file tcp_file = vfs_open(STR("/net/tcp/stats"));
+    if (!tcp_file.is_error) {
+        struct vfs_file f = result_vfs_file_checked(tcp_file);
+        struct byte_buf bb = byte_buf_from_str_buf(sbuf);
+        (void) vfs_read(&f, &bb, 0);
+        sbuf = str_buf_from_byte_buf(bb);
+        vfs_close(&f);
+    }
 
     struct kvalloc_stats ks = kvalloc_stats_get();
     fmt(&sbuf, STR("\nKVAlloc:\n  free_pages:  %ld\n"), ks.free_pages);
@@ -1388,6 +1205,11 @@ static void api_iter_comma(struct api_iter_ctx *ctx)
 
 /* /api/stats: extended kernel stats as JSON. */
 
+/* Room for the document: a fixed part that includes the task list, and one
+ * entry per hart in "cpus".
+ */
+#define WEB_STATS_BUF_SIZE ((sz) 8192 + (sz) MAX_CPUS * 640)
+
 static void api_stats_task_cb(struct sched_task_info info, void *ctx_ptr)
 {
     struct api_iter_ctx *ctx = ctx_ptr;
@@ -1416,16 +1238,18 @@ static struct result http_serve_api_stats(bool keep_alive,
     callout_get_stats(&cos);
     struct sched_ctxsw_stats csw;
     sched_get_ctxsw_stats(&csw);
-    struct str_buf sbuf = str_buf_from_arena(&tmp, 4096);
+    struct str_buf sbuf = str_buf_from_arena(&tmp, WEB_STATS_BUF_SIZE);
 
     fmt(&sbuf,
-        STR("{\"uptime_ms\":%lu,\"memory\":{\"total_pages\":%ld,\"free_pages\":"
-            "%ld},"),
+        STR("{\"uptime_ms\":%lu,\"commit\":\"" GIT_COMMIT
+            "\",\"memory\":{\"total_pages\":%ld,\"free_pages\":%ld},"),
         ts.uptime.ms, ks.total_pages, ks.free_pages);
     fmt(&sbuf,
         STR("\"tcp\":{\"connections\":%ld,\"bytes_tx\":%ld,\"bytes_rx\":%ld,"
-            "\"retransmits\":%ld},"),
-        ts.n_connections, ts.bytes_tx, ts.bytes_rx, ts.retransmits);
+            "\"retransmits\":%ld,\"pool_exhaustion\":%ld,\"sbq_mem\":%ld,"
+            "\"recv_mem\":%ld},"),
+        ts.n_connections, ts.bytes_tx, ts.bytes_rx, ts.retransmits,
+        ts.pool_exhaustion, ts.sbq_mem, ts.recv_mem);
     fmt(&sbuf, STR("\"http\":{\"4xx\":%lu,\"5xx\":%lu},"),
         __atomic_load_n(&global_web_stats_4xx, __ATOMIC_RELAXED),
         __atomic_load_n(&global_web_stats_5xx, __ATOMIC_RELAXED));
@@ -1627,6 +1451,18 @@ static struct result http_serve_api_klog(bool keep_alive,
 
 #define VFS_READ_MAX ((sz) 256 * 1024)
 
+/* Percent-decode the non-empty path parameter of an /api/fs request into tmp.
+ * Returns an empty str unless it decodes to an absolute path.
+ */
+static struct str web_decode_fs_path(struct str src, struct arena *tmp)
+{
+    char *dec = arena_alloc(tmp, src.len);
+    struct option_sz len = percent_decode(src, dec, src.len, true);
+    if (len.is_none || dec[0] != '/')
+        return STR("");
+    return str_new(dec, option_sz_checked(len));
+}
+
 static struct result http_serve_api_fs_read(struct str query,
                                             bool keep_alive,
                                             struct byte_buf *response_buf,
@@ -1642,9 +1478,8 @@ static struct result http_serve_api_fs_read(struct str query,
             byte_view_from_str(body), keep_alive, response_buf);
     }
 
-    path = percent_decode(path, &tmp);
-
-    if (path.len == 0 || path.dat[0] != '/') {
+    path = web_decode_fs_path(path, &tmp);
+    if (path.len == 0) {
         struct str body = STR("{\"error\":\"invalid path\"}");
         return http_build_response(
             HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_APPLICATION_JSON,
@@ -1714,10 +1549,8 @@ static struct result http_serve_api_fs(struct str query,
     if (path.len == 0)
         path = STR("/");
 
-    path = percent_decode(path, &tmp);
-
-    /* Require an absolute path. */
-    if (path.len == 0 || path.dat[0] != '/') {
+    path = web_decode_fs_path(path, &tmp);
+    if (path.len == 0) {
         struct str body = STR("{\"error\":\"invalid path\"}");
         return http_build_response(
             HTTP_STATUS_BAD_REQUEST, HTTP_CONTENT_TYPE_APPLICATION_JSON,
@@ -1788,8 +1621,7 @@ static struct result http_handle_request(struct ram_fs_node *root,
     bool keep_alive = http_request_keep_alive(request_data, req.version);
     *keep_alive_out = keep_alive;
 
-    /* Task 30: reject oversized request paths immediately (414 URI Too Long).
-     */
+    /* Reject oversized request paths immediately (414 URI Too Long). */
     if (req.path.len > WEB_MAX_REQUEST_PATH) {
         pr_warn(STR("Request path too long (%ld > %d). Returning 414.\n"),
                 req.path.len, WEB_MAX_REQUEST_PATH);
@@ -1803,9 +1635,6 @@ static struct result http_handle_request(struct ram_fs_node *root,
             http_method_to_string(req.method), req.path,
             http_version_to_string(req.version));
 
-    if (str_is_equal(req.path, STR("/mazu-stats")))
-        return http_serve_stats(keep_alive, response_buf, tmp);
-
 #if CONFIG_DEBUG_ENDPOINT
     if (str_is_equal(req.path, STR("/debug")) && req.method == HTTP_METHOD_GET)
         return http_serve_debug(keep_alive, response_buf, tmp);
@@ -1817,8 +1646,9 @@ static struct result http_handle_request(struct ram_fs_node *root,
 
     if (str_is_equal(path, STR("/api/shell/in")) &&
         (req.method == HTTP_METHOD_GET || req.method == HTTP_METHOD_POST)) {
-        /* Shell polling is bursty and competes with the fixed 8-slot web
-         * server. Do not keep these connections idle between requests.
+        /* Shell polling is bursty and competes for the web server's
+         * WEB_MAX_CONNS slots. Do not keep these connections idle between
+         * requests.
          */
         *keep_alive_out = false;
         struct str body = str_new(NULL, 0);
@@ -1889,11 +1719,11 @@ static struct result http_handle_request(struct ram_fs_node *root,
                                    byte_view_from_str(method_not_allowed_body),
                                    keep_alive, response_buf);
 
-    /* Task 32: extract If-None-Match for conditional GET (ETag). */
+    /* Extract If-None-Match for conditional GET (ETag). */
     struct str if_none_match = http_header_value(request_data, STR("If-None-"
                                                                    "Match"));
 
-    /* Allocate scratch buffer for URL normalization (Task 29). Size is
+    /* Allocate scratch buffer for URL normalization. Size is
      * WEB_MAX_REQUEST_PATH + 1 to allow writing '\0' for safety.
      */
     char *norm_buf = arena_alloc(&tmp, WEB_MAX_REQUEST_PATH + 1);
@@ -1910,19 +1740,19 @@ static bool http_is_complete_header(struct str request_data)
 
 /* Connection handling
  *
- * Explicit header-size cap (item 19): 8 KB is enough for any reasonable
- * request, including large cookie and query-string headers.
+ * Explicit header-size cap: 8 KB is enough for any reasonable request,
+ * including large cookie and query-string headers.
  */
 #define WEB_MAX_REQUEST_HEADER 8192
-/* Total timeout for receiving a complete request header (item 19). */
+/* Total timeout for receiving a complete request header. */
 #define WEB_REQUEST_TIMEOUT_MS 5000
-/* Per-route POST body cap for shell commands (item 19). */
+/* Per-route POST body cap for shell commands. */
 #define WEB_SHELL_POST_BODY_MAX 4096
 
 /* Extra arena space per connection beyond WEB_MAX_RESPONSE_SIZE. This covers
  * request parsing, shell output formatting, URL normalization, debug responses,
- * klog formatting, tcp_conn_format scratch space, and small alignment and
- * error-path buffers.
+ * stats and klog formatting, tcp_conn_format scratch space, and small alignment
+ * and error-path buffers.
  */
 #if CONFIG_WEB_TELEMETRY
 /* /api/klog allocates KLOG_SIZE (peek) + KLOG_SIZE*6+256 (JSON escape). */
@@ -1932,7 +1762,7 @@ static bool http_is_complete_header(struct str request_data)
 #endif
 #define WEB_CONN_ARENA_OVERHEAD                                                \
     (WEB_MAX_REQUEST_HEADER + SHELL_OUT_BUF_SIZE + 64 + WEB_MAX_REQUEST_PATH + \
-     1 + WEB_KLOG_OVERHEAD + 4096)
+     1 + WEB_KLOG_OVERHEAD + WEB_STATS_BUF_SIZE + 4096)
 
 #define WEB_NUM_RECV_RETRIES 10
 #define WEB_MAX_RESPONSE_SIZE BIT(22) /* 4 MiB */
@@ -2000,7 +1830,7 @@ static struct result web_respond(struct tcp_conn *conn,
     return result_ok();
 }
 
-/* WebSocket upgrade path (item 17, CONFIG_WEBSOCKET) */
+/* WebSocket upgrade path (CONFIG_WEBSOCKET) */
 
 #if CONFIG_WEBSOCKET
 
@@ -2032,8 +1862,8 @@ static bool ws_is_upgrade_request(struct str request_data)
 {
     return http_header_has_token(request_data, STR("Connection"),
                                  STR("Upgrade")) &&
-           http_str_is_equal_ci(http_header_value(request_data, STR("Upgrade")),
-                                STR("websocket"));
+           str_eq_ci(http_header_value(request_data, STR("Upgrade")),
+                     STR("websocket"));
 }
 
 /* Compute the Sec-WebSocket-Accept value:
@@ -2211,23 +2041,22 @@ static struct result ws_handshake(struct tcp_conn *conn,
     char accept[28]; /* BASE64_ENCODED_SIZE(SHA1_DIGEST_SIZE) = 28 */
     sz accept_len = ws_compute_accept_key(key, accept);
 
-    struct str_buf sbuf = str_buf_from_arena(&tmp, 256);
-    struct result r;
-    r = str_buf_append(&sbuf, STR("HTTP/1.1 101 Switching Protocols\r\n"));
-    if (!r.is_error)
-        r = str_buf_append(&sbuf, STR("Upgrade: websocket\r\n"));
-    if (!r.is_error)
-        r = str_buf_append(&sbuf, STR("Connection: Upgrade\r\n"));
-    if (!r.is_error)
-        r = str_buf_append(&sbuf, STR("Sec-WebSocket-Accept: "));
-    if (!r.is_error)
-        r = str_buf_append(&sbuf, str_new(accept, accept_len));
-    if (!r.is_error)
-        r = str_buf_append(&sbuf, STR("\r\n\r\n"));
+    char extra_mem[128];
+    struct str_buf extra = str_buf_new(extra_mem, 0, sizeof(extra_mem));
+    struct result r = fmt(&extra,
+                          STR("Upgrade: websocket\r\n"
+                              "Sec-WebSocket-Accept: %s\r\n"),
+                          str_new(accept, accept_len));
+    if (r.is_error)
+        return r;
+    struct byte_buf rbuf =
+        byte_buf_from_array(byte_array_from_arena(256, &tmp));
+    r = http_build_header(HTTP_STATUS_SWITCHING_PROTOCOLS, STR(""), 0, false,
+                          str_from_buf(extra), &rbuf);
     if (r.is_error)
         return r;
 
-    return web_respond(conn, byte_view_from_str(str_from_buf(sbuf)), tmp);
+    return web_respond(conn, byte_view_from_buf(rbuf), tmp);
 }
 
 /* Run the WebSocket message loop (WCS_WS_ACTIVE).
@@ -2492,8 +2321,10 @@ static struct result sse_test_handler(struct tcp_conn *conn, struct arena tmp)
 {
     byte hdr_mem[256];
     struct byte_buf hdr = byte_buf_new(hdr_mem, 0, sizeof(hdr_mem));
-    struct result res = http_build_chunked_header(
-        HTTP_STATUS_OK, HTTP_CONTENT_TYPE_TEXT_EVENT_STREAM, &hdr);
+    struct result res = http_build_header(
+        HTTP_STATUS_OK,
+        http_content_type_to_string(HTTP_CONTENT_TYPE_TEXT_EVENT_STREAM),
+        HTTP_BODY_CHUNKED, false, STR(""), &hdr);
     if (res.is_error)
         return res;
 

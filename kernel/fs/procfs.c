@@ -9,6 +9,8 @@
  *   /proc/meminfo   page allocator statistics
  *   /proc/uptime    boot-relative wall-clock time
  *   /proc/cpuinfo   per-hart online status and counters
+ *   /proc/sched     scheduler counters (EDF admission and enforcement), only
+ *                   with CONFIG_SCHED_DEADLINE
  */
 
 #include "procfs.h"
@@ -18,6 +20,7 @@
 #include <mazu/fmt.h>
 #include <mazu/kvalloc.h>
 #include <mazu/pcpu.h>
+#include <mazu/sched.h>
 #include <mazu/string.h>
 #include <mazu/time.h>
 #include <mazu/vfs.h>
@@ -94,12 +97,38 @@ static struct result_sz proc_cpuinfo_read(struct byte_buf *buf, sz off)
     return vfs_synth_read(buf, str_from_buf(sb), off);
 }
 
+#if CONFIG_SCHED_DEADLINE
+/* /proc/sched: scheduler counters. With EDF built, the format is:
+ *   admitted <N>         tasks currently holding an admitted reservation
+ *   deadline_misses <N>
+ *   throttles <N>
+ *   replenishments <N>
+ */
+static struct result_sz proc_sched_read(struct byte_buf *buf, sz off)
+{
+    char tmp[160];
+    struct str_buf sb = str_buf_new(tmp, 0, sizeof(tmp));
+
+    struct sched_dl_stats st;
+    sched_dl_get_stats(&st);
+    fmt_append_kv_u64(&sb, STR("admitted"), (u64) st.nr_admitted);
+    fmt_append_kv_u64(&sb, STR("deadline_misses"), st.nr_deadline_misses);
+    fmt_append_kv_u64(&sb, STR("throttles"), st.nr_throttles);
+    fmt_append_kv_u64(&sb, STR("replenishments"), st.nr_replenishments);
+
+    return vfs_synth_read(buf, str_from_buf(sb), off);
+}
+#endif
+
 /* Proc file table */
 
 static struct proc_entry proc_table[] = {
     {STR_STATIC("meminfo"), proc_meminfo_read},
     {STR_STATIC("uptime"), proc_uptime_read},
     {STR_STATIC("cpuinfo"), proc_cpuinfo_read},
+#if CONFIG_SCHED_DEADLINE
+    {STR_STATIC("sched"), proc_sched_read},
+#endif
 };
 
 #define PROC_TABLE_SIZE (countof(proc_table))
@@ -162,6 +191,7 @@ struct vfs_ops procfs_vfs_ops(void)
         .create = vfs_readonly_mutation,
         .unlink = vfs_readonly_mutation,
         .mkdir = vfs_readonly_mutation,
-        .rmdir = vfs_readonly_mutation,
     };
 }
+
+#include __INC_TEST(procfs)

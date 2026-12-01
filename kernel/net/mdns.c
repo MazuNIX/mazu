@@ -21,11 +21,8 @@
  * inline (good enough for mDNS queriers in practice).
  */
 
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
-#include <mazu/net/ip.h>
 #include <mazu/net/mac_addr.h>
-#include <mazu/net/netorder.h>
 #include <mazu/net/udp.h>
 #include <mazu/print.h>
 
@@ -52,27 +49,6 @@ static const u8 mdns_labels[] = {
 };
 #define MDNS_LABELS_LEN ((sz) sizeof(mdns_labels)) /* 13 bytes */
 
-/* Skip a DNS QNAME (inline labels only; no pointer support in queries).
- * Returns the number of bytes consumed, or 0 on malformed input.
- */
-static sz dns_skip_qname(const u8 *buf, sz len, sz off)
-{
-    sz orig_off = off;
-    while (off < len) {
-        u8 label_len = buf[off];
-        if (label_len == 0)
-            return off - orig_off + 1; /* include the terminal zero */
-        if (label_len & 0xC0u) {
-            /* Compression pointer (0xC0) or extended label type (0x40-0xBF, RFC
-             * 6891) - neither expected in mDNS queries; reject.
-             */
-            return 0;
-        }
-        off += 1 + label_len;
-    }
-    return 0; /* truncated */
-}
-
 /* Compare the inline DNS QNAME at buf[off..] with the compile-time labels.
  * Returns true if they match exactly.
  */
@@ -81,14 +57,11 @@ static bool dns_qname_matches(const u8 *buf, sz len, sz off)
     if (off + MDNS_LABELS_LEN > len)
         return false;
     for (sz i = 0; i < MDNS_LABELS_LEN; i++) {
-        u8 wire = buf[off + i];
-
         /* Case-insensitive comparison for label characters (RFC 1034 §3.1).
          * mdns_labels[] is already lowercase so only the wire byte needs
          * folding.
          */
-        if (wire >= 'A' && wire <= 'Z')
-            wire = wire - 'A' + 'a';
+        u8 wire = (u8) ascii_lower((char) buf[off + i]);
         if (wire != mdns_labels[i])
             return false;
     }
@@ -199,7 +172,7 @@ struct result mdns_handle_query(struct netdev *recv_dev,
 
     for (u16 q = 0; q < qdcount && off < payload.len; q++) {
         sz name_start = off;
-        sz name_len = dns_skip_qname(msg, payload.len, off);
+        sz name_len = dns_skip_name(msg, payload.len, off, false);
         if (name_len == 0)
             return result_ok(); /* malformed */
         off += name_len;
@@ -241,36 +214,14 @@ struct result mdns_handle_query(struct netdev *recv_dev,
         (sz) resp_len)
         return result_error(ENOMEM);
 
-    /* Prepend UDP header (src=5353, dst=5353). */
-    struct udp_hdr {
-        net_u16 src_port, dst_port, length, checksum;
-    } __packed;
-
-    struct udp_hdr udph = {
-        .src_port = net_u16_from_u16(MDNS_PORT),
-        .dst_port = net_u16_from_u16(MDNS_PORT),
-        .length = net_u16_from_u16((u16) (sizeof(udph) + resp_len)),
-        .checksum = net_u16_from_u16(0),
-    };
-
-    struct byte_buf *udp_buf = send_buf_prepend(&sb, sizeof(udph));
-    if (!udp_buf)
-        return result_error(ENOMEM);
-    if (byte_buf_append(udp_buf, byte_view_new(&udph, sizeof(udph))) !=
-        sizeof(udph))
-        return result_error(ENOMEM);
-
-    /* Prepend IPv4 header (src = host IP, dst = 224.0.0.251, TTL = 255). */
+    /* Send to the group 224.0.0.251 and its multicast MAC. RFC 6762 §11: mDNS
+     * packets MUST be sent with IP TTL = 255.
+     */
     struct ipv4_addr mdns_group = ipv4_addr_new(
         MDNS_MULTICAST_0, MDNS_MULTICAST_1, MDNS_MULTICAST_2, MDNS_MULTICAST_3);
-    /* RFC 6762 §11: mDNS packets MUST be sent with IP TTL = 255. */
-    struct result res = ipv4_prepend_header(recv_info.ip_addr, mdns_group,
-                                            IPV4_PROTOCOL_UDP, 255, 0, &sb);
-    if (res.is_error)
-        return res;
-
-    /* Send with the mDNS multicast MAC. */
-    res = netdev_send(mdns_multicast_mac, recv_dev, NETDEV_PROTO_IPV4, sb);
+    struct result res =
+        udp_send_link(recv_dev, mdns_multicast_mac, recv_info.ip_addr,
+                      mdns_group, 255, MDNS_PORT, MDNS_PORT, sb);
     if (!res.is_error)
         pr_debug(
             STR("mDNS: answered A-record query "

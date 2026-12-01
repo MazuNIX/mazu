@@ -47,6 +47,21 @@ struct result ipv4_send_packet_from(struct ipv4_addr src_ip,
                                     struct send_buf sb,
                                     struct arena arn);
 
+/* The IPv4 fields that the TCP and UDP checksums cover besides the segment. */
+struct ipv4_pseudo_header {
+    struct ipv4_addr src_addr;
+    struct ipv4_addr dest_addr;
+    u8 zero;
+    u8 protocol;
+    net_u16 length; /* of the TCP segment or UDP datagram */
+};
+
+/* Whether the checksum field inside 'segment' agrees with the pseudo-header and
+ * the segment.
+ */
+bool ipv4_pseudo_checksum_is_ok(struct ipv4_pseudo_header pseudo,
+                                struct byte_view segment);
+
 net_u16 internet_checksum(struct byte_view data);
 net_u16 internet_checksum_iterate(net_u16 checksum, struct byte_view data);
 net_u16 internet_checksum_add(net_u16 a, net_u16 b);
@@ -79,6 +94,13 @@ u16 pmtu_update(struct ipv4_addr dest, u16 new_mtu);
  */
 u16 pmtu_lookup(struct ipv4_addr dest);
 #endif
+
+/* While 'dev' is set, accept a UDP datagram arriving on it whatever its
+ * destination address: a DHCP server may unicast its reply to the address it
+ * offers, which the interface does not have yet. Only the boot DHCP exchange
+ * sets it, and passes NULL when done.
+ */
+void ipv4_set_boot_netdev(const struct netdev *dev);
 
 struct result ipv4_route_add(struct ipv4_route_entry ent);
 

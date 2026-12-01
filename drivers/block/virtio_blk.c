@@ -25,7 +25,7 @@
 #include <mazu/spinlock.h>
 #include <mazu/time.h>
 
-#include "../net/virtio_net.h"
+#include "../virtio_mmio.h"
 
 /* virtio-blk request types. */
 #define VIRTIO_BLK_T_IN 0
@@ -51,15 +51,7 @@ struct virtio_blk_req {
 struct virtio_blk_dev {
     u64 base;
     u64 capacity; /* in sectors */
-    struct {
-        struct virtq_desc *desc;
-        struct virtq_avail *avail;
-        struct virtq_used *used;
-        u16 *avail_ring;
-        struct virtq_used_elem *used_ring;
-        u16 size;
-        u16 last_used_idx;
-    } vq;
+    struct vmio_vq vq;
     bool io_done;  /* accessed via __atomic_{load,store} */
     bool inflight; /* accessed via __atomic_{load,store}; true while request in
                       virtqueue
@@ -81,25 +73,6 @@ struct virtio_blk_dev {
 };
 
 struct blkdev *global_blkdev;
-
-/* Virtqueue allocation (legacy + modern) */
-
-static struct result vblk_vq_alloc(struct virtio_blk_dev *dev)
-{
-    struct vmio_vq_ptrs ptrs;
-    struct result res = vmio_vq_alloc_legacy(dev->vq.size, &ptrs);
-    if (res.is_error)
-        return res;
-
-    dev->vq.desc = ptrs.desc;
-    dev->vq.avail = ptrs.avail;
-    dev->vq.used = ptrs.used;
-    dev->vq.avail_ring = ptrs.avail_ring;
-    dev->vq.used_ring = ptrs.used_ring;
-    dev->vq.last_used_idx = 0;
-
-    return result_ok();
-}
 
 /* I/O submission
  *
@@ -453,87 +426,24 @@ static struct result vblk_probe_slot(u64 base, u32 irq)
     vmio_reset(base);
     vmio_set_driver(base);
 
-    /* Feature negotiation. */
-    mmio_write32(base + VMIO_DEV_FEAT_SEL, 0);
-    (void) mmio_read32(base + VMIO_DEV_FEAT);
-
-    mmio_write32(base + VMIO_DRV_FEAT_SEL, 0);
-    mmio_write32(base + VMIO_DRV_FEAT, 0); /* No special features needed. */
-
-    if (version == VMIO_VERSION_MODERN) {
-        mmio_write32(base + VMIO_DRV_FEAT_SEL, 1);
-        mmio_write32(base + VMIO_DRV_FEAT, VIRTIO_F_VERSION_1);
-
-        mmio_write32(base + VMIO_STATUS, VIRTIO_STATUS_ACKNOWLEDGE |
-                                             VIRTIO_STATUS_DRIVER |
-                                             VIRTIO_STATUS_FEATURES_OK);
-        if (!(mmio_read32(base + VMIO_STATUS) & VIRTIO_STATUS_FEATURES_OK)) {
-            mmio_write32(base + VMIO_STATUS, VIRTIO_STATUS_FAILED);
-            res = result_error(ENODEV);
-            goto err_free_dev;
-        }
-    } else {
-        mmio_write32(base + VMIO_GUEST_PAGE_SZ, (u32) VMIO_PAGE_SIZE);
-    }
+    /* Feature negotiation: no optional features are needed. */
+    res = vmio_negotiate(base, version, 0);
+    if (res.is_error)
+        goto err_free_dev;
 
     /* Read capacity from device config (u64 LE at offset 0). */
     u32 cap_lo = mmio_read32(base + VMIO_CONFIG);
     u32 cap_hi = mmio_read32(base + VMIO_CONFIG + 4);
     dev->capacity = ((u64) cap_hi << 32) | (u64) cap_lo;
 
-    /* Set up virtqueue. */
-    mmio_write32(base + VMIO_QUEUE_SEL, 0);
-    u16 max_size = (u16) mmio_read32(base + VMIO_QUEUE_NUM_MAX);
-    /* Need at least 3 descriptors for req+data+status chain. */
-    if (max_size < 3) {
-        mmio_write32(base + VMIO_STATUS, VIRTIO_STATUS_FAILED);
-        res = result_error(ENODEV);
+    /* Set up the virtqueue: it must hold the three-descriptor chain of header,
+     * data, and status.
+     */
+    res = vmio_setup_queue(base, version, 0, 3, VBQ_SIZE, &dev->vq);
+    if (res.is_error)
         goto err_free_dev;
-    }
-    dev->vq.size = (max_size < VBQ_SIZE) ? max_size : VBQ_SIZE;
-    mmio_write32(base + VMIO_QUEUE_NUM, dev->vq.size);
 
-    res = vblk_vq_alloc(dev);
-    if (res.is_error) {
-        mmio_write32(base + VMIO_STATUS, VIRTIO_STATUS_FAILED);
-        goto err_free_dev;
-    }
-
-    if (version == VMIO_VERSION_MODERN) {
-        struct result_paddr_t dp = virt_to_phys((vaddr_t) dev->vq.desc);
-        struct result_paddr_t ap = virt_to_phys((vaddr_t) dev->vq.avail);
-        struct result_paddr_t up = virt_to_phys((vaddr_t) dev->vq.used);
-        if (dp.is_error || ap.is_error || up.is_error) {
-            mmio_write32(base + VMIO_STATUS, VIRTIO_STATUS_FAILED);
-            res = result_error(EINVAL);
-            goto err_free_dev;
-        }
-        u64 dpa = (u64) result_paddr_t_checked(dp);
-        u64 apa = (u64) result_paddr_t_checked(ap);
-        u64 upa = (u64) result_paddr_t_checked(up);
-        vmio_write_queue_addr(base, VMIO_QUEUE_DESC_LO, dpa);
-        vmio_write_queue_addr(base, VMIO_QUEUE_AVAIL_LO, apa);
-        vmio_write_queue_addr(base, VMIO_QUEUE_USED_LO, upa);
-        mmio_write32(base + VMIO_QUEUE_READY, 1);
-    } else {
-        mmio_write32(base + VMIO_QUEUE_ALIGN, (u32) VMIO_PAGE_SIZE);
-        struct result_paddr_t pa = virt_to_phys((vaddr_t) dev->vq.desc);
-        if (pa.is_error) {
-            mmio_write32(base + VMIO_STATUS, VIRTIO_STATUS_FAILED);
-            res = result_error(EINVAL);
-            goto err_free_dev;
-        }
-        paddr_t paddr = result_paddr_t_checked(pa);
-        mmio_write32(base + VMIO_QUEUE_PFN,
-                     (u32) ((u64) paddr / VMIO_PAGE_SIZE));
-    }
-
-    /* DRIVER_OK. */
-    u32 final_status =
-        VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER |
-        (version == VMIO_VERSION_MODERN ? VIRTIO_STATUS_FEATURES_OK : 0) |
-        VIRTIO_STATUS_DRIVER_OK;
-    mmio_write32(base + VMIO_STATUS, final_status);
+    vmio_driver_ok(base);
 
     /* Register IRQ handler. */
     res = request_irq((int) irq, vblk_isr, dev, "virtio-blk");
@@ -566,6 +476,11 @@ static struct result vblk_probe_slot(u64 base, u32 irq)
     return result_ok();
 
 err_free_dev:
+    /* A device given a queue holds its ring addresses until reset. */
+    if (dev->vq.desc) {
+        vmio_reset(base);
+        vmio_vq_free(&dev->vq);
+    }
     kvalloc_free(dev_a);
     return res;
 }
@@ -578,6 +493,4 @@ struct result virtio_blk_probe(void)
     return res;
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(virtio_blk)
-#endif

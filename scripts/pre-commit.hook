@@ -5,11 +5,23 @@
 # Install:  make install-hooks
 set -euo pipefail
 
+# The directory of this script, which .git/hooks links to, so that it reads the
+# common.sh of its own version even in a worktree on another commit.
+# Follow the links by hand: older BSD readlink has no -f.
+HOOK_PATH="$0"
+while [ -L "$HOOK_PATH" ]; do
+    target="$(readlink "$HOOK_PATH")"
+    case "$target" in
+        /*) HOOK_PATH="$target" ;;
+        *) HOOK_PATH="$(dirname "$HOOK_PATH")/$target" ;;
+    esac
+done
+HOOK_DIR="$(cd "$(dirname "$HOOK_PATH")" && pwd)"
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
 # shellcheck source=common.sh
-. scripts/common.sh
+. "$HOOK_DIR/common.sh"
 set_colors
 
 # --- Collect staged files -----------------------------------------------------
@@ -152,7 +164,7 @@ if [ ${#ch_files[@]} -gt 0 ]; then
         # In a freestanding kernel these should never appear.
         while IFS= read -r line; do
             unsafe_hits+=("$line")
-        done < <(git show ":$f" | grep -nE '\b(gets|sprintf|strcpy|strcat|atoi)\s*\(' \
+        done < <(git show ":$f" | grep -nE "\b($BANNED_FUNCTIONS)\s*\(" \
             | sed "s|^|  $f:|" || true)
     done
     if [ ${#unsafe_hits[@]} -gt 0 ]; then

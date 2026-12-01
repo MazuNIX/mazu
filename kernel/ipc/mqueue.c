@@ -12,7 +12,6 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/ipi.h>
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
@@ -45,22 +44,10 @@ static void mq_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     if (ctx->timeout_callout)
         callout_cancel_sync(ctx->timeout_callout);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->mq->lock, LOCK_LEVEL_WAITQ);
     if (ctx->waiter->node.next != &ctx->waiter->node)
         list_del_init(&ctx->waiter->node);
-    spin_unlock_irqrestore(&ctx->mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
-}
-
-static void mqueue_init_one(struct mqueue *mq)
-{
-    mq->lock = (spinlock_t) SPINLOCK_INITIALIZER;
-    list_init(&mq->msgs);
-    list_init(&mq->send_waitq);
-    list_init(&mq->recv_waitq);
-    mq->msg_count = 0;
-    mq->in_use = false;
+    lockdep_spin_unlock_irqrestore(&ctx->mq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 static void mqueue_reset_storage_locked(i32 qidx)
@@ -77,7 +64,7 @@ static void mqueue_reset_storage_locked(i32 qidx)
     }
 }
 
-i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size)
+i32 mqueue_open(u32 max_msgs, sz max_msg_size)
 {
     if (max_msgs == 0 || max_msgs > MQ_MAX_MSGS)
         return -(i32) EINVAL;
@@ -99,21 +86,17 @@ i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size)
              * unlinked every waiter.
              */
             struct mqueue *mq = &mq_pool[i];
-            lockdep_acquire(LOCK_LEVEL_WAITQ);
-            u64 qflags = spin_lock_irqsave(&mq->lock);
+            u64 qflags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
             list_init(&mq->msgs);
             list_init(&mq->send_waitq);
             list_init(&mq->recv_waitq);
             mq->msg_count = 0;
             mq->in_use = true;
-            mq->owner = owner;
-            mq->owner_gen = owner ? owner->generation : 0;
             mq->generation = next_generation;
             mq->max_msgs = max_msgs;
             mq->max_msg_size = max_msg_size;
             mq->refcount = 1;
-            spin_unlock_irqrestore(&mq->lock, qflags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, qflags);
             spin_unlock_irqrestore(&mq_global_lock, flags);
             return i;
         }
@@ -130,8 +113,7 @@ static void mqueue_destroy_locked(i32 handle)
 {
     struct mqueue *mq = &mq_pool[handle];
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     mq->in_use = false;
     mq->refcount = 0;
     mqueue_reset_storage_locked(handle);
@@ -151,8 +133,7 @@ static void mqueue_destroy_locked(i32 handle)
         sched_wake_ready(w->task);
     }
 
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i32 mqueue_close(i32 handle)
@@ -225,19 +206,6 @@ sz mqueue_get_msgsize(i32 handle)
     return (sz) mq->max_msg_size;
 }
 
-bool mqueue_check_owner(i32 handle, struct proc *caller)
-{
-    if (handle < 0 || handle >= MQ_MAX_QUEUES)
-        return false;
-    struct mqueue *mq = &mq_pool[handle];
-    if (!mq->in_use)
-        return false;
-    /* NULL owner matches NULL caller (kernel tasks). */
-    if (!mq->owner && !caller)
-        return true;
-    return mq->owner == caller && caller && mq->owner_gen == caller->generation;
-}
-
 /* Find a free message slot for the given queue index. */
 static struct mq_msg *msg_alloc(i32 qidx)
 {
@@ -284,8 +252,7 @@ i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority)
     if (len < 0 || (usz) len > (usz) mq->max_msg_size)
         return -(i32) EMSGSIZE;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     u32 generation = mq->generation;
 
     /* Block until space available, queue closed, or signal pending. Check the
@@ -295,16 +262,14 @@ i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority)
      */
     for (;;) {
         if (!mq->in_use || mq->generation != generation) {
-            spin_unlock_irqrestore(&mq->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i32) EBADF;
         }
         if (mq->msg_count < mq->max_msgs)
             break;
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
-            spin_unlock_irqrestore(&mq->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
             return abort;
         }
         struct mq_waiter w = {
@@ -322,11 +287,9 @@ i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority)
         sched_set_task_state(w.task, TD_STATE_BLOCKED);
         sched_set_block_cleanup(w.task, mq_wait_cleanup, &cleanup);
 
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         sched_yield_trap();
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&mq->lock);
+        flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
 
         list_del_init(&w.node);
         sched_clear_block_cleanup(w.task);
@@ -337,8 +300,7 @@ i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority)
     i32 qidx = (i32) (mq - mq_pool);
     struct mq_msg *slot = msg_alloc(qidx);
     if (!slot) {
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) ENOMEM;
     }
 
@@ -355,8 +317,7 @@ i32 mqueue_send(i32 handle, const void *msg, sz len, u32 priority)
     /* Wake a blocked receiver. */
     wake_one(&mq->recv_waitq);
 
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
 }
 
@@ -368,25 +329,21 @@ i32 mqueue_trysend(i32 handle, const void *msg, sz len, u32 priority)
     if (len < 0 || (usz) len > (usz) mq->max_msg_size)
         return -(i32) EMSGSIZE;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     /* A close between mqueue_get and the lock leaves an empty, freed queue. */
     if (!mq->in_use) {
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EBADF;
     }
     if (mq->msg_count >= mq->max_msgs) {
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EAGAIN;
     }
 
     i32 qidx = (i32) (mq - mq_pool);
     struct mq_msg *slot = msg_alloc(qidx);
     if (!slot) {
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) ENOMEM;
     }
 
@@ -400,8 +357,7 @@ i32 mqueue_trysend(i32 handle, const void *msg, sz len, u32 priority)
     mq->msg_count++;
     wake_one(&mq->recv_waitq);
 
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
 }
 
@@ -414,8 +370,7 @@ struct mq_send_timeout_ctx {
 static void mq_send_timeout_fn(void *arg)
 {
     struct mq_send_timeout_ctx *ctx = arg;
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->mq->lock, LOCK_LEVEL_WAITQ);
 
     if (ctx->waiter->node.next != &ctx->waiter->node && !ctx->waiter->woken &&
         ctx->waiter->task->state != TD_STATE_TERMINATING) {
@@ -424,8 +379,7 @@ static void mq_send_timeout_fn(void *arg)
         sched_wake_ready(ctx->waiter->task);
     }
 
-    spin_unlock_irqrestore(&ctx->mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->mq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i32 mqueue_timedsend(i32 handle,
@@ -440,8 +394,7 @@ i32 mqueue_timedsend(i32 handle,
     if (len < 0 || (usz) len > (usz) mq->max_msg_size)
         return -(i32) EMSGSIZE;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     u32 generation = mq->generation;
     bool waited = false;
     i32 abort = 0;
@@ -490,11 +443,10 @@ i32 mqueue_timedsend(i32 handle,
                 abort = wait_abort_error_current();
                 if (abort < 0)
                     break;
-                spin_unlock_irqrestore(&mq->lock, flags);
-                lockdep_release(LOCK_LEVEL_WAITQ);
+                lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ,
+                                               flags);
                 sched_yield_trap();
-                lockdep_acquire(LOCK_LEVEL_WAITQ);
-                flags = spin_lock_irqsave(&mq->lock);
+                flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
             }
 
             list_del_init(&w.node);
@@ -549,8 +501,7 @@ i32 mqueue_timedsend(i32 handle,
     wake_one(&mq->recv_waitq);
 
 out_wait:
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
     if (waited)
         callout_cancel_sync(&tmo);
     return ret;
@@ -602,8 +553,7 @@ i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
     if (buf_size < 0)
         return -(i32) EMSGSIZE;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     u32 generation = mq->generation;
 
     /* Block until message available, queue closed, or signal pending. Check the
@@ -612,16 +562,14 @@ i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
      */
     for (;;) {
         if (!mq->in_use || mq->generation != generation) {
-            spin_unlock_irqrestore(&mq->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i32) EBADF;
         }
         if (!list_empty(&mq->msgs))
             break;
         i32 abort = wait_abort_error_current();
         if (abort < 0) {
-            spin_unlock_irqrestore(&mq->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
             return abort;
         }
         struct mq_waiter w = {
@@ -639,11 +587,9 @@ i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
         sched_set_task_state(w.task, TD_STATE_BLOCKED);
         sched_set_block_cleanup(w.task, mq_wait_cleanup, &cleanup);
 
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         sched_yield_trap();
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&mq->lock);
+        flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
 
         list_del_init(&w.node);
         sched_clear_block_cleanup(w.task);
@@ -654,8 +600,7 @@ i32 mqueue_receive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
     i32 qidx = (i32) (mq - mq_pool);
     i32 ret = mqueue_do_receive(mq, qidx, buf, buf_size, out_priority);
 
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
     return ret;
 }
 
@@ -667,23 +612,19 @@ i32 mqueue_tryreceive(i32 handle, void *buf, sz buf_size, u32 *out_priority)
     if (buf_size < 0)
         return -(i32) EMSGSIZE;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     /* A close between mqueue_get and the lock leaves an empty, freed queue. */
     if (!mq->in_use) {
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EBADF;
     }
     if (list_empty(&mq->msgs)) {
-        spin_unlock_irqrestore(&mq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EAGAIN;
     }
 
     i32 ret = mqueue_do_receive(mq, handle, buf, buf_size, out_priority);
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
     return ret;
 }
 
@@ -697,8 +638,7 @@ struct mq_timeout_ctx {
 static void mq_timeout_fn(void *arg)
 {
     struct mq_timeout_ctx *ctx = arg;
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->mq->lock, LOCK_LEVEL_WAITQ);
 
     if (ctx->waiter->node.next != &ctx->waiter->node && !ctx->waiter->woken &&
         ctx->waiter->task->state != TD_STATE_TERMINATING) {
@@ -707,8 +647,7 @@ static void mq_timeout_fn(void *arg)
         sched_wake_ready(ctx->waiter->task);
     }
 
-    spin_unlock_irqrestore(&ctx->mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->mq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i32 mqueue_timedreceive(i32 handle,
@@ -723,8 +662,7 @@ i32 mqueue_timedreceive(i32 handle,
     if (buf_size < 0)
         return -(i32) EMSGSIZE;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
     u32 generation = mq->generation;
     bool waited = false;
     i32 abort = 0;
@@ -773,11 +711,10 @@ i32 mqueue_timedreceive(i32 handle,
                 abort = wait_abort_error_current();
                 if (abort < 0)
                     break;
-                spin_unlock_irqrestore(&mq->lock, flags);
-                lockdep_release(LOCK_LEVEL_WAITQ);
+                lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ,
+                                               flags);
                 sched_yield_trap();
-                lockdep_acquire(LOCK_LEVEL_WAITQ);
-                flags = spin_lock_irqsave(&mq->lock);
+                flags = lockdep_spin_lock_irqsave(&mq->lock, LOCK_LEVEL_WAITQ);
             }
 
             list_del_init(&w.node);
@@ -823,24 +760,10 @@ i32 mqueue_timedreceive(i32 handle,
     }
 
 out_wait:
-    spin_unlock_irqrestore(&mq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mq->lock, LOCK_LEVEL_WAITQ, flags);
     if (waited)
         callout_cancel_sync(&tmo);
     return ret;
 }
-
-static void mqueue_boot_init(u32 flag __unused)
-{
-    for (i32 i = 0; i < MQ_MAX_QUEUES; i++) {
-        mqueue_init_one(&mq_pool[i]);
-        for (i32 j = 0; j < MQ_MAX_MSGS; j++) {
-            msg_pool[i][j].len = 0;
-            msg_pool[i][j].in_use = false;
-            list_init(&msg_pool[i][j].node);
-        }
-    }
-}
-DEFINE_INIT_HOOK(mqueue_boot_init, INIT_LEVEL_SUBSYS, INIT_FLAG_PRIMARY);
 
 #include __INC_TEST(mqueue)

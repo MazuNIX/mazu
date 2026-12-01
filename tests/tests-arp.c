@@ -3,6 +3,21 @@
 #include <mazu/selftest.h>
 #include <mazu/time.h>
 
+/* The tests reset, age, and restore live table entries. Write them as the
+ * production writers do, under arp_table_lock and through the entry's seqcount,
+ * so the counter keeps counting and a lockless reader sees an entry whole.
+ */
+static void arp_test_ent_set(sz i, const struct arp_table_ent *v)
+{
+    u64 flags = spin_lock_irqsave(&arp_table_lock);
+    if (v->is_used)
+        arp_table_ent_store(&global_arp_table[i], v->ip_addr, v->mac_addr,
+                            v->added_ms);
+    else
+        arp_table_ent_clear(&global_arp_table[i]);
+    spin_unlock_irqrestore(&arp_table_lock, flags);
+}
+
 /* Test: ARP defend interval constant is reasonable (1-60 seconds). */
 static i32 test_arp_defend_rate_limit(void)
 {
@@ -23,19 +38,22 @@ static i32 test_arp_lookup_expired_snapshot(void)
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++)
         saved[i] = global_arp_table[i];
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++)
-        global_arp_table[i] = (struct arp_table_ent) {0};
+        arp_test_ent_set(i, &(struct arp_table_ent) {0});
 
     i32 rc = 0;
 
-    arp_table_ent_store(&global_arp_table[0], ip, mac, now);
+    arp_test_ent_set(
+        0,
+        &(struct arp_table_ent) {
+            .is_used = true, .ip_addr = ip, .mac_addr = mac, .added_ms = now});
     if (arp_lookup_mac_addr(ip).is_none) {
         rc = 1;
         goto out;
     }
 
-    arp_table_ent_write_begin(&global_arp_table[0]);
-    global_arp_table[0].added_ms = now - ARP_ENTRY_TTL_MS;
-    arp_table_ent_write_end(&global_arp_table[0]);
+    struct arp_table_ent aged = global_arp_table[0];
+    aged.added_ms = now - ARP_ENTRY_TTL_MS;
+    arp_test_ent_set(0, &aged);
 
     if (!arp_lookup_mac_addr(ip).is_none) {
         rc = 2;
@@ -48,7 +66,7 @@ static i32 test_arp_lookup_expired_snapshot(void)
 
 out:
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++)
-        global_arp_table[i] = saved[i];
+        arp_test_ent_set(i, &saved[i]);
 
     return rc;
 }
@@ -70,9 +88,12 @@ static i32 test_arp_stale_refresh(void)
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++)
         saved[i] = global_arp_table[i];
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++)
-        global_arp_table[i] = (struct arp_table_ent) {0};
-    arp_table_ent_store(&global_arp_table[0], ip, old_mac,
-                        now - ARP_ENTRY_TTL_MS);
+        arp_test_ent_set(i, &(struct arp_table_ent) {0});
+    arp_test_ent_set(
+        0, &(struct arp_table_ent) {.is_used = true,
+                                    .ip_addr = ip,
+                                    .mac_addr = old_mac,
+                                    .added_ms = now - ARP_ENTRY_TTL_MS});
 
     struct netdev dev = {0};
     dev.ip_addr = ipv4_addr_new(10, 0, 2, 15);
@@ -128,8 +149,11 @@ static i32 test_arp_stale_refresh(void)
     /* The update itself must report a stale same-IP entry as having no live
      * mapping, and a live one as having one.
      */
-    arp_table_ent_store(&global_arp_table[0], ip, old_mac,
-                        now - ARP_ENTRY_TTL_MS);
+    arp_test_ent_set(
+        0, &(struct arp_table_ent) {.is_used = true,
+                                    .ip_addr = ip,
+                                    .mac_addr = old_mac,
+                                    .added_ms = now - ARP_ENTRY_TTL_MS});
     struct result_bool upd = arp_table_update_or_insert(ip, new_mac);
     if (upd.is_error || result_bool_checked(upd)) {
         rc = 4;
@@ -141,7 +165,7 @@ static i32 test_arp_stale_refresh(void)
 
 out:
     for (sz i = 0; i < GLOBAL_ARP_TABLE_SIZE; i++)
-        global_arp_table[i] = saved[i];
+        arp_test_ent_set(i, &saved[i]);
     return rc;
 }
 

@@ -20,20 +20,15 @@ struct net_ops {
     /* Timing */
     struct time_ms (*current_ms)(void);
     u64 (*rdtime)(void);
-    u64 (*timebase_freq)(void);
 
     /* IP layer */
-    struct result (*ip_send)(struct ipv4_addr dest,
+    struct result (*ip_send)(struct ipv4_addr src,
+                             struct ipv4_addr dest,
                              u8 proto,
                              struct send_buf sb,
                              struct arena tmp);
     struct result_ipv4_addr (*ip_route_addr)(struct ipv4_addr dest);
     struct result_sz (*ip_route_mtu)(struct ipv4_addr dest);
 };
-
-/* Default instance backed by real platform functions. Initialized by tcp_init()
- * before first use.
- */
-extern const struct net_ops net_ops_default;
 
 #endif /* MAZU_NET_NET_OPS_H */

@@ -764,6 +764,16 @@ bool cap_fd_is_valid(struct proc *p, i32 fd)
     return slot.valid && slot.type == CAP_TYPE_FD;
 }
 
+bool cap_fd_is_pipe(struct proc *p, i32 fd)
+{
+    struct cap_ref ref = cap_lookup_fd(p, fd, 0);
+    if (!ref.ptr)
+        return false;
+    bool is_pipe = ((struct fd_pool_entry *) ref.ptr)->kind == CAP_FD_KIND_PIPE;
+    cap_put_ref(&ref);
+    return is_pipe;
+}
+
 bool cap_fd_has_rights(struct proc *p, i32 fd, u8 rights)
 {
     struct cap_slot_view slot = cap_slot_read(p, fd);
@@ -779,26 +789,6 @@ bool cap_fd_is_seekable(struct proc *p, i32 fd)
     bool seekable = ((struct fd_pool_entry *) ref.ptr)->is_seekable;
     cap_put_ref(&ref);
     return seekable;
-}
-
-bool cap_fd_is_pipe(struct proc *p, i32 fd)
-{
-    struct cap_ref ref = cap_lookup_fd(p, fd, 0);
-    if (!ref.ptr)
-        return false;
-    bool is_pipe = ((struct fd_pool_entry *) ref.ptr)->kind == CAP_FD_KIND_PIPE;
-    cap_put_ref(&ref);
-    return is_pipe;
-}
-
-bool cap_fd_pipe_read_end(struct proc *p, i32 fd)
-{
-    struct cap_ref ref = cap_lookup_fd(p, fd, 0);
-    if (!ref.ptr)
-        return false;
-    bool read_end = ((struct fd_pool_entry *) ref.ptr)->pipe_read_end;
-    cap_put_ref(&ref);
-    return read_end;
 }
 
 u32 cap_fd_open_flags(struct proc *p, i32 fd)
@@ -889,6 +879,26 @@ struct cap_ref cap_lookup_timer(struct proc *p, i32 handle, u8 required_rights)
     };
 }
 
+/* Mint a descriptor in p for a freshly initialized pool entry, releasing the
+ * entry (and the object it holds) if minting fails.
+ *
+ * Returns the fd or -errno.
+ */
+static i32 cap_open_fd_common(struct proc *p,
+                              u16 object_index,
+                              u8 rights,
+                              i32 slot_hint,
+                              bool exact_target)
+{
+    u64 flags = proc_fd_lock_irqsave(p);
+    i32 fd = cap_mint_fd_locked(p, object_index, rights, 0, slot_hint,
+                                exact_target, false);
+    proc_fd_unlock_irqrestore(p, flags);
+    if (fd < 0)
+        cap_fd_pool_abort_new(object_index);
+    return fd;
+}
+
 i32 cap_open_vfs(struct proc *p,
                  struct vfs_file file,
                  u8 rights,
@@ -908,15 +918,8 @@ i32 cap_open_vfs(struct proc *p,
     entry->is_seekable = is_seekable;
     entry->open_flags = open_flags;
 
-    u64 flags = proc_fd_lock_irqsave(p);
-    i32 fd = cap_mint_fd_locked(p, (u16) object_index, rights, 0, slot_hint,
-                                exact_target, false);
-    proc_fd_unlock_irqrestore(p, flags);
-    if (fd < 0) {
-        cap_fd_pool_abort_new((u16) object_index);
-        return fd;
-    }
-    return fd;
+    return cap_open_fd_common(p, (u16) object_index, rights, slot_hint,
+                              exact_target);
 }
 
 i32 cap_open_pipe(struct proc *p,
@@ -940,15 +943,8 @@ i32 cap_open_pipe(struct proc *p,
     entry->pipe_read_end = read_end;
     entry->is_seekable = false;
 
-    u64 flags = proc_fd_lock_irqsave(p);
-    i32 fd = cap_mint_fd_locked(p, (u16) object_index, rights, 0, slot_hint,
-                                exact_target, false);
-    proc_fd_unlock_irqrestore(p, flags);
-    if (fd < 0) {
-        cap_fd_pool_abort_new((u16) object_index);
-        return fd;
-    }
-    return fd;
+    return cap_open_fd_common(p, (u16) object_index, rights, slot_hint,
+                              exact_target);
 }
 
 i32 cap_open_console(struct proc *p,
@@ -965,15 +961,8 @@ i32 cap_open_console(struct proc *p,
     entry->console_id = console_id;
     entry->is_seekable = false;
 
-    u64 flags = proc_fd_lock_irqsave(p);
-    i32 fd = cap_mint_fd_locked(p, (u16) object_index, rights, 0, slot_hint,
-                                exact_target, false);
-    proc_fd_unlock_irqrestore(p, flags);
-    if (fd < 0) {
-        cap_fd_pool_abort_new((u16) object_index);
-        return fd;
-    }
-    return fd;
+    return cap_open_fd_common(p, (u16) object_index, rights, slot_hint,
+                              exact_target);
 }
 
 i32 cap_open_handle(struct proc *p,

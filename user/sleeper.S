@@ -7,7 +7,7 @@
  * virtio MMIO window, are in use while the NIC is busy.
  */
 
-#include <mazu/syscall.h>
+#include <mazu/abi.h>
 
     .section .text
     .globl _start

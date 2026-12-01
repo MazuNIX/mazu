@@ -2,36 +2,7 @@
 
 mainmenu "Mazu Kernel Configuration"
 
-config CONFIGURED
-    bool
-    default y
-
-menu "Architecture"
-    choice
-        prompt "Target architecture"
-        default ARCH_RISCV64
-    config ARCH_RISCV64
-        bool "RISC-V 64-bit"
-    endchoice
-
-    config RISCV_MODE_S
-        bool "S-mode (supervisor) execution"
-        default y
-        depends on ARCH_RISCV64
-        help
-          Run in S-mode under OpenSBI (default and recommended).
-          All SMP, timer, and IPI code assumes SBI is available.
-endmenu
-
 menu "Scheduler"
-    config SCHED_PREEMPTIVE
-        bool
-        default y
-        depends on RISCV_MODE_S
-        help
-          Mazu is a hard-RT kernel: timer-driven kernel preemption is
-          mandatory and not exposed as a product option.
-
     config SCHED_NPRIO
         int "Number of priority levels"
         default 4
@@ -40,7 +11,6 @@ menu "Scheduler"
     config SCHED_DEADLINE
         bool "SCHED_DEADLINE (EDF) scheduling policy"
         default n
-        depends on SCHED_PREEMPTIVE
         help
           Earliest Deadline First scheduling for hard-RT tasks with
           explicit deadline parameters (runtime, deadline, period).
@@ -54,78 +24,30 @@ menu "Scheduler"
         range 50 100
         depends on SCHED_DEADLINE
 
-    config MIXED_CRIT
-        bool "Mixed-criticality scheduling domains"
-        default n
-        depends on SCHED_PREEMPTIVE
-        help
-          Two criticality levels (HI/LO) for scheduling domains.
-          HI domains get guaranteed minimum bandwidth; LO domains
-          are suspended during escalation when HI tasks overrun.
-
-    config MIXED_CRIT_HI_PCT
-        int "HI domain guaranteed bandwidth (percent)"
-        default 70
-        range 50 95
-        depends on MIXED_CRIT
-
     config SMP
         bool "Symmetric multiprocessing"
         default y
-        depends on ARCH_RISCV64
         help
-          Boot and initialize multiple harts.  Secondaries park in
-          wfi until the scheduler is SMP-aware (Phase C).
+          Boot every hart the device tree lists, up to CPU_MAX, each
+          with its own run queue.
 
     config CPU_MAX
         int "Maximum number of CPUs"
         default 8
-        range 1 128
+        range 1 64
         depends on SMP
 
-    config MEASURE_LATENCY
-        bool "Latency measurement profile"
-        default n
-        depends on SCHED_PREEMPTIVE
-        help
-          Mark this configuration as a latency measurement profile.
-          Core latency instrumentation (callout jitter histogram,
-          wakeup latency histogram, context-switch cycle counting)
-          is always compiled in — the overhead is a few counter
-          increments per timer interrupt and context switch.
-          This symbol serves as a profile marker for test scripts
-          and build validation (e.g., RT defconfigs that should
-          always have latency data available).
-
-    config UBSAN
-        bool "Undefined Behavior Sanitizer (trap mode)"
-        default n
-        help
-          GCC -fsanitize=undefined with -fsanitize-trap=all.
-          No runtime library needed. On undefined behavior the
-          compiler inserts ebreak which triggers the trap handler.
-          Catches signed overflow, shift-out-of-range, divide-by-zero,
-          null dereference, unreachable code, VLA bound, and
-          misaligned pointer use.
 endmenu
 
 menu "Security"
-    config USER_ISOLATION
-        bool "User-space isolation checks"
-        default y
-        depends on RISCV_MODE_S
-        help
-          Enable strict kernel/user boundary checks on trap/syscall paths.
-          Best-effort protection in bare mode; strongest with Sv39 enabled.
-
     config STACK_PROTECTOR
         bool "Stack-protector (-fstack-protector-strong)"
         default y
         help
           Enable GCC stack-protector to detect stack buffer overflows at
           runtime.  Adds a canary value between local variables and the
-          return address; __stack_chk_fail() panics on corruption.  The
-          canary is initialized from entropy-mixed rdtime() at boot.
+          return address; __stack_chk_fail() halts on corruption.  The
+          canary is drawn from the kernel CSPRNG at boot.
           Disable with CONFIG_STACK_PROTECTOR=n for minimal builds.
 endmenu
 
@@ -150,12 +72,11 @@ menu "Subsystems"
         default y
         depends on NET_TCP
         help
-          Expose /api/stats and /api/klog JSON endpoints for
-          real-time kernel telemetry (memory, TCP, scheduler,
-          callout, security, watchdog, per-CPU counters).
-          The web dashboard polls these endpoints for live
-          metrics.  Disable to save code size when telemetry
-          is not needed.
+          Expose the /api/klog JSON endpoint, which returns the
+          kernel log ring buffer, and reserve the per-connection
+          scratch it needs (about 7 x KLOG_SIZE). /api/stats is
+          always served. Disable to save memory when the web
+          dashboard does not need the log view.
 
     config KLOG_SIZE
         int "Kernel log ring buffer size (bytes, power of 2)"
@@ -225,25 +146,6 @@ menu "Networking Features"
           Set Don't-Fragment on all outbound TCP packets and handle
           ICMP Fragmentation Needed (Type 3 Code 4) to discover the
           path MTU.  Reduces TCP MSS to avoid IP fragmentation.
-
-    config TCP_SACK
-        bool "TCP Selective Acknowledgment (RFC 2018)"
-        default y
-        help
-          Negotiate SACK-permitted on SYN and generate SACK blocks in
-          ACKs when out-of-order segments are received.  On the sender
-          side, parse peer SACK blocks to selectively retransmit only
-          missing segments during fast recovery.
-
-    config SYN_COOKIES
-        bool "SYN cookies (RFC 4987)"
-        default n
-        help
-          When the SYN backlog exceeds a threshold, encode connection
-          state into the ISN (SYN cookie) instead of allocating a
-          connection slot.  This defends against SYN flood attacks at
-          the cost of losing TCP options (SACK, timestamps, window
-          scale) for cookie-validated connections.
 endmenu
 
 menu "Memory Layout"
@@ -256,22 +158,16 @@ menu "Memory Layout"
         default 0x80200000
         help
           OpenSBI occupies 0x80000000-0x80200000; kernel loads here.
-
-    config KERN_BASE_VADDR
-        hex "Kernel base virtual address"
-        default 0x80200000
-        help
-          Identity mapping (bare mode: satp=0, virt == phys).
+          The linker places the kernel at this address, so it must
+          match where the firmware jumps (OpenSBI fw_jump on QEMU
+          virt: 0x80200000). The kernel is identity-mapped, so its
+          virtual addresses equal these physical ones.
 
     config KERN_DYN_PADDR
         hex "Dynamic memory physical start"
         default 0x81000000
         help
           Dynamic memory starts 14 MB after the kernel base.
-
-    config KERN_DYN_VADDR
-        hex "Dynamic memory virtual start"
-        default 0x81000000
 
     config KERN_DYN_LEN
         hex "Dynamic memory region length"
@@ -289,8 +185,10 @@ menu "Build Options"
         default n
         help
           Enable the RISC-V semihosting protocol for host
-          communication (early console, exit codes, host file I/O).
-          Development tool; compile out for production.
+          communication (early console, exit codes, command line).
+          Also compiles in the selftests and their runner; with it
+          off, no test code reaches the kernel. Development tool;
+          compile out for production.
 
     config UBSAN
         bool "Undefined behavior sanitizer (UBSan trap mode)"

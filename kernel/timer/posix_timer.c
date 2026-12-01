@@ -7,7 +7,6 @@
  */
 
 #include "posix_timer.h"
-#include <mazu/init.h>
 #include <mazu/proc.h>
 #include <mazu/spinlock.h>
 #include <mazu/time.h>
@@ -259,15 +258,5 @@ void posix_timer_teardown_proc(struct proc *p)
             posix_timer_disarm(t);
     }
 }
-
-static void posix_timer_boot_init(u32 flag __unused)
-{
-    for (i32 i = 0; i < POSIX_TIMER_MAX; i++) {
-        timer_pool[i].in_use = false;
-        timer_pool[i].refcount = 0;
-        callout_init(&timer_pool[i].co);
-    }
-}
-DEFINE_INIT_HOOK(posix_timer_boot_init, INIT_LEVEL_SUBSYS, INIT_FLAG_PRIMARY);
 
 #include __INC_TEST(posix_timer)

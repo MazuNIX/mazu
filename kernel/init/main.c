@@ -6,7 +6,6 @@
 #include <mazu/base.h>
 #include <mazu/buddy.h>
 #include <mazu/byte.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/klog.h>
 #include <mazu/kvalloc.h>
@@ -76,18 +75,22 @@ void smp_boot_secondaries(void);
 
 /* Kernel initialization */
 
+/* The kernel is identity-mapped, so the configured physical layout is also the
+ * virtual one. Catch a dynamic region placed below the kernel base at build
+ * time; kernel.ld checks that the image itself ends below the region.
+ */
+static_assert(CONFIG_KERN_DYN_PADDR > CONFIG_KERN_BASE_PADDR,
+              "the dynamic region starts after the kernel image");
+
 static void mem_init(void)
 {
-    assert(CONFIG_KERN_DYN_PADDR > CONFIG_KERN_BASE_PADDR &&
-           CONFIG_KERN_DYN_PADDR - CONFIG_KERN_BASE_PADDR ==
-               CONFIG_KERN_DYN_VADDR - CONFIG_KERN_BASE_VADDR);
     struct addr_mapping code_addrs = {
-        .vbase = CONFIG_KERN_BASE_VADDR,
+        .vbase = CONFIG_KERN_BASE_PADDR,
         .pbase = CONFIG_KERN_BASE_PADDR,
         .len = CONFIG_KERN_DYN_PADDR - CONFIG_KERN_BASE_PADDR,
     };
     struct addr_mapping dyn_addrs = {
-        .vbase = CONFIG_KERN_DYN_VADDR,
+        .vbase = CONFIG_KERN_DYN_PADDR,
         .pbase = CONFIG_KERN_DYN_PADDR,
         .len = CONFIG_KERN_DYN_LEN,
     };
@@ -374,7 +377,8 @@ __noreturn void kernel_init(void)
                             ipv4_addr_format(info.ip_addr, &tmp));
                 }
             } else {
-                pr_info(STR("DHCP: timed out, using static IP\n"));
+                pr_info(STR("DHCP: no lease (error %hu), using static IP\n"),
+                        dhcp_res.code);
             }
             netdev_put(dev);
         }
@@ -435,9 +439,8 @@ static void task_tcp_poll_retransmit(void *ctx_ptr __unused)
 
         /* Sleep until the next TCP timer fires rather than a fixed poll.
          * tcp_poll_retransmit() rebuilds the min-heap so tcp_timer_next_ms() is
-         * O(1). Cap at TCP_DELAYED_ACK_MS (200ms) so that delayed ACKs armed by
-         * the RX path between poll cycles are serviced within the RFC 1122
-         * §4.2.3.2 maximum of 500ms.
+         * O(1). Cap the sleep at 200 ms, so a timer the RX path arms between
+         * poll cycles waits at most that long before it is serviced.
          */
         u64 now_ms = time_current_ms().ms;
         u64 next_ms = tcp_timer_next_ms();
@@ -477,21 +480,8 @@ static void task_net_receive(void *ctx_ptr)
 
             send_buf_clear(&ctx->sb);
 
-            struct result res;
-            switch (in_packet->proto) {
-            case NETDEV_PROTO_ARP:
-                res = arp_handle_packet(in_packet, ctx->sb, ctx->tmp);
-                break;
-            case NETDEV_PROTO_IPV4:
-                res = ipv4_handle_packet(in_packet, ctx->sb, ctx->tmp);
-                break;
-            default:
-                pr_info(STR("Received packet with unknown protocol 0x%hx. "
-                            "Dropping ...\n"),
-                        in_packet->proto);
-                res = result_ok();
-                break;
-            }
+            struct result res =
+                netdev_handle_input(in_packet, &ctx->sb, ctx->tmp);
 
             if (res.is_error) {
                 pr_warn(STR("Failed to handle packet 0x%lx. Total attempts: "

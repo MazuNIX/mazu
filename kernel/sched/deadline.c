@@ -40,8 +40,9 @@ extern spinlock_t sched_lock;
 static struct list_head pcpu_dl_runq[MAX_CPUS];
 static u32 pcpu_dl_count[MAX_CPUS];
 
-/* Admission control: Q20 fixed-point utilization tracking. Protected by
- * sched_lock (same lock used for global_next_id).
+/* Admission control: Q20 fixed-point utilization tracking, written under
+ * sched_lock. dl_nr_admitted is also read without the lock by /proc/sched, so
+ * it is updated atomically.
  */
 #define DL_UTIL_SHIFT 20
 static u64 dl_total_util;
@@ -51,6 +52,17 @@ static u32 dl_nr_admitted;
 static u64 dl_stat_misses;
 static u64 dl_stat_throttles;
 static u64 dl_stat_replenishments;
+
+/* Snapshot the admission and enforcement counters (read by /proc/sched). */
+void sched_dl_get_stats(struct sched_dl_stats *out)
+{
+    out->nr_admitted = __atomic_load_n(&dl_nr_admitted, __ATOMIC_RELAXED);
+    out->nr_deadline_misses =
+        __atomic_load_n(&dl_stat_misses, __ATOMIC_RELAXED);
+    out->nr_throttles = __atomic_load_n(&dl_stat_throttles, __ATOMIC_RELAXED);
+    out->nr_replenishments =
+        __atomic_load_n(&dl_stat_replenishments, __ATOMIC_RELAXED);
+}
 
 void sched_dl_init(void)
 {
@@ -200,7 +212,7 @@ int sched_dl_setattr(struct sched_task *task,
     u64 new_util = (rt << DL_UTIL_SHIFT) / pd;
     dl_total_util += new_util;
     if (!already_dl)
-        dl_nr_admitted++;
+        __atomic_fetch_add(&dl_nr_admitted, 1, __ATOMIC_RELAXED);
 
     /* Set DL parameters inside sched_lock to prevent races with concurrent
      * setattr/clearattr on the same task.
@@ -229,7 +241,7 @@ void sched_dl_clearattr(struct sched_task *task)
 
     u64 old_util = (task->dl.dl_runtime << DL_UTIL_SHIFT) / task->dl.dl_period;
     dl_total_util -= old_util;
-    dl_nr_admitted--;
+    __atomic_fetch_sub(&dl_nr_admitted, 1, __ATOMIC_RELAXED);
     task->dl.dl_active = false;
     task->td_policy = SCHED_POLICY_NORMAL;
     spin_unlock_irqrestore(&sched_lock, flags);
@@ -262,7 +274,7 @@ void sched_dl_enqueue(struct sched_task *task, u32 cpu)
         bool preempt = cur->td_policy != SCHED_POLICY_DEADLINE ||
                        task->dl.dl_abs_deadline < cur->dl.dl_abs_deadline;
         if (preempt)
-            __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
+            sched_flag_resched(cpu);
     }
 
     /* Telemetry. */
@@ -355,16 +367,6 @@ void sched_dl_charge(struct sched_task *task, u64 delta_ticks)
     } else {
         dl->dl_remaining -= delta_ticks;
     }
-}
-
-void sched_dl_get_stats(struct sched_dl_stats *out)
-{
-    out->nr_admitted = __atomic_load_n(&dl_nr_admitted, __ATOMIC_RELAXED);
-    out->nr_deadline_misses =
-        __atomic_load_n(&dl_stat_misses, __ATOMIC_RELAXED);
-    out->nr_throttles = __atomic_load_n(&dl_stat_throttles, __ATOMIC_RELAXED);
-    out->nr_replenishments =
-        __atomic_load_n(&dl_stat_replenishments, __ATOMIC_RELAXED);
 }
 
 #include __INC_TEST(deadline)

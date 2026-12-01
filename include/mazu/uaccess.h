@@ -2,7 +2,7 @@
 /*
  * User-space memory access helpers.
  *
- * copy_to_user / copy_from_user toggle sstatus.SUM around a memcpy and validate
+ * copy_to_user / copy_from_user toggle sstatus.SUM around the copy and validate
  * that the user pointer falls within the user-space address range.
  *
  * Returns 0 on success, -EFAULT on bounds violation.
@@ -11,6 +11,7 @@
 #ifndef MAZU_UACCESS_H
 #define MAZU_UACCESS_H
 
+#include <mazu/abi.h>
 #include <mazu/base.h>
 
 struct trap_frame;
@@ -29,7 +30,6 @@ struct trap_frame;
 #define USER_STACK_TOP 0x80000000UL
 static_assert(USER_CODE_BASE >> 30 == (USER_STACK_TOP - 1) >> 30,
               "user window must fit in one Sv39 root entry (1 GiB)");
-#define USER_STACK_SIZE (4UL * PAGE_SIZE)
 
 /* Check whether [uaddr, uaddr+len) is a valid user-accessible range.
  * Returns true if the range falls within the user address window and every
@@ -89,7 +89,7 @@ __must_check i64 copy_to_user_proc(struct proc *p,
 
 /* Trap-time uaccess fault handling.
  * Returns true if the fault was recognized as a recoverable uaccess fault and
- * tf was rewritten to continue at the uaccess recovery label.
+ * tf was rewritten to continue at the copy routine's resume address.
  */
 bool uaccess_handle_page_fault(struct trap_frame *tf);
 

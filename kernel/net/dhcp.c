@@ -6,8 +6,8 @@
  *   DISCOVER (broadcast) -> OFFER -> REQUEST (broadcast) -> ACK
  *
  * This is an early-boot bring-up helper, not a general runtime API. It runs
- * before sched_init() publishes a current task, so it is allowed to poll the
- * NIC input queue directly and use bounded time_current_ms() deadlines.
+ * before the receive task exists, so it drives the receive path itself with
+ * bounded time_current_ms() deadlines.
  */
 
 #include <mazu/kvalloc.h>
@@ -17,7 +17,7 @@
 #include <mazu/net/netdev.h>
 #include <mazu/net/udp.h>
 #include <mazu/print.h>
-#include <mazu/sched.h>
+#include <mazu/string.h>
 #include <mazu/time.h>
 
 #define DHCP_SERVER_PORT 67
@@ -121,57 +121,44 @@ static void dhcp_build_msg(byte *buf,
     buf[opt] = DHCP_OPT_END;
 }
 
-/* Parse a raw IPv4 packet as a DHCP reply.
- *
- * Returns true and fills *out_yiaddr (and optionally *out_server_id) when the
- * packet matches 'expected_xid', 'expected_mac', and 'want_type'.
+/* The reply the exchange is waiting for. Only dhcp_boot_acquire's receive loop
+ * runs the handler that fills it, on the boot hart.
  */
-static bool dhcp_parse_reply(const byte *pkt,
-                             sz pkt_len,
-                             u32 expected_xid,
-                             u8 want_type,
-                             struct mac_addr expected_mac,
-                             struct ipv4_addr *out_yiaddr,
-                             struct ipv4_addr *out_server_id)
+static struct {
+    struct netdev *dev;
+    u32 xid;
+    struct mac_addr mac;
+    u8 want_type;
+    bool got;
+    struct ipv4_addr yiaddr, server_id;
+} dhcp_reply;
+
+/* Parse a DHCP message from a server.
+ *
+ * Returns true and fills dhcp_reply's addresses when it is the awaited reply.
+ */
+static bool dhcp_parse_reply(struct byte_view msg)
 {
-    if (pkt_len < 20)
-        return false;
-
-    u8 ihl = (u8) ((pkt[0] & 0x0fu) * 4u);
-    u8 proto = pkt[9];
-
-    if (proto != IPV4_PROTOCOL_UDP)
-        return false;
-    if (ihl < 20 || pkt_len < (sz) ihl + 8)
-        return false;
-
-    const byte *udp = pkt + ihl;
-    u16 sport = (u16) (((u16) udp[0] << 8) | udp[1]);
-    u16 dport = (u16) (((u16) udp[2] << 8) | udp[3]);
-
-    if (sport != DHCP_SERVER_PORT || dport != DHCP_CLIENT_PORT)
-        return false;
-
     /* Need at least: BOOTP fixed header + magic cookie + type option + end. */
-    if (pkt_len < (sz) ihl + 8 + DHCP_FIXED_SIZE + 4 + 3 + 1)
+    if (msg.len < DHCP_FIXED_SIZE + 4 + 3 + 1)
         return false;
 
-    const byte *dhcp = udp + 8;
+    const byte *dhcp = byte_view_ptr(msg);
 
     if (dhcp[DHCP_OFF_OP] != DHCP_OP_REPLY)
         return false;
 
     /* Verify the reply is addressed to this client's MAC (security check). */
-    for (sz ci = 0; ci < 6; ci++) {
-        if (dhcp[DHCP_OFF_CHADDR + ci] != expected_mac.addr[ci])
-            return false;
-    }
+    struct mac_addr chaddr;
+    memcpy(chaddr.addr, dhcp + DHCP_OFF_CHADDR, sizeof(chaddr.addr));
+    if (!mac_addr_is_equal(chaddr, dhcp_reply.mac))
+        return false;
 
     u32 xid = ((u32) dhcp[DHCP_OFF_XID + 0] << 24) |
               ((u32) dhcp[DHCP_OFF_XID + 1] << 16) |
               ((u32) dhcp[DHCP_OFF_XID + 2] << 8) |
               (u32) dhcp[DHCP_OFF_XID + 3];
-    if (xid != expected_xid)
+    if (xid != dhcp_reply.xid)
         return false;
 
     if (dhcp[DHCP_OFF_OPTIONS + 0] != DHCP_MAGIC_0 ||
@@ -188,9 +175,7 @@ static bool dhcp_parse_reply(const byte *pkt,
     u8 msg_type = 0;
     struct ipv4_addr server_id = IPV4_ADDR_ANY;
 
-    sz dhcp_end = (sz) (pkt_len - (sz) (dhcp - pkt));
-    if (dhcp_end > DHCP_MSG_SIZE)
-        dhcp_end = DHCP_MSG_SIZE;
+    sz dhcp_end = MIN(msg.len, (sz) DHCP_MSG_SIZE);
 
     for (sz i = DHCP_OFF_OPTIONS + 4; i < dhcp_end;) {
         u8 tag = dhcp[i];
@@ -216,34 +201,60 @@ static bool dhcp_parse_reply(const byte *pkt,
         i += 2u + (sz) len;
     }
 
-    if (msg_type != want_type)
+    if (msg_type != dhcp_reply.want_type)
         return false;
 
-    *out_yiaddr = yiaddr;
-    if (out_server_id)
-        *out_server_id = server_id;
+    dhcp_reply.yiaddr = yiaddr;
+    dhcp_reply.server_id = server_id;
     return true;
 }
 
+static struct result dhcp_udp_handler(struct netdev *recv_dev,
+                                      struct ipv4_addr src_ip __unused,
+                                      u16 src_port,
+                                      u16 dest_port __unused,
+                                      struct byte_view payload,
+                                      struct send_buf sb __unused,
+                                      struct arena tmp __unused)
+{
+    if (recv_dev == dhcp_reply.dev && src_port == DHCP_SERVER_PORT)
+        dhcp_reply.got = dhcp_parse_reply(payload);
+    return result_ok();
+}
+
+/* Run the receive path until a reply of 'want_type' arrives or the attempt
+ * times out. Other traffic is handled as usual.
+ */
+static bool dhcp_await(u8 want_type, struct send_buf sb, struct arena tmp)
+{
+    dhcp_reply.want_type = want_type;
+    dhcp_reply.got = false;
+    u64 deadline = time_current_ms().ms + DHCP_TIMEOUT_MS;
+
+    while (!dhcp_reply.got && time_current_ms().ms < deadline) {
+        struct input_packet *pkt = netdev_get_input();
+        if (!pkt)
+            continue;
+        send_buf_clear(&sb);
+        (void) netdev_handle_input(pkt, &sb, tmp);
+        netdev_release_input(pkt);
+    }
+    return dhcp_reply.got;
+}
+
+/* Broadcast msg_buf from 'dev'. 'sb' is empty; the caller's copy stays so. */
 static struct result dhcp_send(struct netdev *dev,
                                const byte *msg_buf,
-                               struct arena arn)
+                               struct send_buf sb)
 {
-    struct option_byte_array sb_opt = kvalloc_alloc(0x4000, 64);
-    if (sb_opt.is_none)
-        return result_error(ENOMEM);
-    struct byte_array sb_ba = option_byte_array_checked(sb_opt);
-    struct send_buf sb = send_buf_new(arena_new(sb_ba));
-
     struct byte_buf *payload = send_buf_prepend(&sb, DHCP_MSG_SIZE);
     if (payload)
         byte_buf_append(payload,
                         byte_view_new((void *) msg_buf, DHCP_MSG_SIZE));
 
-    struct result res =
-        udp_send_broadcast(dev, DHCP_CLIENT_PORT, DHCP_SERVER_PORT, sb, arn);
-    kvalloc_free(sb_ba);
-    return res;
+    return udp_send_link(dev, MAC_ADDR_BROADCAST, IPV4_ADDR_ANY,
+                         IPV4_ADDR_BROADCAST, 64, DHCP_CLIENT_PORT,
+                         DHCP_SERVER_PORT, sb);
 }
 
 struct result dhcp_boot_acquire(struct netdev *dev,
@@ -266,8 +277,23 @@ struct result dhcp_boot_acquire(struct netdev *dev,
                (u32) dev_info.mac_addr.addr[5]) ^
               (u32) time_current_ms().ms;
 
-    struct ipv4_addr yiaddr = IPV4_ADDR_ANY;
-    struct ipv4_addr server_id = IPV4_ADDR_ANY;
+    /* For the messages sent here and the replies the stack sends meanwhile. */
+    struct option_byte_array sb_opt = kvalloc_alloc(0x4000, 64);
+    if (sb_opt.is_none)
+        return result_error(ENOMEM);
+    struct byte_array sb_mem = option_byte_array_checked(sb_opt);
+    struct send_buf sb = send_buf_new(arena_new(sb_mem));
+
+    dhcp_reply.dev = dev;
+    dhcp_reply.xid = xid;
+    dhcp_reply.mac = dev_info.mac_addr;
+    struct result res = udp_register(DHCP_CLIENT_PORT, dhcp_udp_handler);
+    if (res.is_error) {
+        kvalloc_free(sb_mem);
+        return res;
+    }
+    ipv4_set_boot_netdev(dev);
+
     bool success = false;
 
     for (sz attempt = 0; attempt < DHCP_MAX_ATTEMPTS && !success; attempt++) {
@@ -276,72 +302,45 @@ struct result dhcp_boot_acquire(struct netdev *dev,
             byte buf[DHCP_MSG_SIZE];
             dhcp_build_msg(buf, DHCP_MSG_DISCOVER, dev_info.mac_addr, xid,
                            IPV4_ADDR_ANY, IPV4_ADDR_ANY);
-            struct result r = dhcp_send(dev, buf, arn);
+            struct result r = dhcp_send(dev, buf, sb);
             if (r.is_error)
                 pr_warn(STR("DHCP: failed to send DISCOVER: %hu\n"), r.code);
         }
 
-        bool got_offer = false;
-        struct time_ms deadline =
-            time_ms_new(time_current_ms().ms + DHCP_TIMEOUT_MS);
-
-        while (!got_offer && time_current_ms().ms < deadline.ms) {
-            struct input_packet *pkt = netdev_get_input();
-            if (pkt) {
-                if (pkt->proto == NETDEV_PROTO_IPV4)
-                    got_offer = dhcp_parse_reply(
-                        pkt->data.dat, pkt->data.len, xid, DHCP_MSG_OFFER,
-                        dev_info.mac_addr, &yiaddr, &server_id);
-                netdev_release_input(pkt);
-            }
-        }
-
-        if (!got_offer) {
+        if (!dhcp_await(DHCP_MSG_OFFER, sb, arn)) {
             pr_info(STR("DHCP: no OFFER received (attempt %ld/%d)\n"),
                     attempt + 1, DHCP_MAX_ATTEMPTS);
             continue;
         }
 
         pr_info(STR("DHCP: got OFFER for %s\n"),
-                ipv4_addr_format(yiaddr, &arn));
+                ipv4_addr_format(dhcp_reply.yiaddr, &arn));
 
         /* Phase 2: REQUEST -> ACK */
         {
             byte buf[DHCP_MSG_SIZE];
             dhcp_build_msg(buf, DHCP_MSG_REQUEST, dev_info.mac_addr, xid,
-                           yiaddr, server_id);
-            struct result r = dhcp_send(dev, buf, arn);
+                           dhcp_reply.yiaddr, dhcp_reply.server_id);
+            struct result r = dhcp_send(dev, buf, sb);
             if (r.is_error)
                 pr_warn(STR("DHCP: failed to send REQUEST: %hu\n"), r.code);
         }
 
-        deadline = time_ms_new(time_current_ms().ms + DHCP_TIMEOUT_MS);
-
-        while (!success && time_current_ms().ms < deadline.ms) {
-            struct input_packet *pkt = netdev_get_input();
-            if (pkt) {
-                if (pkt->proto == NETDEV_PROTO_IPV4) {
-                    struct ipv4_addr ack_ip;
-                    if (dhcp_parse_reply(pkt->data.dat, pkt->data.len, xid,
-                                         DHCP_MSG_ACK, dev_info.mac_addr,
-                                         &ack_ip, NULL)) {
-                        yiaddr = ack_ip;
-                        success = true;
-                    }
-                }
-                netdev_release_input(pkt);
-            }
-        }
-
+        success = dhcp_await(DHCP_MSG_ACK, sb, arn);
         if (!success)
             pr_info(STR("DHCP: no ACK received (attempt %ld/%d)\n"),
                     attempt + 1, DHCP_MAX_ATTEMPTS);
     }
 
+    ipv4_set_boot_netdev(NULL);
+    udp_unregister(DHCP_CLIENT_PORT);
+    kvalloc_free(sb_mem);
+
     if (!success)
         return result_error(ETIMEDOUT);
 
-    pr_info(STR("DHCP: acquired %s\n"), ipv4_addr_format(yiaddr, &arn));
-    *out_ip = yiaddr;
+    pr_info(STR("DHCP: acquired %s\n"),
+            ipv4_addr_format(dhcp_reply.yiaddr, &arn));
+    *out_ip = dhcp_reply.yiaddr;
     return result_ok();
 }

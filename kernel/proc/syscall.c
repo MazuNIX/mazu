@@ -48,6 +48,30 @@
  * silently writes past the end during dispatch.
  */
 static_assert(SYS_NR <= 128, "syscall_allow[2] only covers nrs 0..127");
+
+/* Syscall numbers are ABI: new entries are only appended. */
+static_assert(SYS_THREAD_CANCEL == 93, "SYS_THREAD_CANCEL must stay at 93");
+static_assert(SYS_THREAD_SETCANCELSTATE == 94,
+              "SYS_THREAD_SETCANCELSTATE must stay at 94");
+static_assert(SYS_THREAD_TESTCANCEL == 95,
+              "SYS_THREAD_TESTCANCEL must stay at 95");
+static_assert(SYS_CAP_DROP == 96, "SYS_CAP_DROP must stay at 96");
+static_assert(SYS_CAP_TRANSFER == 97, "SYS_CAP_TRANSFER must stay at 97");
+static_assert(SYS_CAP_REVOKE_DELEGATE == 98,
+              "SYS_CAP_REVOKE_DELEGATE must stay at 98");
+static_assert(SYS_CAP_GET_TOKEN == 99, "SYS_CAP_GET_TOKEN must stay at 99");
+static_assert(SYS_SIGQUEUE == 100, "SYS_SIGQUEUE must be appended at 100");
+static_assert(SYS_THREAD_CREATE_EXPLICIT == 101,
+              "SYS_THREAD_CREATE_EXPLICIT must be appended at 101");
+static_assert(SYS_CLOCK_NANOSLEEP == 102,
+              "SYS_CLOCK_NANOSLEEP must be appended at 102");
+static_assert(SYS_MUTEX_TIMEDLOCK == 103,
+              "SYS_MUTEX_TIMEDLOCK must be appended at 103");
+static_assert(SYS_MQ_TIMEDSEND == 104,
+              "SYS_MQ_TIMEDSEND must be appended at 104");
+static_assert(SYS_CLOCK_SETTIME == 105,
+              "SYS_CLOCK_SETTIME must be appended at 105");
+static_assert(SYS_NR == 106, "SYS_NR must stay at 106");
 static_assert(SYS_NR <= SPAWN_SYSCALL_RESTRICTED,
               "the restricted-list marker must not be a syscall");
 
@@ -200,6 +224,43 @@ static i64 sys_exit(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
+/* Write len bytes to a console or file descriptor, copying them in from user
+ * space through a bounded kernel buffer. A file is written from the offset it
+ * had when the request began, and the offset advances only if the whole request
+ * succeeds.
+ *
+ * Returns the bytes written, or the first error.
+ */
+static i64 fd_write_chunks(struct fd_pool_entry *entry, ptr ubuf, sz len)
+{
+    bool console = entry->kind == CAP_FD_KIND_CONSOLE;
+    sz base = console ? 0 : entry->offset;
+    char kbuf[256];
+    sz total = 0;
+    while (total < len) {
+        sz chunk = MIN(len - total, (sz) sizeof(kbuf));
+        i64 rc = copy_from_user(kbuf, ubuf + total, chunk);
+        if (rc < 0)
+            return rc;
+        if (console) {
+            print_str((struct str) {.dat = kbuf, .len = chunk});
+            total += chunk;
+            continue;
+        }
+        struct byte_view bv = byte_view_new(kbuf, chunk);
+        struct result_sz res = vfs_write(&entry->file, bv, base + total);
+        if (res.is_error)
+            return -(i64) res.code;
+        sz written = result_sz_checked(res);
+        if (written == 0)
+            break;
+        total += written;
+    }
+    if (!console)
+        entry->offset = base + total;
+    return (i64) total;
+}
+
 static i64 sys_write(struct trap_frame *tf, struct sched_task *td)
 {
     i32 fd = (i32) tf->a0;
@@ -250,51 +311,13 @@ static i64 sys_write(struct trap_frame *tf, struct sched_task *td)
     if (len > 4096)
         len = 4096;
 
-    if (entry->kind == CAP_FD_KIND_CONSOLE) {
-        if (entry->console_id != PROC_FD_STDOUT &&
-            entry->console_id != PROC_FD_STDERR) {
-            rc = -(i64) EBADF;
-            goto out;
-        }
-        char kbuf[256];
-        sz total = 0;
-        while (total < len) {
-            sz chunk = len - total;
-            if (chunk > (sz) sizeof(kbuf))
-                chunk = (sz) sizeof(kbuf);
-            rc = copy_from_user(kbuf, ubuf + total, chunk);
-            if (rc < 0)
-                goto out;
-            print_str((struct str) {.dat = kbuf, .len = chunk});
-            total += chunk;
-        }
-        rc = (i64) total;
+    if (entry->kind == CAP_FD_KIND_CONSOLE &&
+        entry->console_id != PROC_FD_STDOUT &&
+        entry->console_id != PROC_FD_STDERR) {
+        rc = -(i64) EBADF;
         goto out;
     }
-
-    char kbuf[256];
-    sz total = 0;
-    sz base_off = entry->offset;
-    while (total < len) {
-        sz chunk = len - total;
-        if (chunk > (sz) sizeof(kbuf))
-            chunk = (sz) sizeof(kbuf);
-        rc = copy_from_user(kbuf, ubuf + total, chunk);
-        if (rc < 0)
-            goto out;
-        struct byte_view bv = byte_view_new(kbuf, chunk);
-        struct result_sz wres = vfs_write(&entry->file, bv, base_off + total);
-        if (wres.is_error) {
-            rc = -(i64) wres.code;
-            goto out;
-        }
-        sz written = result_sz_checked(wres);
-        if (written == 0)
-            break;
-        total += written;
-    }
-    entry->offset = base_off + total;
-    rc = (i64) total;
+    rc = fd_write_chunks(entry, ubuf, len);
 out:
     cap_put_ref(&ref);
     return rc;
@@ -1329,7 +1352,7 @@ static i64 sys_get_robust_list(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* PSE51 clock and nanosleep (item 15) */
+/* PSE51 clock and nanosleep */
 
 /* Sum cpu_time_us across every thread of the calling proc. Caller must hold
  * proc_table_lock so the tasks[] view is stable.
@@ -1648,12 +1671,12 @@ static i64 sys_fdatasync(struct trap_frame *tf, struct sched_task *td)
     return sys_fsync_common(td, (i32) tf->a0);
 }
 
-/* PSE51 synchronization syscalls (item 15a) */
+/* PSE51 synchronization syscalls */
 
 static i64 sys_mutex_init_h(struct trap_frame *tf __unused,
                             struct sched_task *td __unused)
 {
-    i32 object_index = sync_mutex_alloc(td->proc);
+    i32 object_index = sync_mutex_alloc();
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_MUTEX,
@@ -1777,7 +1800,7 @@ static i64 sys_mutex_unlock_h(struct trap_frame *tf,
 static i64 sys_cond_init_h(struct trap_frame *tf __unused,
                            struct sched_task *td __unused)
 {
-    i32 object_index = sync_condvar_alloc(td->proc);
+    i32 object_index = sync_condvar_alloc();
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_CONDVAR,
@@ -2082,7 +2105,7 @@ static i64 sys_cond_broadcast_h(struct trap_frame *tf,
 static i64 sys_sem_init_h(struct trap_frame *tf, struct sched_task *td __unused)
 {
     i32 initial = (i32) tf->a0;
-    i32 object_index = sync_sem_alloc(td->proc, initial);
+    i32 object_index = sync_sem_alloc(initial);
     if (object_index < 0)
         return (i64) object_index;
     i32 handle =
@@ -2198,13 +2221,13 @@ out:
     return rc;
 }
 
-/* POSIX barriers (item 15i) */
+/* POSIX barriers */
 
 static i64 sys_barrier_init_h(struct trap_frame *tf,
                               struct sched_task *td __unused)
 {
     u32 count = (u32) tf->a0;
-    i32 object_index = sync_barrier_alloc(td->proc, count);
+    i32 object_index = sync_barrier_alloc(count);
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_BARRIER,
@@ -2266,12 +2289,12 @@ static i64 sys_barrier_destroy_h(struct trap_frame *tf,
     return (i64) rc;
 }
 
-/* POSIX rwlocks (item 15j) */
+/* POSIX rwlocks */
 
 static i64 sys_rwlock_init_h(struct trap_frame *tf __unused,
                              struct sched_task *td __unused)
 {
-    i32 object_index = sync_rwlock_alloc(td->proc);
+    i32 object_index = sync_rwlock_alloc();
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(td->proc, (u16) object_index, CAP_TYPE_RWLOCK,
@@ -2503,14 +2526,14 @@ static i64 sys_rwlock_destroy_h(struct trap_frame *tf,
     return (i64) rc;
 }
 
-/* POSIX message queues (item 15b) */
+/* POSIX message queues */
 
 static i64 sys_mq_open(struct trap_frame *tf, struct sched_task *td)
 {
     u32 max_msgs = (u32) tf->a0;
     sz max_msg_size = (sz) tf->a1;
     struct proc *p = td ? td->proc : NULL;
-    i32 object_index = mqueue_open(p, max_msgs, max_msg_size);
+    i32 object_index = mqueue_open(max_msgs, max_msg_size);
     if (object_index < 0)
         return (i64) object_index;
     i32 handle = cap_open_handle(p, (u16) object_index, CAP_TYPE_MQUEUE,
@@ -2804,7 +2827,7 @@ out:
     return rc;
 }
 
-/* PSE51 scheduling syscalls (item 17) */
+/* PSE51 scheduling syscalls */
 
 static i64 sys_sched_get_priority_min(struct trap_frame *tf __unused,
                                       struct sched_task *td __unused)
@@ -2853,7 +2876,7 @@ static i64 sys_sched_getparam(struct trap_frame *tf __unused,
     return (i64) td->td_base_prio;
 }
 
-/* Signals (item 16) */
+/* Signals */
 
 /* Find the target of a signal syscall and check the caller may signal it.
  * Returns NULL with *err set to ESRCH or EPERM. On success *generation is the
@@ -3321,7 +3344,7 @@ static i64 sys_sigprocmask_h(struct trap_frame *tf, struct sched_task *td)
     return 0;
 }
 
-/* Thread management (item 15d) */
+/* Thread management */
 
 /* PSE51 user threads. PROC_THREAD_MAX bounds the per-process task list;
  * sched_create_user_thread allocates a new task in the calling proc, runs it on
@@ -3828,7 +3851,7 @@ static i64 sys_sched_getscheduler_h(struct trap_frame *tf,
     return found ? (i64) SCHED_FIFO : -(i64) ESRCH;
 }
 
-/* Interval timers (item 15f) */
+/* Interval timers */
 
 static i64 sys_timer_create_h(struct trap_frame *tf __unused,
                               struct sched_task *td)
@@ -3983,7 +4006,7 @@ static const struct syscall_entry syscall_table[SYS_NR] = {
     [SYS_SET_ROBUST_LIST] = {sys_set_robust_list, SYSCALL_F_NEEDS_PROC},
     [SYS_GET_ROBUST_LIST] = {sys_get_robust_list, SYSCALL_F_NEEDS_PROC},
 
-    /* PSE51 clock and nanosleep (item 15) */
+    /* PSE51 clock and nanosleep */
     [SYS_CLOCK_GETTIME] = {sys_clock_gettime, 0},
     [SYS_CLOCK_GETRES] = {sys_clock_getres, 0},
     [SYS_NANOSLEEP] = {sys_nanosleep, 0},
@@ -4003,7 +4026,7 @@ static const struct syscall_entry syscall_table[SYS_NR] = {
     /* PSE51 single-threaded sigprocmask */
     [SYS_SIGPROCMASK] = {sys_sigprocmask_h, SYSCALL_F_NEEDS_PROC},
 
-    /* PSE51 synchronization (item 15a) */
+    /* PSE51 synchronization */
     [SYS_MUTEX_INIT] = {sys_mutex_init_h, SYSCALL_F_NEEDS_PROC},
     [SYS_MUTEX_LOCK] = {sys_mutex_lock_h, SYSCALL_F_NEEDS_PROC},
     [SYS_MUTEX_TRYLOCK] = {sys_mutex_trylock_h, SYSCALL_F_NEEDS_PROC},
@@ -4020,12 +4043,12 @@ static const struct syscall_entry syscall_table[SYS_NR] = {
     [SYS_SEM_POST] = {sys_sem_post_h, SYSCALL_F_NEEDS_PROC},
     [SYS_SEM_TIMEDWAIT] = {sys_sem_timedwait_h, SYSCALL_F_NEEDS_PROC},
 
-    /* POSIX barriers (item 15i) */
+    /* POSIX barriers */
     [SYS_BARRIER_INIT] = {sys_barrier_init_h, SYSCALL_F_NEEDS_PROC},
     [SYS_BARRIER_WAIT] = {sys_barrier_wait_h, SYSCALL_F_NEEDS_PROC},
     [SYS_BARRIER_DESTROY] = {sys_barrier_destroy_h, SYSCALL_F_NEEDS_PROC},
 
-    /* POSIX rwlocks (item 15j) */
+    /* POSIX rwlocks */
     [SYS_RWLOCK_INIT] = {sys_rwlock_init_h, SYSCALL_F_NEEDS_PROC},
     [SYS_RWLOCK_RDLOCK] = {sys_rwlock_rdlock_h, SYSCALL_F_NEEDS_PROC},
     [SYS_RWLOCK_WRLOCK] = {sys_rwlock_wrlock_h, SYSCALL_F_NEEDS_PROC},
@@ -4036,7 +4059,7 @@ static const struct syscall_entry syscall_table[SYS_NR] = {
     [SYS_RWLOCK_TIMEDWRLOCK] = {sys_rwlock_timedwrlock_h, SYSCALL_F_NEEDS_PROC},
     [SYS_RWLOCK_DESTROY] = {sys_rwlock_destroy_h, SYSCALL_F_NEEDS_PROC},
 
-    /* POSIX message queues (item 15b) */
+    /* POSIX message queues */
     [SYS_MQ_OPEN] = {sys_mq_open, SYSCALL_F_NEEDS_PROC},
     [SYS_MQ_CLOSE] = {sys_mq_close, SYSCALL_F_NEEDS_PROC},
     [SYS_MQ_SEND] = {sys_mq_send, SYSCALL_F_NEEDS_PROC},
@@ -4044,19 +4067,19 @@ static const struct syscall_entry syscall_table[SYS_NR] = {
     [SYS_MQ_TIMEDRECEIVE] = {sys_mq_timedreceive, SYSCALL_F_NEEDS_PROC},
     [SYS_MQ_TIMEDSEND] = {sys_mq_timedsend, SYSCALL_F_NEEDS_PROC},
 
-    /* PSE51 scheduling (item 17) */
+    /* PSE51 scheduling */
     [SYS_SCHED_GET_PRIORITY_MIN] = {sys_sched_get_priority_min, 0},
     [SYS_SCHED_GET_PRIORITY_MAX] = {sys_sched_get_priority_max, 0},
     [SYS_SCHED_YIELD] = {sys_sched_yield_pse51, 0},
     [SYS_SCHED_SETPARAM] = {sys_sched_setparam, 0},
     [SYS_SCHED_GETPARAM] = {sys_sched_getparam, 0},
 
-    /* Signals (item 16) */
+    /* Signals */
     [SYS_KILL] = {sys_kill_h, 0},
     [SYS_SIGACTION] = {sys_sigaction_h, SYSCALL_F_NEEDS_PROC},
     [SYS_SIGRETURN] = {sys_sigreturn_h, SYSCALL_F_NEEDS_PROC},
 
-    /* Thread management (item 15d) */
+    /* Thread management */
     [SYS_THREAD_CREATE] = {sys_thread_create_h, SYSCALL_F_NEEDS_PROC},
     [SYS_THREAD_CREATE_EXPLICIT] = {sys_thread_create_explicit_h,
                                     SYSCALL_F_NEEDS_PROC},
@@ -4080,7 +4103,7 @@ static const struct syscall_entry syscall_table[SYS_NR] = {
                                    SYSCALL_F_NEEDS_PROC},
     [SYS_THREAD_TESTCANCEL] = {sys_thread_testcancel_h, SYSCALL_F_NEEDS_PROC},
 
-    /* Interval timers (item 15f) */
+    /* Interval timers */
     [SYS_TIMER_CREATE] = {sys_timer_create_h, SYSCALL_F_NEEDS_PROC},
     [SYS_TIMER_SETTIME] = {sys_timer_settime_h, SYSCALL_F_NEEDS_PROC},
     [SYS_TIMER_DELETE] = {sys_timer_delete_h, SYSCALL_F_NEEDS_PROC},

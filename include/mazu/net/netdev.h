@@ -10,6 +10,7 @@
 #include <mazu/net/mac_addr.h>
 #include <mazu/net/send_buf.h>
 #include <mazu/option.h>
+#include <mazu/seqcount.h>
 
 /* NOTE: The idea behind the 'NETDEV_*' constants is that they are independent
  * of any specific protocol. This means that numbers used by specific protocols
@@ -38,7 +39,7 @@ typedef struct result (*send_frame_func_t)(struct netdev *dev,
                                            struct send_buf sb);
 
 struct netdev {
-    u32 meta_seq;
+    seqcount_t meta_seq; /* written under netdev_table_lock */
     struct mac_addr mac_addr;
     struct ipv4_addr ip_addr;
     netdev_link_type_t link_type;
@@ -84,7 +85,6 @@ void netdev_unregister_device(struct netdev *dev);
  * lookups are expected to be unique.
  */
 struct netdev *netdev_lookup_ip_addr(struct ipv4_addr ip_addr);
-struct netdev *netdev_lookup_mac_addr(struct mac_addr mac_addr);
 void netdev_put(struct netdev *netdev);
 void netdev_get_info(struct netdev *netdev, struct netdev_info *out);
 void netdev_set_ip_addr(struct netdev *netdev, struct ipv4_addr ip_addr);
@@ -112,6 +112,11 @@ void netdev_intr_receive(struct netdev *netdev, struct byte_view data);
  * 'netdev_release_input' on the packet when you are done processing it.
  */
 struct input_packet *netdev_get_input(void);
+
+/* Hand a received packet to ARP or IPv4. 'sb' is for any reply. */
+struct result netdev_handle_input(struct input_packet *pkt,
+                                  const struct send_buf *sb,
+                                  struct arena tmp);
 
 /* Remove the given packet from the input queue. This frees up the entry to
  * store a newly received packet in it.

@@ -22,10 +22,9 @@ unassignedVariable:arch/riscv64/include/mazu/asm.h
 preprocessorErrorDirective:include/mazu/arena.h
 
 # Linker-section pointer arithmetic is standard kernel practice
-# (__initcall_start / __initcall_end, __selftest_start / __selftest_end)
+# (__initgraph_start / __initgraph_end, __selftest_start / __selftest_end)
 subtractPointers:kernel/init/initgraph.c
 comparePointers:kernel/init/initgraph.c
-comparePointers:kernel/init/hooks.c
 subtractPointers:lib/selftest.c
 comparePointers:lib/selftest.c
 
@@ -33,7 +32,7 @@ comparePointers:lib/selftest.c
 
 # Callback implementations must match vtable typedefs exactly; adding const
 # to parameters would break the function-pointer ABI.  This fires on every
-# wait_cleanup, syscall handler, kthread entry, VFS op, etc.
+# wait_cleanup, syscall handler, VFS op, etc.
 constParameterCallback
 
 # --- Kernel pointer-mutation patterns (global, justified) ---
@@ -52,9 +51,6 @@ knownConditionTrueFalse:kernel/sched/core.c
 
 # posix_timer_delete clears t->armed concurrently; cppcheck can't model races
 knownConditionTrueFalse:kernel/timer/posix_timer.c
-
-# GCC label-as-value (&&label) for fault recovery; cppcheck doesn't track it
-unusedLabel:kernel/proc/uaccess.c
 
 # POSIX SIG_IGN = (sig_handler_fn_t)1 — standard convention
 intToPointerCast:kernel/proc/signal.c

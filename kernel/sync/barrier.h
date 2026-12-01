@@ -22,7 +22,7 @@ struct barrier {
     u32 trip_count;     /* number of threads required to trip */
     u32 count;          /* threads still needed for current generation */
     u32 generation;     /* incremented each time the barrier trips */
-    u32 active_waiters; /* threads inside barrier_wait() (not just queued) */
+    u32 active_waiters; /* threads inside a barrier wait (not just queued) */
     struct list_head waiters; /* list of barrier_waiter, FIFO */
     bool in_use;
 };
@@ -30,10 +30,13 @@ struct barrier {
 /* Initialize a barrier for 'count' threads. */
 void barrier_init(struct barrier *b, u32 count);
 
-/* Wait at the barrier. Blocks until 'count' threads have arrived.
- * Returns PTHREAD_BARRIER_SERIAL_THREAD for exactly one waiter, 0 for rest.
+/* Block until 'count' threads have arrived.
+ *
+ * Returns PTHREAD_BARRIER_SERIAL_THREAD for exactly one waiter and 0 for the
+ * rest, or another negative code if the wait is aborted first, such as -EINTR
+ * for a pending signal or -ECANCELED for a pending cancellation. The serial
+ * value is negative too, so test for it before treating a result as an error.
  */
-i32 barrier_wait(struct barrier *b);
 i32 barrier_wait_interruptible(struct barrier *b);
 
 /* Destroy the barrier.  Returns -EBUSY if threads are blocked. */

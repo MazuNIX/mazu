@@ -11,6 +11,7 @@
 #include <mazu/eventlog.h>
 #include <mazu/klog.h>
 #include <mazu/string.h>
+#include "tests-common.h"
 
 #ifdef CONFIG_EVENTLOG
 
@@ -24,11 +25,13 @@ static bool eventlog_contains(char *buf, sz len, struct str needle)
 
 static i32 test_eventlog_format(void)
 {
-    /* Drain any existing klog data for a clean start. Bound the loop to avoid
-     * livelock if other harts keep emitting KTRACE records.
+    /* Drain any existing klog data for a clean start. Bound the loop, at twice
+     * the ring size so a full ring empties, to avoid livelock if other harts
+     * keep emitting KTRACE records.
      */
     char drain_buf[2048];
-    for (int drain_pass = 0; drain_pass < 16 && klog_has_data(); drain_pass++)
+    sz drain_passes = 2 * KLOG_SIZE / (sz) sizeof(drain_buf);
+    for (sz pass = 0; pass < drain_passes && klog_has_data(); pass++)
         klog_drain(drain_buf, sizeof(drain_buf));
 
     /* Emit a known KTRACE event. fmt + klog_write is synchronous, so the event
@@ -98,11 +101,14 @@ DEFINE_SELFTEST(eventlog_task_state_names, test_eventlog_task_state_names);
 
 #else /* !CONFIG_EVENTLOG */
 
-/* When CONFIG_EVENTLOG is disabled, verify the macro compiles to nothing. */
+/* When CONFIG_EVENTLOG is disabled, KTRACE must not even evaluate its
+ * arguments.
+ */
 static i32 test_eventlog_disabled(void)
 {
-    /* This should be a no-op with zero overhead when disabled. */
-    KTRACE("event=should_not_appear tid=%hu", (u32) 0);
+    u32 evaluated = 0;
+    KTRACE("event=should_not_appear tid=%u", ++evaluated);
+    SELFTEST_ASSERT(evaluated == 0, 1);
     return 0;
 }
 

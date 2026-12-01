@@ -12,7 +12,6 @@
 
 #include "futex.h"
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/list.h>
 #include <mazu/print.h>
@@ -100,24 +99,6 @@ static void futex_pi_clear_wait_dependency(struct sched_task *waiter)
     waiter->td_waiting_on_task = NULL;
 }
 
-struct futex_find_task_ctx {
-    u32 tid;
-    struct sched_task *found;
-};
-
-static void futex_find_task_cb(struct proc *p, void *ctx_ptr)
-{
-    struct futex_find_task_ctx *ctx = ctx_ptr;
-
-    for (u8 i = 0; i < PROC_THREAD_MAX && !ctx->found; i++) {
-        struct sched_task *td = p->tasks[i];
-        if (td && td->id == ctx->tid && td->state != TD_STATE_TERMINATING) {
-            ctx->found = td;
-            break;
-        }
-    }
-}
-
 static void futex_pi_refresh_task_locked(struct sched_task *task)
 {
     if (!task)
@@ -148,31 +129,15 @@ struct sched_task *futex_pi_refresh_wait_chain(struct futex_pi_state *st)
     u32 idx = futex_hash(st->key);
     struct futex_bucket *b = &futex_table[idx];
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
     if (futex_pi_state_lookup_locked(b, st->key) != st) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return NULL;
     }
     st->top_waiter_prio = futex_pi_refresh_waiters_locked(b, st->key, NULL);
     struct sched_task *owner = st->owner;
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
     return owner;
-}
-
-static struct sched_task *futex_find_task_by_tid(u32 tid)
-{
-    if (tid == 0)
-        return NULL;
-
-    struct futex_find_task_ctx ctx = {
-        .tid = tid,
-        .found = NULL,
-    };
-    proc_for_each(futex_find_task_cb, &ctx);
-    return ctx.found;
 }
 
 static struct futex_pi_state *futex_pi_state_lookup_locked(
@@ -293,8 +258,8 @@ static void futex_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     assert(ctx->waiter);
     assert(ctx->waiter->bucket);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->waiter->bucket->lock);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&ctx->waiter->bucket->lock, LOCK_LEVEL_WAITQ);
     struct sched_task *owner = NULL;
     if (ctx->waiter->node.next != &ctx->waiter->node) {
         list_del_init(&ctx->waiter->node);
@@ -306,8 +271,8 @@ static void futex_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     }
     if (ctx->waiter->pi_wait)
         futex_pi_clear_wait_dependency(task);
-    spin_unlock_irqrestore(&ctx->waiter->bucket->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->waiter->bucket->lock, LOCK_LEVEL_WAITQ,
+                                   flags);
     futex_pi_refresh_owner_chain(owner);
 }
 
@@ -348,8 +313,7 @@ i64 futex_wait(ptr uaddr, u32 expected)
     };
     list_init(&w.node);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
 
     /* Read the user futex word under the bucket lock. The lock serializes this
      * read with futex_wake, preventing lost wakeups.
@@ -357,14 +321,12 @@ i64 futex_wait(ptr uaddr, u32 expected)
     u32 val;
     i64 rc = copy_from_user(&val, uaddr, sizeof(val));
     if (rc < 0) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i64) EFAULT;
     }
 
     if (val != expected) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i64) EAGAIN;
     }
 
@@ -373,20 +335,17 @@ i64 futex_wait(ptr uaddr, u32 expected)
     sched_set_task_state(w.task, TD_STATE_BLOCKED);
     sched_set_block_cleanup(w.task, futex_wait_cleanup, &cleanup);
 
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
 
     sched_yield_trap();
 
     /* Clean up: remove from bucket if still linked (defensive). */
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    flags = spin_lock_irqsave(&w.bucket->lock);
+    flags = lockdep_spin_lock_irqsave(&w.bucket->lock, LOCK_LEVEL_WAITQ);
     list_del_init(&w.node);
     sched_clear_block_cleanup(w.task);
     if (w.task->state == TD_STATE_BLOCKED)
         sched_set_task_state(w.task, TD_STATE_RUNNING);
-    spin_unlock_irqrestore(&w.bucket->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&w.bucket->lock, LOCK_LEVEL_WAITQ, flags);
 
     i32 abort = wait_abort_error_current();
     if (abort < 0)
@@ -400,8 +359,7 @@ i64 futex_wake(ptr uaddr, u32 max_wake)
     struct futex_bucket *b = &futex_table[idx];
     u32 woken = 0;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
     struct futex_waiter *w;
     struct sched_task *owner = NULL;
 
@@ -423,11 +381,32 @@ i64 futex_wake(ptr uaddr, u32 max_wake)
         woken++;
     }
 
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
     futex_pi_refresh_owner_chain(owner);
 
     return (i64) woken;
+}
+
+/* Lock two buckets, which may be the same one, in table order to avoid an ABBA
+ * deadlock. The level is marked once for the pair.
+ */
+static u64 futex_lock_pair(struct futex_bucket *b1, struct futex_bucket *b2)
+{
+    struct futex_bucket *lo = b1 <= b2 ? b1 : b2, *hi = b1 <= b2 ? b2 : b1;
+    u64 flags = lockdep_spin_lock_irqsave(&lo->lock, LOCK_LEVEL_WAITQ);
+    if (hi != lo)
+        spin_lock(&hi->lock);
+    return flags;
+}
+
+static void futex_unlock_pair(struct futex_bucket *b1,
+                              struct futex_bucket *b2,
+                              u64 flags)
+{
+    struct futex_bucket *lo = b1 <= b2 ? b1 : b2, *hi = b1 <= b2 ? b2 : b1;
+    if (hi != lo)
+        spin_unlock(&hi->lock);
+    lockdep_spin_unlock_irqrestore(&lo->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i64 futex_cmp_requeue(ptr uaddr1,
@@ -436,23 +415,11 @@ i64 futex_cmp_requeue(ptr uaddr1,
                       u32 nr_wake,
                       u32 nr_requeue)
 {
-    u32 idx1 = futex_hash(uaddr1);
-    u32 idx2 = futex_hash(uaddr2);
-    struct futex_bucket *b1 = &futex_table[idx1];
-    struct futex_bucket *b2 = &futex_table[idx2];
+    struct futex_bucket *b1 = &futex_table[futex_hash(uaddr1)];
+    struct futex_bucket *b2 = &futex_table[futex_hash(uaddr2)];
 
-    /* Lock both buckets in address order to avoid ABBA deadlock. */
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags;
+    u64 flags = futex_lock_pair(b1, b2);
     struct sched_task *owner = NULL;
-    if (idx1 <= idx2) {
-        flags = spin_lock_irqsave(&b1->lock);
-        if (idx1 != idx2)
-            spin_lock(&b2->lock);
-    } else {
-        flags = spin_lock_irqsave(&b2->lock);
-        spin_lock(&b1->lock);
-    }
 
     /* Check user word atomically with the bucket lock held. */
     u32 val;
@@ -512,15 +479,7 @@ i64 futex_cmp_requeue(ptr uaddr1,
     rc = (i64) woken + (i64) requeued;
 
 unlock:
-    if (idx1 <= idx2) {
-        if (idx1 != idx2)
-            spin_unlock(&b2->lock);
-        spin_unlock_irqrestore(&b1->lock, flags);
-    } else {
-        spin_unlock(&b1->lock);
-        spin_unlock_irqrestore(&b2->lock, flags);
-    }
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    futex_unlock_pair(b1, b2, flags);
     futex_pi_refresh_owner_chain(owner);
     return rc;
 }
@@ -538,23 +497,12 @@ i64 futex_cmp_requeue_pi(ptr uaddr1,
     if (uaddr1 == uaddr2)
         return -(i64) EINVAL;
 
-    u32 idx1 = futex_hash(uaddr1);
-    u32 idx2 = futex_hash(uaddr2);
-    struct futex_bucket *b1 = &futex_table[idx1];
-    struct futex_bucket *b2 = &futex_table[idx2];
+    struct futex_bucket *b1 = &futex_table[futex_hash(uaddr1)];
+    struct futex_bucket *b2 = &futex_table[futex_hash(uaddr2)];
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags;
+    u64 flags = futex_lock_pair(b1, b2);
     struct sched_task *src_owner = NULL;
     struct sched_task *dst_owner = NULL;
-    if (idx1 <= idx2) {
-        flags = spin_lock_irqsave(&b1->lock);
-        if (idx1 != idx2)
-            spin_lock(&b2->lock);
-    } else {
-        flags = spin_lock_irqsave(&b2->lock);
-        spin_lock(&b1->lock);
-    }
 
     u32 val;
     i64 rc = copy_from_user(&val, uaddr1, sizeof(val));
@@ -618,18 +566,74 @@ i64 futex_cmp_requeue_pi(ptr uaddr1,
     rc = (i64) woken + (i64) requeued;
 
 unlock:
-    if (idx1 <= idx2) {
-        if (idx1 != idx2)
-            spin_unlock(&b2->lock);
-        spin_unlock_irqrestore(&b1->lock, flags);
-    } else {
-        spin_unlock(&b1->lock);
-        spin_unlock_irqrestore(&b2->lock, flags);
-    }
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    futex_unlock_pair(b1, b2, flags);
     futex_pi_refresh_owner_chain(src_owner);
     futex_pi_refresh_owner_chain(dst_owner);
     return rc;
+}
+
+/* Record the task named by the futex word as the owner of uaddr's PI state, or
+ * mark the word's owner dead when no task has that TID. Does nothing if the
+ * word no longer names tid. The caller holds no bucket lock: the process table
+ * lock ranks below it, and holding the table across the link keeps the task
+ * attached to its process meanwhile.
+ *
+ * Returns 0 to retry, or a negated errno.
+ */
+static i64 futex_pi_link_owner_by_tid(struct futex_bucket *b,
+                                      ptr uaddr,
+                                      u32 tid)
+{
+    i64 ret = 0;
+    struct sched_task *linked = NULL;
+    u64 pflags = proc_table_lock_irqsave();
+    struct sched_task *owner = proc_find_thread_locked(tid);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
+
+    u32 val;
+    if (copy_from_user(&val, uaddr, sizeof(val)) < 0) {
+        ret = -(i64) EFAULT;
+        goto unlock;
+    }
+    if ((val & FUTEX_TID_MASK) != tid)
+        goto unlock;
+
+    /* State is created only for a word that still names tid, so an owner that
+     * unlocked meanwhile leaves no unused entry behind.
+     */
+    struct futex_pi_state *st = futex_pi_state_get_locked(b, uaddr, true);
+    if (!st) {
+        ret = -(i64) EAGAIN;
+        goto unlock;
+    }
+    futex_pi_link_owner_locked(st, owner);
+    if (!owner) {
+        u32 dead = FUTEX_OWNER_DIED;
+        if (copy_to_user(uaddr, &dead, sizeof(dead)) < 0) {
+            ret = -(i64) EFAULT;
+            goto unlock;
+        }
+        st->owner_died = true;
+    }
+
+    /* Waiters already queued on this state donate now: the caller can be
+     * preempted before its next pass reaches the bucket.
+     */
+    st->top_waiter_prio = futex_pi_refresh_waiters_locked(b, st->key, NULL);
+    if (st->top_waiter_prio != 0) {
+        futex_pi_refresh_task_locked(owner);
+        linked = owner;
+    }
+
+unlock:
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
+
+    /* The table lock still pins the owner, and ranks below every lock the walk
+     * down its blocking chain takes.
+     */
+    futex_pi_refresh_owner_chain(linked);
+    proc_table_unlock_irqrestore(pflags);
+    return ret;
 }
 
 i64 futex_lock_pi(ptr uaddr)
@@ -653,8 +657,7 @@ i64 futex_lock_pi(ptr uaddr)
     list_init(&w.node);
 
     for (;;) {
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        u64 flags = spin_lock_irqsave(&b->lock);
+        u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
 
         i32 abort = wait_abort_error_current();
         if (abort < 0 && w.node.next != &w.node) {
@@ -668,8 +671,7 @@ i64 futex_lock_pi(ptr uaddr)
             sched_clear_block_cleanup(w.task);
             if (w.task->state == TD_STATE_BLOCKED)
                 sched_set_task_state(w.task, TD_STATE_RUNNING);
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             futex_pi_refresh_owner_chain(owner);
             return (i64) abort;
         }
@@ -677,17 +679,18 @@ i64 futex_lock_pi(ptr uaddr)
         u32 val;
         i64 rc = copy_from_user(&val, uaddr, sizeof(val));
         if (rc < 0) {
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i64) EFAULT;
         }
 
         u32 owner_tid = val & FUTEX_TID_MASK;
         u32 self_tid = (u32) sched_current_id();
-        struct futex_pi_state *st = futex_pi_state_get_locked(b, uaddr, true);
-        if (!st) {
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+        /* Another task's futex gets its state from the owner lookup below. */
+        bool foreign = owner_tid != 0 && owner_tid != self_tid;
+        struct futex_pi_state *st =
+            futex_pi_state_get_locked(b, uaddr, !foreign);
+        if (!st && !foreign) {
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i64) EAGAIN;
         }
         w.pi_state = st;
@@ -698,8 +701,8 @@ i64 futex_lock_pi(ptr uaddr)
                 sched_clear_block_cleanup(w.task);
                 if (w.task->state == TD_STATE_BLOCKED)
                     sched_set_task_state(w.task, TD_STATE_RUNNING);
-                spin_unlock_irqrestore(&b->lock, flags);
-                lockdep_release(LOCK_LEVEL_WAITQ);
+                lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ,
+                                               flags);
                 return 0;
             }
             if (w.node.next != &w.node) {
@@ -710,8 +713,7 @@ i64 futex_lock_pi(ptr uaddr)
             sched_clear_block_cleanup(w.task);
             if (w.task->state == TD_STATE_BLOCKED)
                 sched_set_task_state(w.task, TD_STATE_RUNNING);
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i64) EDEADLK;
         }
 
@@ -725,8 +727,8 @@ i64 futex_lock_pi(ptr uaddr)
             u32 new_val = self_tid | (val & FUTEX_OWNER_DIED);
             rc = copy_to_user(uaddr, &new_val, sizeof(new_val));
             if (rc < 0) {
-                spin_unlock_irqrestore(&b->lock, flags);
-                lockdep_release(LOCK_LEVEL_WAITQ);
+                lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ,
+                                               flags);
                 return -(i64) EFAULT;
             }
             if (w.node.next != &w.node)
@@ -738,8 +740,7 @@ i64 futex_lock_pi(ptr uaddr)
             st->owner_died = inherited_died;
             futex_pi_link_owner_locked(st, w.task);
             futex_pi_recompute_owner_locked(b, st);
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
 
             /* POSIX robust-mutex contract: the previous owner died holding the
              * lock; tell userspace so it can run recovery before the next
@@ -748,21 +749,11 @@ i64 futex_lock_pi(ptr uaddr)
             return inherited_died ? -(i64) EOWNERDEAD : 0;
         }
 
-        if (!st->owner || st->owner->id != owner_tid)
-            futex_pi_link_owner_locked(st, futex_find_task_by_tid(owner_tid));
-
-        if (!st->owner) {
-            u32 dead = FUTEX_OWNER_DIED;
-            rc = copy_to_user(uaddr, &dead, sizeof(dead));
-            if (rc < 0) {
-                spin_unlock_irqrestore(&b->lock, flags);
-                lockdep_release(LOCK_LEVEL_WAITQ);
-                return -(i64) EFAULT;
-            }
-            st->owner_died = true;
-            futex_pi_recompute_owner_locked(b, st);
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+        if (!st || !st->owner || st->owner->id != owner_tid) {
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
+            rc = futex_pi_link_owner_by_tid(b, uaddr, owner_tid);
+            if (rc < 0)
+                return rc;
             continue;
         }
 
@@ -776,8 +767,7 @@ i64 futex_lock_pi(ptr uaddr)
         sched_set_task_state(w.task, TD_STATE_BLOCKED);
         sched_set_block_cleanup(w.task, futex_wait_cleanup, &cleanup);
 
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         futex_pi_refresh_owner_chain(owner);
         sched_yield_trap();
     }
@@ -788,29 +778,25 @@ i64 futex_unlock_pi(ptr uaddr)
     u32 idx = futex_hash(uaddr);
     struct futex_bucket *b = &futex_table[idx];
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
 
     /* Verify caller owns the futex. */
     u32 val;
     i64 rc = copy_from_user(&val, uaddr, sizeof(val));
     if (rc < 0) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i64) EFAULT;
     }
 
     u32 tid = (u32) sched_current_id();
     if ((val & FUTEX_TID_MASK) != tid) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i64) EPERM;
     }
 
     struct futex_pi_state *st = futex_pi_state_get_locked(b, uaddr, false);
     if (st && st->owner && st->owner != sched_current_task()) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i64) EPERM;
     }
 
@@ -823,8 +809,7 @@ i64 futex_unlock_pi(ptr uaddr)
         u32 new_tid = (u32) best->task->id;
         i64 wr = copy_to_user(uaddr, &new_tid, sizeof(new_tid));
         if (wr < 0) {
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i64) EFAULT;
         }
         list_del_init(&best->node);
@@ -840,8 +825,7 @@ i64 futex_unlock_pi(ptr uaddr)
         u32 zero = 0;
         i64 wr = copy_to_user(uaddr, &zero, sizeof(zero));
         if (wr < 0) {
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             return -(i64) EFAULT;
         }
         if (st) {
@@ -853,8 +837,7 @@ i64 futex_unlock_pi(ptr uaddr)
         futex_pi_refresh_task_locked(old_owner);
     }
 
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
     futex_pi_refresh_owner_chain(old_owner);
     return 0;
 }
@@ -913,13 +896,8 @@ static void futex_handle_robust_entry(struct proc *p,
     u32 idx = futex_hash(futex_addr);
     struct futex_bucket *b = &futex_table[idx];
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
 
-    u32 prev = 0;
-    i64 prev_rc = copy_from_user_proc(p, &prev, futex_addr, sizeof(prev));
-    if (prev_rc < 0)
-        prev = 0;
     struct futex_pi_state *st = futex_pi_state_get_locked(b, futex_addr, false);
     struct sched_task *old_owner = st ? st->owner : NULL;
     if (st) {
@@ -927,20 +905,13 @@ static void futex_handle_robust_entry(struct proc *p,
         st->owner_died = true;
         futex_pi_recompute_owner_locked(b, st);
         futex_pi_refresh_task_locked(old_owner);
-    } else {
-        old_owner = futex_find_task_by_tid(prev & FUTEX_TID_MASK);
     }
 
     u32 val = FUTEX_OWNER_DIED;
     i64 rc = copy_to_user_proc(p, futex_addr, &val, sizeof(val));
-    if (rc < 0) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
+    if (rc < 0)
         return;
-    }
-
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
     futex_pi_refresh_owner_chain(old_owner);
 
     futex_wake(futex_addr, 1);

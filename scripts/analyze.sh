@@ -61,7 +61,7 @@ JOBS="${JOBS:-1}"
 #                                      identical empty bodies would erase the inline
 #                                      rationale (see sched_finish_task_switch)
 #   performance-no-int-to-ptr       -- uptr<->pointer casts fundamental to MMIO/paging
-#   clang-analyzer-security.PointerSub -- linker-section iteration (initcall, selftest)
+#   clang-analyzer-security.PointerSub -- linker-section iteration (initgraph, selftest)
 #   clang-analyzer-security.ArrayBound -- false positives on (a) per-CPU arrays
 #                                      sized to MAX_CPUS=1 in UP builds where the
 #                                      analyzer can't prove cpu==0, and (b)
@@ -247,8 +247,8 @@ a_errors=$(grep -c ": error:" "$ANALYZE_LOG" || true)
 echo "  analyzer: ${a_warnings} warning(s), ${a_errors} error(s)"
 # Phase 1 only sets rc=1 on tool crashes (.analyze_fail). Without this
 # guard, residual warnings accumulate silently while make analyze still
-# exits 0, defeating the TODO 9w policy that any non-failing finding
-# must be recorded in a suppression list with rationale.
+# exits 0, defeating the policy that any non-failing finding must be
+# recorded in a suppression list with rationale.
 if [ "$a_warnings" -gt 0 ] || [ "$a_errors" -gt 0 ]; then
     rc=1
 fi
@@ -330,13 +330,12 @@ if [ "$HAS_CPPCHECK" -eq 1 ]; then
     grep -E '^.+:[0-9]+: (error|warning|style|performance|portability)\[' \
         "$tmp_cppcheck" >"$CPPCHECK_LOG" 2>/dev/null || true
 
-    # Detect tool failures vs analysis findings
+    # cppcheck exits 0 even with findings, so any other status means it did not
+    # complete the analysis.
     if [ "$cppcheck_rc" -ne 0 ]; then
-        if grep -q "cppcheck: error:" "$tmp_cppcheck" 2>/dev/null; then
-            echo "cppcheck tool error (exit $cppcheck_rc):" >&2
-            grep "cppcheck: error:" "$tmp_cppcheck" >&2
-            rc=1
-        fi
+        echo "cppcheck failed (exit $cppcheck_rc):" >&2
+        tail -n 20 "$tmp_cppcheck" >&2
+        rc=1
     fi
     rm -f "$tmp_cppcheck"
 
@@ -346,10 +345,14 @@ if [ "$HAS_CPPCHECK" -eq 1 ]; then
     c_style=$(grep -c ": style\[" "$CPPCHECK_LOG" || true)
     c_perf=$(grep -c ": performance\[" "$CPPCHECK_LOG" || true)
     c_port=$(grep -c ": portability\[" "$CPPCHECK_LOG" || true)
-    if [ "$c_errors" -gt 0 ]; then rc=1; fi
+    if [ "$c_errors" -gt 0 ] || [ "$c_warnings" -gt 0 ]; then rc=1; fi
     echo "  cppcheck: ${c_errors} error(s), ${c_warnings} warning(s), ${c_style} style, ${c_perf} performance, ${c_port} portability"
 else
     echo "== Phase 3: cppcheck (skipped, not installed) =="
+    if [ -n "${REQUIRE_CPPCHECK:-}" ]; then
+        echo "cppcheck is required but '$CPPCHECK_BIN' was not found" >&2
+        rc=1
+    fi
 fi
 
 # --- Phase 4: sparse (optional) -----------------------------------------------

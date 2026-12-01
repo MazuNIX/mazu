@@ -16,7 +16,7 @@ struct udp_header {
     net_u16 src_port;
     net_u16 dest_port;
     net_u16 length;   /* total length including this header */
-    net_u16 checksum; /* optional in IPv4; set to 0 */
+    net_u16 checksum; /* optional in IPv4; sent as 0 */
 } __packed;
 
 static_assert(sizeof(struct udp_header) == 8, "unexpected udp_header size");
@@ -85,14 +85,52 @@ void udp_unregister(u16 port)
 
 /* Receive path */
 
+/* Whether the checksum over the pseudo-header and the datagram holds. A zero
+ * checksum field means the sender computed none (RFC 768).
+ */
+static bool udp_checksum_is_ok(struct ipv4_addr src_ip,
+                               struct ipv4_addr dest_ip,
+                               struct byte_view datagram)
+{
+    const struct udp_header *hdr = byte_view_ptr(datagram);
+    if (u16_from_net_u16(hdr->checksum) == 0)
+        return true;
+
+    struct ipv4_pseudo_header pseudo = {
+        .src_addr = src_ip,
+        .dest_addr = dest_ip,
+        .zero = 0,
+        .protocol = IPV4_PROTOCOL_UDP,
+        .length = net_u16_from_u16((u16) datagram.len),
+    };
+    return ipv4_pseudo_checksum_is_ok(pseudo, datagram);
+}
+
 struct result udp_handle_packet(struct netdev *recv_dev,
                                 struct ipv4_addr src_ip,
-                                u16 src_port,
-                                u16 dest_port,
-                                struct byte_view payload,
+                                struct ipv4_addr dest_ip,
+                                struct byte_view datagram,
                                 struct send_buf sb,
                                 struct arena tmp)
 {
+    if (datagram.len < (sz) sizeof(struct udp_header)) {
+        pr_debug(STR("UDP: datagram of %ld bytes is too short. Dropping "
+                     "...\n"),
+                 datagram.len);
+        return result_ok();
+    }
+    const struct udp_header *hdr = byte_view_ptr(datagram);
+    sz length = u16_from_net_u16(hdr->length);
+    if (length < (sz) sizeof(struct udp_header) || length > datagram.len) {
+        pr_debug(STR("UDP: length %ld does not fit %ld bytes. Dropping "
+                     "...\n"),
+                 length, datagram.len);
+        return result_ok();
+    }
+    datagram.len = length;
+    u16 src_port = u16_from_net_u16(hdr->src_port);
+    u16 dest_port = u16_from_net_u16(hdr->dest_port);
+
     /* Look up the handler under udp_lock; the handler itself runs outside the
      * lock. Only the lookup is serialized: a dispatch that copied the handler
      * can still run it after udp_unregister() returns, so a caller must not
@@ -108,13 +146,20 @@ struct result udp_handle_packet(struct netdev *recv_dev,
     }
     spin_unlock_irqrestore(&udp_lock, flags);
 
-    if (handler)
-        return handler(recv_dev, src_ip, src_port, dest_port, payload, sb, tmp);
-
-    pr_debug(STR("UDP: received datagram on port %hu (no handler). Dropping "
-                 "...\n"),
-             dest_port);
-    return result_ok();
+    if (!handler) {
+        pr_debug(STR("UDP: received datagram on port %hu (no handler). "
+                     "Dropping ...\n"),
+                 dest_port);
+        return result_ok();
+    }
+    /* Checked only for a datagram someone will read. */
+    if (!udp_checksum_is_ok(src_ip, dest_ip, datagram)) {
+        pr_debug(STR("UDP: bad checksum. Dropping ...\n"));
+        return result_ok();
+    }
+    return handler(recv_dev, src_ip, src_port, dest_port,
+                   byte_view_skip(datagram, sizeof(struct udp_header)), sb,
+                   tmp);
 }
 
 /* Send path */
@@ -156,11 +201,14 @@ struct result udp_send(struct ipv4_addr dest_ip,
     return ipv4_send_packet(dest_ip, IPV4_PROTOCOL_UDP, sb, arn);
 }
 
-struct result udp_send_broadcast(struct netdev *dev,
-                                 u16 src_port,
-                                 u16 dest_port,
-                                 struct send_buf sb,
-                                 struct arena arn __unused)
+struct result udp_send_link(struct netdev *dev,
+                            struct mac_addr dest_mac,
+                            struct ipv4_addr src_ip,
+                            struct ipv4_addr dest_ip,
+                            u8 ttl,
+                            u16 src_port,
+                            u16 dest_port,
+                            struct send_buf sb)
 {
     assert(dev);
 
@@ -168,12 +216,11 @@ struct result udp_send_broadcast(struct netdev *dev,
     if (res.is_error)
         return res;
 
-    res = ipv4_prepend_header(IPV4_ADDR_ANY, ipv4_addr_new(255, 255, 255, 255),
-                              IPV4_PROTOCOL_UDP, 64, 0, &sb);
+    res = ipv4_prepend_header(src_ip, dest_ip, IPV4_PROTOCOL_UDP, ttl, 0, &sb);
     if (res.is_error)
         return res;
 
-    return netdev_send(MAC_ADDR_BROADCAST, dev, NETDEV_PROTO_IPV4, sb);
+    return netdev_send(dest_mac, dev, NETDEV_PROTO_IPV4, sb);
 }
 
 /* Self-tests */

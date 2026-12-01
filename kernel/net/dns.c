@@ -95,45 +95,6 @@ sz dns_build_query(struct str hostname, u16 tx_id, u8 *out, sz out_cap)
     return w;
 }
 
-/* dns_parse_response
- *
- * Skip a DNS name (handles compression pointers).
- *
- * Returns bytes consumed from the current position, or 0 on error.
- */
-static sz dns_skip_name(const u8 *pkt, sz pkt_len, sz off)
-{
-    sz orig = off;
-    bool jumped = false;
-    sz jump_return = 0;
-    i32 max_jumps = 16; /* prevent infinite loops from cyclic pointers */
-
-    while (off < pkt_len) {
-        u8 b = pkt[off];
-        if (b == 0) {
-            if (!jumped)
-                return off - orig + 1;
-            return jump_return - orig;
-        }
-        if ((b & 0xC0) == 0xC0) {
-            /* Compression pointer */
-            if (off + 1 >= pkt_len)
-                return 0;
-            if (--max_jumps <= 0)
-                return 0; /* cycle detected */
-            if (!jumped)
-                jump_return = off + 2;
-            jumped = true;
-            off = (sz) (((b & 0x3F) << 8) | pkt[off + 1]);
-            continue;
-        }
-        if (b & 0xC0)
-            return 0; /* reserved label type */
-        off += 1 + b;
-    }
-    return 0; /* truncated */
-}
-
 struct result dns_parse_response(const u8 *data,
                                  sz len,
                                  u16 expected_tx_id,
@@ -162,7 +123,7 @@ struct result dns_parse_response(const u8 *data,
     /* Skip question section */
     sz off = 12;
     for (u16 q = 0; q < qdcount; q++) {
-        sz n = dns_skip_name(data, len, off);
+        sz n = dns_skip_name(data, len, off, true);
         if (n == 0)
             return result_error(EINVAL);
         off += n;
@@ -173,7 +134,7 @@ struct result dns_parse_response(const u8 *data,
 
     /* Walk answer section, find first A record */
     for (u16 a = 0; a < ancount; a++) {
-        sz n = dns_skip_name(data, len, off);
+        sz n = dns_skip_name(data, len, off, true);
         if (n == 0)
             return result_error(EINVAL);
         off += n;

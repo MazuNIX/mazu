@@ -34,15 +34,11 @@ struct mq_msg {
     bool in_use;
 };
 
-struct proc; /* forward declaration */
-
 struct mqueue {
     spinlock_t lock;
     struct list_head msgs;       /* sorted by priority (highest first) */
     struct list_head send_waitq; /* tasks blocked on full queue */
     struct list_head recv_waitq; /* tasks blocked on empty queue */
-    struct proc *owner;
-    u32 owner_gen;
     u32 generation; /* increments each open to reject stale users */
     u32 msg_count;
     u32 max_msgs;
@@ -52,10 +48,7 @@ struct mqueue {
 };
 
 /* Open/create a message queue.  Returns handle >= 0 or -errno. */
-i32 mqueue_open(struct proc *owner, u32 max_msgs, sz max_msg_size);
-
-/* Check if the caller owns this handle. */
-bool mqueue_check_owner(i32 handle, struct proc *caller);
+i32 mqueue_open(u32 max_msgs, sz max_msg_size);
 
 /* Close and release a message queue handle. Always tears the queue down, waking
  * any blocked senders/receivers with -EBADF. The caller must hold the only

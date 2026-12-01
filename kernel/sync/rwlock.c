@@ -13,7 +13,6 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/eventlog.h>
-#include <mazu/ipi.h> /* needed by tests-common.h selftest helpers */
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include "../lockdep.h"
@@ -44,8 +43,7 @@ static void rw_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     if (ctx->timeout_callout)
         callout_cancel_sync(ctx->timeout_callout);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->rw->lock, LOCK_LEVEL_WAITQ);
     if (ctx->waiter->node.next != &ctx->waiter->node) {
         list_del_init(&ctx->waiter->node);
         ctx->waiter->destroyed = true;
@@ -56,8 +54,7 @@ static void rw_wait_cleanup(struct sched_task *task, void *ctx_ptr)
         if (ctx->rw->reader_count >= 0)
             wake_readers_locked(ctx->rw);
     }
-    spin_unlock_irqrestore(&ctx->rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->rw->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* sched_cancel_blocked ran rw_wait_cleanup, which unlinked the waiter. The wait
@@ -143,14 +140,12 @@ static bool wake_writer_locked(struct rwlock *rw)
 i32 rwlock_rdlock_interruptible(struct rwlock *rw)
 {
     DEBUG_ASSERT(!in_interrupt_context());
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
 
     /* Grant immediately if no writer holds and no writer is pending. */
     if (rw->reader_count >= 0 && !rw->writer_pending) {
         rw->reader_count++;
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
@@ -181,62 +176,47 @@ i32 rwlock_rdlock_interruptible(struct rwlock *rw)
             sched_clear_block_cleanup(w.task);
             if (w.task->state == TD_STATE_BLOCKED)
                 sched_set_task_state(w.task, TD_STATE_RUNNING);
-            spin_unlock_irqrestore(&rw->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
             return abort;
         }
         if (w.destroyed) {
             rw_requeue_locked(rw, &w, &cleanup);
             continue;
         }
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         sched_yield_trap();
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&rw->lock);
+        flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     }
 
     list_del_init(&w.node);
     sched_clear_block_cleanup(w.task);
     if (w.task->state == TD_STATE_BLOCKED)
         sched_set_task_state(w.task, TD_STATE_RUNNING);
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
-}
-
-void rwlock_rdlock(struct rwlock *rw)
-{
-    i32 rc = rwlock_rdlock_interruptible(rw);
-    ALWAYS_ASSERT(rc == 0);
 }
 
 i32 rwlock_tryrdlock(struct rwlock *rw)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     if (rw->reader_count >= 0 && !rw->writer_pending) {
         rw->reader_count++;
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     return -(i32) EBUSY;
 }
 
 i32 rwlock_wrlock_interruptible(struct rwlock *rw)
 {
     DEBUG_ASSERT(!in_interrupt_context());
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
 
     if (rw->reader_count == 0) {
         rw->reader_count = -1;
         rw->writer_owner = sched_current_task();
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
@@ -273,56 +253,42 @@ i32 rwlock_wrlock_interruptible(struct rwlock *rw)
             sched_clear_block_cleanup(w.task);
             if (w.task->state == TD_STATE_BLOCKED)
                 sched_set_task_state(w.task, TD_STATE_RUNNING);
-            spin_unlock_irqrestore(&rw->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
             return abort;
         }
         if (w.destroyed) {
             rw_requeue_locked(rw, &w, &cleanup);
             continue;
         }
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         sched_yield_trap();
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&rw->lock);
+        flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     }
 
     list_del_init(&w.node);
     sched_clear_block_cleanup(w.task);
     if (w.task->state == TD_STATE_BLOCKED)
         sched_set_task_state(w.task, TD_STATE_RUNNING);
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
-}
-
-void rwlock_wrlock(struct rwlock *rw)
-{
-    i32 rc = rwlock_wrlock_interruptible(rw);
-    ALWAYS_ASSERT(rc == 0);
 }
 
 i32 rwlock_trywrlock(struct rwlock *rw)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     if (rw->reader_count == 0) {
         rw->reader_count = -1;
         rw->writer_owner = sched_current_task();
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     return -(i32) EBUSY;
 }
 
 void rwlock_unlock(struct rwlock *rw)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
 
     if (rw->reader_count == -1) {
         /* Writer unlock — verify ownership in debug builds. */
@@ -345,8 +311,7 @@ void rwlock_unlock(struct rwlock *rw)
         }
     }
 
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* Timed variants use a callout to wake the waiter on expiry. */
@@ -360,8 +325,7 @@ struct rw_timeout_ctx {
 static void rw_timeout_fn(void *arg)
 {
     struct rw_timeout_ctx *ctx = arg;
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->rw->lock, LOCK_LEVEL_WAITQ);
 
     if (ctx->waiter->node.next != &ctx->waiter->node && !ctx->waiter->granted &&
         ctx->waiter->task->state != TD_STATE_TERMINATING) {
@@ -380,20 +344,17 @@ static void rw_timeout_fn(void *arg)
         sched_wake_ready(ctx->waiter->task);
     }
 
-    spin_unlock_irqrestore(&ctx->rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->rw->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i32 rwlock_timedrdlock(struct rwlock *rw, struct time_ms timeout)
 {
     DEBUG_ASSERT(!in_interrupt_context());
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
 
     if (rw->reader_count >= 0 && !rw->writer_pending) {
         rw->reader_count++;
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
@@ -447,11 +408,9 @@ i32 rwlock_timedrdlock(struct rwlock *rw, struct time_ms timeout)
                 callout_set_ticks(&tmo, deadline - now, rw_timeout_fn, &tctx);
             continue;
         }
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         sched_yield_trap();
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&rw->lock);
+        flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     }
 
     list_del_init(&w.node);
@@ -460,8 +419,7 @@ i32 rwlock_timedrdlock(struct rwlock *rw, struct time_ms timeout)
         sched_set_task_state(w.task, TD_STATE_RUNNING);
 
     bool got = w.granted;
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     callout_cancel_sync(&tmo);
 
     /* Grant takes priority over interruption: if the lock was granted between
@@ -477,14 +435,12 @@ i32 rwlock_timedrdlock(struct rwlock *rw, struct time_ms timeout)
 i32 rwlock_timedwrlock(struct rwlock *rw, struct time_ms timeout)
 {
     DEBUG_ASSERT(!in_interrupt_context());
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
 
     if (rw->reader_count == 0) {
         rw->reader_count = -1;
         rw->writer_owner = sched_current_task();
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
@@ -539,11 +495,9 @@ i32 rwlock_timedwrlock(struct rwlock *rw, struct time_ms timeout)
                 callout_set_ticks(&tmo, deadline - now, rw_timeout_fn, &tctx);
             continue;
         }
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         sched_yield_trap();
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&rw->lock);
+        flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     }
 
     list_del_init(&w.node);
@@ -557,8 +511,7 @@ i32 rwlock_timedwrlock(struct rwlock *rw, struct time_ms timeout)
         if (rw->reader_count >= 0)
             wake_readers_locked(rw);
     }
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     callout_cancel_sync(&tmo);
     if (got)
         return 0;
@@ -569,17 +522,14 @@ i32 rwlock_timedwrlock(struct rwlock *rw, struct time_ms timeout)
 
 i32 rwlock_destroy(struct rwlock *rw)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&rw->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&rw->lock, LOCK_LEVEL_WAITQ);
     if (rw->reader_count != 0 || !list_empty(&rw->reader_waitq) ||
         !list_empty(&rw->writer_waitq)) {
-        spin_unlock_irqrestore(&rw->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EBUSY;
     }
     rw->in_use = false;
-    spin_unlock_irqrestore(&rw->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&rw->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
 }
 

@@ -153,6 +153,7 @@ static struct result_sz netfs_tcp_stats_read(struct byte_buf *buf, sz off)
     struct str_buf sb = str_buf_new(tmp, 0, sizeof(tmp));
 
     struct tcp_stats st = tcp_stats_get();
+    fmt_append_kv_u64(&sb, STR("uptime_ms"), st.uptime.ms);
     fmt_append_kv_u64(&sb, STR("connections"), (u64) st.n_connections);
     fmt_append_kv_u64(&sb, STR("bytes_tx"), (u64) st.bytes_tx);
     fmt_append_kv_u64(&sb, STR("bytes_rx"), (u64) st.bytes_rx);
@@ -283,6 +284,5 @@ struct vfs_ops netfs_vfs_ops(void)
         .create = vfs_readonly_mutation,
         .unlink = vfs_readonly_mutation,
         .mkdir = vfs_readonly_mutation,
-        .rmdir = vfs_readonly_mutation,
     };
 }

@@ -42,8 +42,7 @@ static void sem_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     if (ctx->timeout_callout)
         callout_cancel_sync(ctx->timeout_callout);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->sem->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->sem->lock, LOCK_LEVEL_WAITQ);
     if (ctx->waiter->node.next != &ctx->waiter->node) {
         /* Still queued: sem_post hasn't reached us yet. The blocking path never
          * decremented count, so just unlink without restoring.
@@ -52,7 +51,7 @@ static void sem_wait_cleanup(struct sched_task *task, void *ctx_ptr)
         ctx->waiter->destroyed = true;
     } else if (ctx->waiter->granted) {
         /* Already dequeued by sem_post direct handoff: the token was consumed
-         * (count stayed at 0) but we'll never resume sem_wait to use it. Hand
+         * (count stayed at 0) but the waiter will never return to use it. Hand
          * it to the next queued waiter if any, otherwise restore count. Find
          * the first non-terminating waiter to hand the token to. Skip any
          * waiters that are already dying — waking them would revive a task that
@@ -78,8 +77,7 @@ static void sem_wait_cleanup(struct sched_task *task, void *ctx_ptr)
             ctx->sem->count++;
         }
     }
-    spin_unlock_irqrestore(&ctx->sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->sem->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* sched_cancel_blocked ran sem_wait_cleanup, which unlinked the waiter. The
@@ -109,71 +107,20 @@ void sem_init(struct semaphore *sem, i32 initial_count)
     list_init(&sem->waiters);
 }
 
-void sem_wait(struct semaphore *sem)
-{
-    DEBUG_ASSERT(!in_interrupt_context());
-
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&sem->lock);
-
-    if (sem->count > 0) {
-        sem->count--;
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
-        return;
-    }
-
-    /* No tokens available: block. */
-    struct sem_waiter w = {
-        .task = sched_current_task(),
-        .granted = false,
-    };
-    struct sem_cleanup_ctx cleanup = {
-        .sem = sem,
-        .waiter = &w,
-        .timeout_callout = NULL,
-    };
-    list_init(&w.node);
-
-    list_add_tail(&sem->waiters, &w.node);
-    sched_set_task_state(w.task, TD_STATE_SEM_WAIT);
-    sched_set_block_cleanup(w.task, sem_wait_cleanup, &cleanup);
-    while (!w.granted) {
-        if (w.destroyed) {
-            sem_requeue_locked(sem, &w, &cleanup);
-            continue;
-        }
-        sched_waiter_reblock(w.task, TD_STATE_SEM_WAIT);
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
-
-        sched_yield_trap();
-
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&sem->lock);
-    }
-
-    /* Remove from the wait list if a wake-before-yield race left us linked. */
-    list_del_init(&w.node);
-    sched_clear_block_cleanup(w.task);
-    if (w.task->state == TD_STATE_SEM_WAIT)
-        sched_set_task_state(w.task, TD_STATE_RUNNING);
-    spin_unlock_irqrestore(&sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
-}
-
-/* Like sem_wait, but returns -EINTR if a signal becomes pending. */
+/* Take a token, blocking until one is posted.
+ *
+ * Returns 0, or a negative code if the wait is aborted first, such as -EINTR
+ * for a pending signal or -ECANCELED for a pending cancellation.
+ */
 i32 sem_wait_interruptible(struct semaphore *sem)
 {
     DEBUG_ASSERT(!in_interrupt_context());
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&sem->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&sem->lock, LOCK_LEVEL_WAITQ);
 
     if (sem->count > 0) {
         sem->count--;
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
@@ -203,59 +150,50 @@ i32 sem_wait_interruptible(struct semaphore *sem)
             sched_clear_block_cleanup(w.task);
             if (w.task->state == TD_STATE_SEM_WAIT)
                 sched_set_task_state(w.task, TD_STATE_RUNNING);
-            spin_unlock_irqrestore(&sem->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
             return abort;
         }
         if (w.destroyed) {
             sem_requeue_locked(sem, &w, &cleanup);
             continue;
         }
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
 
         sched_yield_trap();
 
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&sem->lock);
+        flags = lockdep_spin_lock_irqsave(&sem->lock, LOCK_LEVEL_WAITQ);
     }
 
     list_del_init(&w.node);
     sched_clear_block_cleanup(w.task);
     if (w.task->state == TD_STATE_SEM_WAIT)
         sched_set_task_state(w.task, TD_STATE_RUNNING);
-    spin_unlock_irqrestore(&sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
 }
 
 i32 sem_trywait(struct semaphore *sem)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&sem->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&sem->lock, LOCK_LEVEL_WAITQ);
 
     if (sem->count > 0) {
         sem->count--;
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
-    spin_unlock_irqrestore(&sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
     return -(i32) EAGAIN;
 }
 
 void sem_post(struct semaphore *sem)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&sem->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&sem->lock, LOCK_LEVEL_WAITQ);
 
     if (list_empty(&sem->waiters)) {
         /* No waiters: increment counter. */
         sem->count++;
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
         return;
     }
 
@@ -267,8 +205,7 @@ void sem_post(struct semaphore *sem)
 
     sched_wake_ready(w->task);
 
-    spin_unlock_irqrestore(&sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* Timeout callback for sem_timedwait. Runs in ISR context. Wakes the waiting
@@ -283,8 +220,7 @@ struct sem_timeout_ctx {
 static void sem_timeout_fn(void *arg)
 {
     struct sem_timeout_ctx *ctx = arg;
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->sem->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->sem->lock, LOCK_LEVEL_WAITQ);
 
     /* Only act if the waiter is still queued and the task is not dying. */
     if (ctx->waiter->node.next != &ctx->waiter->node && !ctx->waiter->granted &&
@@ -294,21 +230,18 @@ static void sem_timeout_fn(void *arg)
         sched_wake_ready(ctx->waiter->task);
     }
 
-    spin_unlock_irqrestore(&ctx->sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->sem->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i32 sem_timedwait(struct semaphore *sem, struct time_ms timeout)
 {
     DEBUG_ASSERT(!in_interrupt_context());
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&sem->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&sem->lock, LOCK_LEVEL_WAITQ);
 
     if (sem->count > 0) {
         sem->count--;
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
         return 0;
     }
 
@@ -361,13 +294,11 @@ i32 sem_timedwait(struct semaphore *sem, struct time_ms timeout)
                 callout_set_ticks(&tmo, deadline - now, sem_timeout_fn, &tctx);
             continue;
         }
-        spin_unlock_irqrestore(&sem->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
 
         sched_yield_trap();
 
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&sem->lock);
+        flags = lockdep_spin_lock_irqsave(&sem->lock, LOCK_LEVEL_WAITQ);
     }
 
     /* Remove from wait list while still under sem->lock. */
@@ -377,8 +308,7 @@ i32 sem_timedwait(struct semaphore *sem, struct time_ms timeout)
         sched_set_task_state(w.task, TD_STATE_RUNNING);
 
     bool got_token = w.granted;
-    spin_unlock_irqrestore(&sem->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&sem->lock, LOCK_LEVEL_WAITQ, flags);
 
     /* Synchronous cancel after dropping sem->lock to avoid deadlock (the
      * callback acquires sem->lock). This ensures the ISR callback has fully

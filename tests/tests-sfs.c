@@ -4,6 +4,39 @@
 #include "tests-common.h"
 #include "tests-mock-blkdev.h"
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static struct result sfs_fsck(struct sfs *fs)
+{
+    assert(fs);
+    struct bcache *cache = fs->cache;
+    struct sfs_super *super = &fs->super;
+
+    /* Verify every non-free dirent's sectors are marked allocated. */
+    for (u32 i = 0; i < super->n_dirents; i++) {
+        struct buf *b;
+        struct sfs_dirent *d = sfs_read_dirent(cache, super, i, &b);
+        if (!d)
+            continue;
+        if (d->type == SFS_TYPE_FILE && d->size > 0) {
+            u32 nsectors =
+                (d->size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE;
+            for (u32 s = d->start_sector; s < d->start_sector + nsectors; s++) {
+                if (!bitmap_get(cache, super, s)) {
+                    bcache_release(b);
+                    pr_warn(STR("sfs: fsck: dirent %u sector %u not "
+                                "allocated\n"),
+                            i, s);
+                    return result_error(EIO);
+                }
+            }
+        }
+        bcache_release(b);
+    }
+
+    return result_ok();
+}
+
 /* Common setup: reset mock, init bcache, format, mount. Declares: struct bcache
  * bc, struct sfs *fs, struct vfs_ops ops.
  * Returns 1 on any init failure.
@@ -81,7 +114,7 @@ static i32 selftest_sfs_unlink(void)
 }
 DEFINE_SELFTEST(sfs_unlink, selftest_sfs_unlink);
 
-static i32 selftest_sfs_mkdir_rmdir(void)
+static i32 selftest_sfs_mkdir(void)
 {
     SFS_TEST_SETUP();
 
@@ -91,14 +124,9 @@ static i32 selftest_sfs_mkdir_rmdir(void)
     SELFTEST_ASSERT(!st.is_error, 2);
     SELFTEST_ASSERT(result_vfs_stat_checked(st).type == VFS_TYPE_DIR, 3);
 
-    SELFTEST_ASSERT(!ops.rmdir(fs, STR("subdir")).is_error, 4);
-
-    st = ops.stat(fs, STR("subdir"));
-    SELFTEST_ASSERT(st.is_error, 5);
-
     return 0;
 }
-DEFINE_SELFTEST(sfs_mkdir_rmdir, selftest_sfs_mkdir_rmdir);
+DEFINE_SELFTEST(sfs_mkdir, selftest_sfs_mkdir);
 
 static i32 selftest_sfs_fsck(void)
 {
@@ -118,7 +146,7 @@ static i32 selftest_sfs_fsck(void)
 }
 DEFINE_SELFTEST(sfs_fsck, selftest_sfs_fsck);
 
-/* F4: a write whose range is invalid (negative offset, overflowing, past the
+/* A write whose range is invalid (negative offset, overflowing, past the
  * on-disk u32 size, or larger than the data area) must fail before it touches
  * anything: the bitmap, the directory entry and every sector stay as they were.
  * Seeking to 2^32 and writing one byte used to truncate the new size to a few

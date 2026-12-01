@@ -22,6 +22,7 @@ struct_result(ipv4_addr, struct ipv4_addr);
 struct_option(ipv4_addr, struct ipv4_addr);
 
 #define IPV4_ADDR_ANY ipv4_addr_new(0, 0, 0, 0)
+#define IPV4_ADDR_BROADCAST ipv4_addr_new(255, 255, 255, 255)
 
 /* Create a new IPv4 address from the given bytes. The first argument is the
  * first byte in the IPv4 address. This means that 'ipv4_addr_new(192, 168, 100,

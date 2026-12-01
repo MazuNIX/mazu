@@ -44,6 +44,4 @@ struct result arch_net_probe(void)
 }
 #endif
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(arch)
-#endif

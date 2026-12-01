@@ -24,12 +24,6 @@ struct shell_session {
  */
 void shell_init(void);
 
-/* Return the session with the given 'sid', or create a new one. When all slots
- * are occupied the oldest session (round-robin) is evicted and reused. Never
- * returns NULL.
- */
-struct shell_session *shell_find_or_create(u32 sid);
-
 /* Create a new session with the given 'sid' and a freshly generated random
  * token. If all slots are occupied, the oldest (round-robin) is evicted. Never
  * returns NULL.

@@ -12,28 +12,27 @@ size.
 ## Lineage: what Mazu takes from Linux and Plan 9
 
 From Linux, Mazu borrows the patterns that keep a concurrent kernel honest:
-level-ordered init hooks (`DEFINE_INIT_HOOK` with `INIT_LEVEL_CORE` /
-`INIT_LEVEL_SUBSYS` levels, plus a DAG-based initgraph for dependency
-ordering), irqchip vtables that decouple trap dispatch from PLIC-specific
-MMIO, IRQ descriptor tables with `request_irq()` / `free_irq()` registration,
-lockdep-style lock-ordering enforcement via per-CPU `held_locks` bitmasks,
-waitqueue-based blocking with timeout callouts, and per-CPU state accessed
-through the `gp` register so that hot-path scheduler and timer code never
-touches a global lock. The synchronization primitives (PI mutexes with
-direct handover, condition variables, semaphores with FIFO direct-handover,
-futexes with CMP_REQUEUE and PI) are not simplified versions of their Linux
-counterparts; they enforce the same invariants, just without the
+a dependency-ordered init graph (`INIT_TASK` declarations with required and
+entailed stages, sorted topologically), irqchip vtables that decouple trap
+dispatch from PLIC-specific MMIO, IRQ descriptor tables with `request_irq()` /
+`free_irq()` registration, lockdep-style lock-ordering enforcement via per-CPU
+`held_locks` bitmasks, waitqueue-based blocking with timeout callouts, and
+per-CPU state accessed through the `gp` register so that hot-path scheduler and
+timer code never touches a global lock. The synchronization primitives (PI
+mutexes with direct handover, condition variables, semaphores with FIFO
+direct-handover, futexes with CMP_REQUEUE and PI) are not simplified versions of
+their Linux counterparts; they enforce the same invariants, just without the
 backward-compatibility layers.
 
 From Plan 9, Mazu borrows the idea that system state belongs in the
 filesystem namespace. Three synthetic filesystems (`/dev` with null, zero,
-console, time, sysname; `/proc` with meminfo, uptime, cpuinfo; `/net` with
-arp, iface, tcp/stats) generate their content on each read with no
-pre-computed state and no heap allocation. The VFS mount table uses
-longest-prefix matching to dispatch reads to the correct filesystem vtable.
-The result: `cat /proc/meminfo` or `cat /net/tcp/stats` works the same way
-whether called from a shell task or the REST API, with no special-purpose
-monitoring code.
+console, time, sysname; `/proc` with meminfo, uptime, cpuinfo, and sched
+when EDF is built; `/net` with arp, iface, tcp/stats) generate their
+content on each read with no pre-computed state and no heap allocation.
+The VFS mount table uses longest-prefix matching to dispatch reads to the
+correct filesystem vtable. The result: `cat /proc/meminfo` or `cat
+/net/tcp/stats` works the same way whether called from a shell task or the
+REST API, with no special-purpose monitoring code.
 
 What Mazu explicitly does not take: Linux's loadable modules, VFS page
 cache, socket layer, and process isolation model; Plan 9's network stack
@@ -64,15 +63,13 @@ enforced at runtime through lockdep assertions
 (`DEBUG_ASSERT` on every acquire and release in debug builds; zero
 cost in release).
 
-The scheduler is unconditionally preemptive: `CONFIG_SCHED_PREEMPTIVE` is
-mandatory, and the build fails if someone tries to disable it. Every trap
-exit drains `need_resched` via an atomic exchange. Priority levels
-dominate dispatch, and equal-priority peers rotate by bounded
-timer-driven quanta. EDF deadline scheduling with admission control and
-budget enforcement targets hard-deadline workloads. Mixed-criticality
-scheduling domains partition CPU time between high-criticality (control)
-and low-criticality (web/telemetry) task groups with automatic escalation
-and recovery.
+The scheduler is unconditionally preemptive: there is no option to turn
+preemption off. Every trap exit drains `need_resched` via an atomic
+exchange. Priority levels dominate dispatch, and equal-priority peers
+rotate by bounded timer-driven quanta. EDF deadline scheduling with
+admission control and budget enforcement targets hard-deadline
+workloads. Scheduling domains give a group of tasks, such as the web
+server, its own periodic CPU budget.
 
 ## Networking and real-time in the same kernel
 
@@ -135,3 +132,27 @@ use-after-free bugs while keeping the code readable enough for
 low-level maintenance. The ramfs (`kernel/fs/ramfs.c`) and the IP
 layer (`kernel/net/ip.c`) are representative examples; new code is
 expected to follow the same patterns.
+
+## APIs with no in-kernel caller
+
+These exported functions are kept on purpose although the running kernel
+never calls them:
+
+- Outbound TCP: `tcp_conn_connect` with `tcp_conn_is_connected`,
+  `tcp_conn_is_reset`, `tcp_conn_has_data`, and `tcp_conn_set_notify`
+  is the client side of the TCP API. No in-tree service originates
+  connections today.
+- Path MTU: `pmtu_lookup` reads the cache that ICMP updates; TCP does
+  not consult it yet.
+- Test support: `ipi_send_broadcast`, `sched_create_task_pinned`,
+  `proc_find`, `proc_wait_child`, `signal_queue_send`, `vfs_unmount`,
+  `klog_drain`, `klog_has_data`, `cap_fd_has_rights`,
+  `cap_fd_is_seekable`, and `cap_fd_open_flags` are used by selftests.
+- Compiler support: `memmove` and the helpers in `lib/builtins.c`, such
+  as `__bswapdi2` and `__clzdi2`, may be called by code the compiler
+  generates.
+
+The linker drops all of these from an image that does not use them. CI links an
+image with every optional feature and no selftests, and
+`.ci/check-unused.py` fails when the global functions the linker drops differ
+from this list.

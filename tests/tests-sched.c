@@ -597,6 +597,371 @@ static i32 test_quantum_rotation_fairness(void)
 }
 DEFINE_SELFTEST(quantum_rotation_fairness, test_quantum_rotation_fairness);
 
+/* A quantum callout belongs to one slice. Left armed across a switch, it fires
+ * into the next task's slice and costs that task its turn.
+ */
+static struct sched_task *quantum_stale_yielder;
+static volatile bool quantum_stale_yielding;
+static volatile bool quantum_stale_checked;
+static volatile i32 quantum_stale_rc;
+static volatile i32 quantum_stale_done;
+
+/* Switch out at once, as the yield syscall does. The caller has interrupts off:
+ * the software interrupt made pending here is taken as they come back on, ahead
+ * of a timer interrupt. sleep_ms would enable them first.
+ */
+static void quantum_stale_yield(u64 flags)
+{
+    sched_set_task_state(sched_current_task(), TD_STATE_YIELDING);
+    sched_yield_trap();
+    intr_restore(flags);
+}
+
+static void quantum_stale_yielder_cb(void *arg __unused)
+{
+    struct sched_task *self = sched_current_task();
+    u64 deadline = time_rdtime() + time_ms_to_ticks(1000);
+    u64 flags;
+    bool armed;
+
+    /* The checker shares this hart and priority, so a quantum gets armed. Leave
+     * the loop with interrupts off and time left on it, so it is still armed
+     * when the checker looks.
+     */
+    for (;;) {
+        flags = intr_disable();
+        armed = callout_pending(&self->td_quantum_callout) &&
+                self->td_quantum_callout.deadline >
+                    time_rdtime() + time_ms_to_ticks(2);
+        if (armed || time_rdtime() >= deadline)
+            break;
+        intr_restore(flags);
+    }
+    if (!armed)
+        quantum_stale_rc = 2;
+    quantum_stale_yielder = self;
+    __atomic_store_n(&quantum_stale_yielding, true, __ATOMIC_RELEASE);
+    quantum_stale_yield(flags);
+
+    /* Stay alive until the checker has looked at this task. */
+    while (!__atomic_load_n(&quantum_stale_checked, __ATOMIC_ACQUIRE))
+        quantum_stale_yield(intr_disable());
+    __atomic_fetch_add(&quantum_stale_done, 1, __ATOMIC_RELEASE);
+}
+
+static void quantum_stale_checker_cb(void *arg __unused)
+{
+    while (!__atomic_load_n(&quantum_stale_yielding, __ATOMIC_ACQUIRE))
+        quantum_stale_yield(intr_disable());
+
+    /* Both are pinned here, so the yielder is switched out right now. */
+    if (quantum_stale_yielder &&
+        callout_pending(&quantum_stale_yielder->td_quantum_callout))
+        quantum_stale_rc = 3;
+    __atomic_store_n(&quantum_stale_checked, true, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&quantum_stale_done, 1, __ATOMIC_RELEASE);
+}
+
+static i32 test_quantum_callout_ends_with_slice(void)
+{
+    quantum_stale_yielder = NULL;
+    quantum_stale_yielding = false;
+    quantum_stale_checked = false;
+    quantum_stale_rc = 0;
+    __atomic_store_n(&quantum_stale_done, 0, __ATOMIC_RELEASE);
+
+    disable_interrupts();
+    struct result a =
+        sched_create_impl(quantum_stale_yielder_cb, NULL, SCHED_PRIO_NORMAL, 0);
+    struct result b =
+        sched_create_impl(quantum_stale_checker_cb, NULL, SCHED_PRIO_NORMAL, 0);
+    /* A task created alone must not wait forever for the other. */
+    if (a.is_error)
+        __atomic_store_n(&quantum_stale_yielding, true, __ATOMIC_RELEASE);
+    if (b.is_error)
+        __atomic_store_n(&quantum_stale_checked, true, __ATOMIC_RELEASE);
+    enable_interrupts();
+    SELFTEST_ASSERT(!a.is_error && !b.is_error, 1);
+
+    SELFTEST_ASSERT(!selftest_poll_count(&quantum_stale_done, 2, 300, 10), 4);
+    return quantum_stale_rc;
+}
+DEFINE_SELFTEST(quantum_callout_ends_with_slice,
+                test_quantum_callout_ends_with_slice);
+
+/* A switch also frees the task that exited before it, which wakes its joiner. A
+ * joiner switching out at that moment must be picked again at once, ahead of a
+ * lower-priority task.
+ */
+static struct proc join_wake_proc; /* zero but for its thread_event_wq */
+static struct sched_task *volatile join_wake_dead;
+static volatile u64 join_wake_hog_loops;
+static volatile bool join_wake_stop;
+static volatile i32 join_wake_rc;
+static volatile i32 join_wake_done;
+
+static void join_wake_dead_cb(void *arg __unused)
+{
+    struct sched_task *self = sched_current_task();
+
+    /* Exit as a joinable thread does: the free then wakes the process. */
+    self->proc = &join_wake_proc;
+    self->td_join_state = TD_JOIN_JOINABLE;
+    join_wake_dead = self;
+}
+
+static void join_wake_hog_cb(void *arg __unused)
+{
+    u64 end = time_rdtime() + time_ms_to_ticks(200);
+
+    while (!__atomic_load_n(&join_wake_stop, __ATOMIC_ACQUIRE) &&
+           time_rdtime() < end)
+        join_wake_hog_loops++;
+    __atomic_fetch_add(&join_wake_done, 1, __ATOMIC_RELEASE);
+}
+
+static void join_wake_joiner_cb(void *arg)
+{
+    i32 cpu = (i32) (uptr) arg;
+    struct wait_queue_entry e = {.task = sched_current_task()};
+
+    list_init(&e.node);
+    if (sched_create_impl(join_wake_hog_cb, NULL, SCHED_PRIO_NORMAL, cpu)
+            .is_error) {
+        join_wake_rc = 2;
+        goto out;
+    }
+    for (u32 i = 0; i < 100 && !join_wake_hog_loops; i++)
+        sleep_ms(time_ms_new(1)); /* the hog runs while this task sleeps */
+    if (!join_wake_hog_loops) {
+        join_wake_rc = 3;
+        goto out;
+    }
+
+    /* The other task runs and exits during a yield. It is freed by the next
+     * switch on this hart, which has to be the one that blocks this task. When
+     * an unrelated interrupt switches first, reap it and try again.
+     */
+    struct sched_task *dead = NULL;
+    for (u32 attempt = 0; attempt < 10; attempt++) {
+        join_wake_dead = NULL;
+        if (sched_create_impl(join_wake_dead_cb, NULL, SCHED_PRIO_HIGH, cpu)
+                .is_error) {
+            join_wake_rc = 3;
+            goto out;
+        }
+        sleep_ms(time_ms_new(0));
+        disable_interrupts();
+        if (join_wake_dead && sched_deferred_free[cpu] == join_wake_dead) {
+            dead = join_wake_dead;
+            break;
+        }
+        enable_interrupts();
+        sleep_ms(time_ms_new(1)); /* it has been freed by now */
+        if (join_wake_dead)
+            sched_reap_user_thread(join_wake_dead);
+    }
+    if (!dead) {
+        join_wake_rc = 4;
+        goto out;
+    }
+    u64 loops = join_wake_hog_loops;
+    prepare_to_wait(&join_wake_proc.thread_event_wq, &e);
+    sched_yield_trap();
+    enable_interrupts();
+
+    if (join_wake_hog_loops != loops)
+        join_wake_rc = 5;
+    finish_wait(&join_wake_proc.thread_event_wq, &e);
+    sched_reap_user_thread(dead);
+out:
+    __atomic_store_n(&join_wake_stop, true, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&join_wake_done, 1, __ATOMIC_RELEASE);
+}
+
+static i32 test_exit_wake_preempts_at_switch(void)
+{
+    i32 cpu = nr_cpus_online > 1 ? 1 : 0;
+
+    init_waitqueue_head(&join_wake_proc.thread_event_wq);
+    join_wake_dead = NULL;
+    join_wake_hog_loops = 0;
+    join_wake_stop = false;
+    join_wake_rc = 0;
+    __atomic_store_n(&join_wake_done, 0, __ATOMIC_RELEASE);
+
+    SELFTEST_ASSERT(!sched_create_impl(join_wake_joiner_cb, (void *) (uptr) cpu,
+                                       SCHED_PRIO_HIGH, cpu)
+                         .is_error,
+                    1);
+
+    /* Not selftest_poll_count: its IPIs could switch the joiner's hart before
+     * the switch under test. A joiner that failed to start the hog finishes
+     * alone, with rc set.
+     */
+    for (u32 i = 0; i < 300 && join_wake_done < 2; i++)
+        sleep_ms(time_ms_new(10));
+    bool finished = __atomic_load_n(&join_wake_done, __ATOMIC_ACQUIRE) == 2;
+    SELFTEST_ASSERT(join_wake_rc == 0, join_wake_rc);
+    SELFTEST_ASSERT(finished, 6);
+    return 0;
+}
+DEFINE_SELFTEST(exit_wake_preempts_at_switch,
+                test_exit_wake_preempts_at_switch);
+
+/* A wake that outranks the running task preempts it at once, also when the task
+ * itself did the wake on its own hart: nothing else need trap for a long time.
+ */
+static volatile bool preempt_local_ran;
+static volatile i32 preempt_local_rc;
+static volatile i32 preempt_local_done;
+
+static void preempt_local_high_cb(void *arg __unused)
+{
+    __atomic_store_n(&preempt_local_ran, true, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&preempt_local_done, 1, __ATOMIC_RELEASE);
+}
+
+static void preempt_local_low_cb(void *arg __unused)
+{
+    /* Pinned to hart 0, so the new task lands on this hart. */
+    if (sched_create_impl(preempt_local_high_cb, NULL, SCHED_PRIO_HIGH, 0)
+            .is_error) {
+        preempt_local_rc = 2;
+        /* Count the task that will never run, so the test reports this rc. */
+        __atomic_fetch_add(&preempt_local_done, 1, __ATOMIC_RELEASE);
+    } else {
+        /* The software interrupt may trail by a few instructions, but not by as
+         * long as the next unrelated trap would.
+         */
+        u64 end = time_rdtime() + time_ms_to_ticks(1) / 10;
+        while (!__atomic_load_n(&preempt_local_ran, __ATOMIC_ACQUIRE) &&
+               time_rdtime() < end)
+            ;
+        if (!__atomic_load_n(&preempt_local_ran, __ATOMIC_ACQUIRE))
+            preempt_local_rc = 3;
+    }
+    __atomic_fetch_add(&preempt_local_done, 1, __ATOMIC_RELEASE);
+}
+
+static i32 test_local_wake_preempts_at_once(void)
+{
+    preempt_local_ran = false;
+    preempt_local_rc = 0;
+    __atomic_store_n(&preempt_local_done, 0, __ATOMIC_RELEASE);
+
+    SELFTEST_ASSERT(
+        !sched_create_impl(preempt_local_low_cb, NULL, SCHED_PRIO_NORMAL, 0)
+             .is_error,
+        1);
+    SELFTEST_ASSERT(!selftest_poll_count(&preempt_local_done, 2, 300, 10), 4);
+    return preempt_local_rc;
+}
+DEFINE_SELFTEST(local_wake_preempts_at_once, test_local_wake_preempts_at_once);
+
+#if CONFIG_SMP
+/* Raising a task queued on another hart tells that hart: its curthread may
+ * still name the task it is switching away from, so the setter cannot decide
+ * for it.
+ */
+static struct sched_task *volatile raise_queued_task;
+static volatile bool raise_queued_spinning;
+static volatile bool raise_queued_stop;
+static volatile i32 raise_queued_rc;
+static volatile i32 raise_queued_done;
+
+static void raise_queued_spin(volatile bool *started)
+{
+    /* Far longer than the setter takes: it passes the queued task's pointer to
+     * the scheduler, so that task must outlive the call.
+     */
+    u64 end = time_rdtime() + time_ms_to_ticks(3000);
+
+    if (started)
+        __atomic_store_n(started, true, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&raise_queued_stop, __ATOMIC_ACQUIRE) &&
+           time_rdtime() < end)
+        ;
+    __atomic_fetch_add(&raise_queued_done, 1, __ATOMIC_RELEASE);
+}
+
+static void raise_queued_low_cb(void *arg __unused)
+{
+    raise_queued_task = sched_current_task();
+    raise_queued_spin(NULL);
+}
+
+static void raise_queued_rt_cb(void *arg __unused)
+{
+    raise_queued_spin(&raise_queued_spinning);
+}
+
+static void raise_queued_setter_cb(void *arg __unused)
+{
+    if (sched_create_impl(raise_queued_low_cb, NULL, SCHED_PRIO_NORMAL, 1)
+            .is_error) {
+        raise_queued_rc = 2;
+        goto out;
+    }
+    for (u32 i = 0; i < 100 && !raise_queued_task; i++)
+        sleep_ms(time_ms_new(1));
+    if (!raise_queued_task ||
+        sched_create_impl(raise_queued_rt_cb, NULL, SCHED_PRIO_REALTIME, 1)
+            .is_error) {
+        raise_queued_rc = 6;
+        goto out;
+    }
+    for (u32 i = 0; i < 100 && !raise_queued_spinning; i++)
+        sleep_ms(time_ms_new(1));
+    if (!raise_queued_spinning) {
+        raise_queued_rc = 7;
+        goto out;
+    }
+    sleep_ms(time_ms_new(5)); /* let hart 1 settle */
+
+    /* Raised, but still below what hart 1 runs. */
+    u64 before = __atomic_load_n(&pcpu_array[1].nr_ssi, __ATOMIC_RELAXED);
+    sched_set_effective_prio(raise_queued_task, SCHED_PRIO_HIGH);
+    u64 deadline = time_rdtime() + time_ms_to_ticks(20);
+    while (__atomic_load_n(&pcpu_array[1].nr_ssi, __ATOMIC_RELAXED) == before &&
+           time_rdtime() < deadline)
+        ;
+    if (__atomic_load_n(&pcpu_array[1].nr_ssi, __ATOMIC_RELAXED) == before)
+        raise_queued_rc = 3;
+out:
+    __atomic_store_n(&raise_queued_stop, true, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&raise_queued_done, 1, __ATOMIC_RELEASE);
+}
+
+static i32 test_raise_queued_kicks_remote_hart(void)
+{
+    if (nr_cpus_online < 2)
+        return 0;
+    raise_queued_task = NULL;
+    raise_queued_spinning = false;
+    raise_queued_stop = false;
+    raise_queued_rc = 0;
+    __atomic_store_n(&raise_queued_done, 0, __ATOMIC_RELEASE);
+
+    SELFTEST_ASSERT(
+        !sched_create_impl(raise_queued_setter_cb, NULL, SCHED_PRIO_HIGH, 0)
+             .is_error,
+        1);
+
+    /* Not selftest_poll_flag: its IPIs would reach hart 1 while the setter
+     * counts them. rc is final once stop is set.
+     */
+    for (u32 i = 0; i < 300 && !raise_queued_stop; i++)
+        sleep_ms(time_ms_new(10));
+    SELFTEST_ASSERT(raise_queued_stop, 4);
+    SELFTEST_ASSERT(raise_queued_rc == 0, raise_queued_rc);
+    SELFTEST_ASSERT(!selftest_poll_count(&raise_queued_done, 3, 400, 10), 5);
+    return 0;
+}
+DEFINE_SELFTEST(raise_queued_kicks_remote_hart,
+                test_raise_queued_kicks_remote_hart);
+#endif
+
 /* Per-hart heartbeat: verify that heartbeat_stamp is updated during scheduling
  * and that sched_get_hart_watchdog reports a valid age. Also verify that a
  * healthy hart is not marked stale.
@@ -731,70 +1096,73 @@ DEFINE_SELFTEST(sched_domain_budget, test_sched_domain_budget);
  * run within a quantum of the boost, not when H gives up the hart after 500 ms,
  * and afterwards the bitmap must carry no stale bit for L's old level.
  */
-static struct pi_mutex k2_m;
-static volatile bool k2_l_locked, k2_go, k2_h_stop, k2_done, k2_setup_ok;
-static volatile u64 k2_boost_at, k2_l_resumed;
+static struct pi_mutex piboost_m;
+static volatile bool piboost_l_locked, piboost_go, piboost_h_stop, piboost_done,
+    piboost_setup_ok;
+static volatile u64 piboost_boost_at, piboost_l_resumed;
 
-static void k2_low(void *ctx __unused)
+static void piboost_low(void *ctx __unused)
 {
-    pi_mutex_lock(&k2_m);
-    __atomic_store_n(&k2_l_locked, true, __ATOMIC_RELEASE);
+    pi_mutex_lock(&piboost_m);
+    __atomic_store_n(&piboost_l_locked, true, __ATOMIC_RELEASE);
     /* Busy, not sleeping: preemption by H must leave L READY in a queue. */
-    while (!__atomic_load_n(&k2_go, __ATOMIC_ACQUIRE))
+    while (!__atomic_load_n(&piboost_go, __ATOMIC_ACQUIRE))
         ;
-    __atomic_store_n(&k2_l_resumed, time_rdtime(), __ATOMIC_RELEASE);
-    pi_mutex_unlock(&k2_m);
+    __atomic_store_n(&piboost_l_resumed, time_rdtime(), __ATOMIC_RELEASE);
+    pi_mutex_unlock(&piboost_m);
 }
 
-static void k2_high(void *ctx __unused)
+static void piboost_high(void *ctx __unused)
 {
     u64 end = time_rdtime() + time_ms_to_ticks(500);
-    while (!__atomic_load_n(&k2_h_stop, __ATOMIC_ACQUIRE) &&
+    while (!__atomic_load_n(&piboost_h_stop, __ATOMIC_ACQUIRE) &&
            time_rdtime() < end)
         ;
 }
 
-static void k2_director(void *ctx)
+static void piboost_director(void *ctx)
 {
     i32 cpu = (i32) (uptr) ctx;
-    bool ok = !sched_create_impl(k2_low, NULL, SCHED_PRIO_NORMAL, cpu).is_error;
-    for (u32 i = 0; ok && i < 200 && !k2_l_locked; i++)
+    bool ok =
+        !sched_create_impl(piboost_low, NULL, SCHED_PRIO_NORMAL, cpu).is_error;
+    for (u32 i = 0; ok && i < 200 && !piboost_l_locked; i++)
         sleep_ms(time_ms_new(1)); /* L runs while this one sleeps */
-    ok = ok && k2_l_locked &&
-         !sched_create_impl(k2_high, NULL, SCHED_PRIO_HIGH, cpu).is_error;
+    ok = ok && piboost_l_locked &&
+         !sched_create_impl(piboost_high, NULL, SCHED_PRIO_HIGH, cpu).is_error;
     sleep_ms(time_ms_new(3)); /* H preempts L, which goes READY */
 
-    __atomic_store_n(&k2_setup_ok, ok, __ATOMIC_RELEASE);
-    __atomic_store_n(&k2_boost_at, time_rdtime(), __ATOMIC_RELEASE);
-    __atomic_store_n(&k2_go, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&piboost_setup_ok, ok, __ATOMIC_RELEASE);
+    __atomic_store_n(&piboost_boost_at, time_rdtime(), __ATOMIC_RELEASE);
+    __atomic_store_n(&piboost_go, true, __ATOMIC_RELEASE);
     if (ok) {
-        pi_mutex_lock(&k2_m); /* boosts L above H */
-        pi_mutex_unlock(&k2_m);
+        pi_mutex_lock(&piboost_m); /* boosts L above H */
+        pi_mutex_unlock(&piboost_m);
     }
-    __atomic_store_n(&k2_h_stop, true, __ATOMIC_RELEASE);
-    __atomic_store_n(&k2_done, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&piboost_h_stop, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&piboost_done, true, __ATOMIC_RELEASE);
 }
 
 static i32 test_pi_boost_requeues_ready_owner(void)
 {
     i32 cpu = nr_cpus_online > 1 ? 1 : 0;
-    pi_mutex_init(&k2_m);
-    k2_l_locked = k2_go = k2_h_stop = k2_done = k2_setup_ok = false;
-    k2_l_resumed = 0;
+    pi_mutex_init(&piboost_m);
+    piboost_l_locked = piboost_go = piboost_h_stop = piboost_done =
+        piboost_setup_ok = false;
+    piboost_l_resumed = 0;
 
-    SELFTEST_ASSERT(!sched_create_impl(k2_director, (void *) (uptr) cpu,
+    SELFTEST_ASSERT(!sched_create_impl(piboost_director, (void *) (uptr) cpu,
                                        SCHED_PRIO_REALTIME, cpu)
                          .is_error,
                     1);
-    SELFTEST_ASSERT(!selftest_poll_flag(&k2_done, 300, 10), 2);
-    SELFTEST_ASSERT(k2_l_locked, 3);
+    SELFTEST_ASSERT(!selftest_poll_flag(&piboost_done, 300, 10), 2);
+    SELFTEST_ASSERT(piboost_l_locked, 3);
     /* Without H, L resumes at once and the timing check proves nothing. */
-    SELFTEST_ASSERT(__atomic_load_n(&k2_setup_ok, __ATOMIC_ACQUIRE), 7);
-    u64 resumed = __atomic_load_n(&k2_l_resumed, __ATOMIC_ACQUIRE);
+    SELFTEST_ASSERT(__atomic_load_n(&piboost_setup_ok, __ATOMIC_ACQUIRE), 7);
+    u64 resumed = __atomic_load_n(&piboost_l_resumed, __ATOMIC_ACQUIRE);
     SELFTEST_ASSERT(resumed != 0, 4);
 
     /* One 10 ms quantum, plus slack for QEMU timer jitter. */
-    u64 delay = resumed - __atomic_load_n(&k2_boost_at, __ATOMIC_ACQUIRE);
+    u64 delay = resumed - __atomic_load_n(&piboost_boost_at, __ATOMIC_ACQUIRE);
     SELFTEST_ASSERT(delay < time_ms_to_ticks(25), 5);
 
     u64 irq = intr_disable();
@@ -818,97 +1186,102 @@ DEFINE_SELFTEST(pi_boost_requeues_ready_owner,
  * another hart ever ran a task still on CPU, the shared stack would be
  * corrupted; the round counts must come out exact.
  */
-#define K1_ROUNDS 20000
+#define PINGPONG_ROUNDS 20000
 
-static struct wait_queue_head k1_wq;
-static volatile u32 k1_turn; /* 0: ping's move, 1: pong's */
-static volatile u32 k1_count[2];
-static volatile bool k1_done[2];
+static struct wait_queue_head pingpong_wq;
+static volatile u32 pingpong_turn; /* 0: ping's move, 1: pong's */
+static volatile u32 pingpong_count[2];
+static volatile bool pingpong_done[2];
 
-static void k1_player(void *ctx)
+static void pingpong_player(void *ctx)
 {
     u32 me = (u32) (uptr) ctx;
-    for (u32 r = 0; r < K1_ROUNDS; r++) {
-        wait_event(k1_wq, __atomic_load_n(&k1_turn, __ATOMIC_ACQUIRE) == me);
-        k1_count[me]++;
-        __atomic_store_n(&k1_turn, 1 - me, __ATOMIC_RELEASE);
-        wake_up(&k1_wq, 0);
+    for (u32 r = 0; r < PINGPONG_ROUNDS; r++) {
+        wait_event(pingpong_wq,
+                   __atomic_load_n(&pingpong_turn, __ATOMIC_ACQUIRE) == me);
+        pingpong_count[me]++;
+        __atomic_store_n(&pingpong_turn, 1 - me, __ATOMIC_RELEASE);
+        wake_up(&pingpong_wq, 0);
     }
-    __atomic_store_n(&k1_done[me], true, __ATOMIC_RELEASE);
+    __atomic_store_n(&pingpong_done[me], true, __ATOMIC_RELEASE);
 }
 
 static i32 test_sched_wake_before_yield(void)
 {
-    init_waitqueue_head(&k1_wq);
-    k1_turn = 0;
-    k1_count[0] = k1_count[1] = 0;
-    k1_done[0] = k1_done[1] = false;
+    init_waitqueue_head(&pingpong_wq);
+    pingpong_turn = 0;
+    pingpong_count[0] = pingpong_count[1] = 0;
+    pingpong_done[0] = pingpong_done[1] = false;
     for (u32 i = 0; i < 2; i++)
-        SELFTEST_ASSERT(!sched_create_impl(k1_player, (void *) (uptr) i,
+        SELFTEST_ASSERT(!sched_create_impl(pingpong_player, (void *) (uptr) i,
                                            SCHED_PRIO_NORMAL, -1)
                              .is_error,
                         1);
-    SELFTEST_ASSERT(!selftest_poll_flag(&k1_done[0], 3000, 10), 2);
-    SELFTEST_ASSERT(!selftest_poll_flag(&k1_done[1], 3000, 10), 3);
-    SELFTEST_ASSERT(k1_count[0] == K1_ROUNDS && k1_count[1] == K1_ROUNDS, 4);
+    SELFTEST_ASSERT(!selftest_poll_flag(&pingpong_done[0], 3000, 10), 2);
+    SELFTEST_ASSERT(!selftest_poll_flag(&pingpong_done[1], 3000, 10), 3);
+    SELFTEST_ASSERT(pingpong_count[0] == PINGPONG_ROUNDS &&
+                        pingpong_count[1] == PINGPONG_ROUNDS,
+                    4);
     return 0;
 }
 DEFINE_SELFTEST(sched_wake_before_yield, test_sched_wake_before_yield);
 
-/* K3: a timer callback that wakes a sleeping task must not wait for that task's
+/* A timer callback that wakes a sleeping task must not wait for that task's
  * sleep callout when the callout sits later in the same batch on the same hart.
  * The test arms a waker callout due now and the sleeper's own callout due one
  * tick later on this hart, then runs the batch itself with interrupts off: the
  * waker reaches sched_wake_sleeping while the sleep callout is already counted
  * as running behind it.
  */
-#define K3_ROUNDS 20
+#define BATCHWAKE_ROUNDS 20
 
-static struct sched_task *volatile k3_sleeper;
-static volatile i32 k3_wakes;
+static struct sched_task *volatile batchwake_sleeper;
+static volatile i32 batchwake_wakes;
 
-static void k3_sleeper_fn(void *ctx __unused)
+static void batchwake_sleeper_fn(void *ctx __unused)
 {
-    k3_sleeper = get_curthread();
-    for (i32 r = 0; r < K3_ROUNDS; r++) {
+    batchwake_sleeper = get_curthread();
+    for (i32 r = 0; r < BATCHWAKE_ROUNDS; r++) {
         sleep_ms(time_ms_new(60000));
-        __atomic_add_fetch(&k3_wakes, 1, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&batchwake_wakes, 1, __ATOMIC_RELEASE);
     }
 }
 
-static volatile bool k3_same_batch;
+static volatile bool batchwake_same_batch;
 
-static void k3_wake_cb(void *arg)
+static void batchwake_wake_cb(void *arg)
 {
     struct sched_task *td = arg;
     /* Running before its callback has run: collected into this batch. */
-    k3_same_batch =
+    batchwake_same_batch =
         __atomic_load_n(&td->td_sleep_callout.running, __ATOMIC_ACQUIRE) != 0;
     sched_wake_sleeping(td);
 }
 
-static bool k3_sleeper_parked(struct sched_task *td, i32 wakes)
+static bool batchwake_sleeper_parked(struct sched_task *td, i32 wakes)
 {
-    return __atomic_load_n(&k3_wakes, __ATOMIC_ACQUIRE) == wakes &&
+    return __atomic_load_n(&batchwake_wakes, __ATOMIC_ACQUIRE) == wakes &&
            __atomic_load_n(&td->state, __ATOMIC_ACQUIRE) == TD_STATE_SLEEPING &&
            callout_pending(&td->td_sleep_callout);
 }
 
 static i32 test_sched_wake_sleeping_same_batch(void)
 {
-    k3_sleeper = NULL;
-    k3_wakes = 0;
+    batchwake_sleeper = NULL;
+    batchwake_wakes = 0;
     SELFTEST_ASSERT(
-        !sched_create_impl(k3_sleeper_fn, NULL, SCHED_PRIO_NORMAL, -1).is_error,
+        !sched_create_impl(batchwake_sleeper_fn, NULL, SCHED_PRIO_NORMAL, -1)
+             .is_error,
         1);
 
-    for (i32 r = 0; r < K3_ROUNDS; r++) {
+    for (i32 r = 0; r < BATCHWAKE_ROUNDS; r++) {
         i32 waited = 0;
-        while (!k3_sleeper || !k3_sleeper_parked(k3_sleeper, r)) {
+        while (!batchwake_sleeper ||
+               !batchwake_sleeper_parked(batchwake_sleeper, r)) {
             SELFTEST_ASSERT(waited++ < 3000, 2);
             sleep_ms(time_ms_new(1));
         }
-        struct sched_task *td = k3_sleeper;
+        struct sched_task *td = batchwake_sleeper;
 
         struct callout waker;
         callout_init(&waker);
@@ -918,12 +1291,12 @@ static i32 test_sched_wake_sleeping_same_batch(void)
          * one batch rather than behind a full one.
          */
         callout_process();
-        k3_same_batch = false;
+        batchwake_same_batch = false;
 
         /* Re-arm the sleep callout under sched_lock, as sleep_ms does. */
         spin_lock(&sched_lock);
         callout_cancel(&td->td_sleep_callout);
-        callout_set_ticks(&waker, 0, k3_wake_cb, td);
+        callout_set_ticks(&waker, 0, batchwake_wake_cb, td);
         callout_set_ticks(&td->td_sleep_callout, 1, sleep_callout_cb, td);
         u64 due = td->td_sleep_callout.deadline;
         spin_unlock(&sched_lock);
@@ -933,9 +1306,9 @@ static i32 test_sched_wake_sleeping_same_batch(void)
         intr_restore(flags);
 
         SELFTEST_ASSERT(!callout_pending(&waker), 3);
-        SELFTEST_ASSERT(k3_same_batch, 5);
+        SELFTEST_ASSERT(batchwake_same_batch, 5);
         waited = 0;
-        while (__atomic_load_n(&k3_wakes, __ATOMIC_ACQUIRE) <= r) {
+        while (__atomic_load_n(&batchwake_wakes, __ATOMIC_ACQUIRE) <= r) {
             SELFTEST_ASSERT(waited++ < 3000, 4);
             sleep_ms(time_ms_new(1));
         }

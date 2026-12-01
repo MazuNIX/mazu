@@ -12,6 +12,12 @@
  * success. Storage lives entirely inside the caller-provided pthread_attr_t;
  * nothing here performs a syscall and nothing here allocates.
  *
+ * This header belongs to user space, not to the kernel's include/mazu API: from
+ * the kernel it takes only the types in <mazu/base.h> and the shared constants
+ * in <mazu/abi.h>, some of which need the generated config.h that the build
+ * force-includes. No user C runtime exists yet, so its only consumer is the
+ * PSE51 selftest.
+ *
  * The wider pthread synchronization surface has not landed yet. When
  * pthread_{mutex,cond}_* wrappers are added, they should target the futex PI
  * ABI (FUTEX_LOCK_PI, FUTEX_UNLOCK_PI, FUTEX_CMP_REQUEUE_PI) so user space
@@ -34,14 +40,11 @@
  *   shim that exposes the size_t form converts at the boundary.
  */
 
-#ifndef MAZU_PTHREAD_H
-#define MAZU_PTHREAD_H
+#ifndef MAZU_USER_PTHREAD_H
+#define MAZU_USER_PTHREAD_H
 
+#include <mazu/abi.h>
 #include <mazu/base.h>
-#include <mazu/errordef.h>
-#include <mazu/sched.h>
-#include <mazu/syscall.h>
-#include <mazu/uaccess.h>
 
 /* Detach state. POSIX defaults to JOINABLE. */
 #define PTHREAD_CREATE_JOINABLE 0
@@ -523,4 +526,4 @@ static inline i32 pthread_barrierattr_getpshared(
     return 0;
 }
 
-#endif /* MAZU_PTHREAD_H */
+#endif /* MAZU_USER_PTHREAD_H */

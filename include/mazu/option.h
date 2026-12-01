@@ -44,5 +44,6 @@
 struct_option(sz, sz);
 struct_option(byte_array, struct byte_array);
 struct_option(u16, u16);
+struct_option(u64, u64);
 
 #endif /* MAZU_OPTION_H */

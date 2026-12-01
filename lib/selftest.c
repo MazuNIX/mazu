@@ -10,7 +10,9 @@
 #if CONFIG_SEMIHOSTING
 
 #include <mazu/base.h>
+#include <mazu/critical.h>
 #include <mazu/errordef.h>
+#include <mazu/pcpu.h>
 #include <mazu/print.h>
 #include <mazu/selftest.h>
 #include <mazu/string.h>
@@ -63,6 +65,24 @@ i32 run_selftests(void)
         print_test_line(p, name_len, index, n_total, 40);
 
         i32 rc = t->test_fn();
+#if __DEBUG__ > 0
+        /* The runner holds no lock, and a hart's held bits belong to its
+         * current task, so a bit still set on this hart was taken without being
+         * released. Fail the test that just ran, not a later one. A bit left on
+         * another hart is not seen here.
+         */
+        u64 irq = intr_disable();
+        struct pcpu *pc = get_pcpu();
+        u16 leaked = pc->held_locks;
+        pc->held_locks = 0;
+        intr_restore(irq);
+        if (leaked != 0) {
+            sb = str_buf_new(buf, 0, sizeof(buf));
+            print_fmt(sb, STR("[lockdep leak held=0x%hx] "), (u32) leaked);
+            if (rc == 0)
+                rc = -1;
+        }
+#endif
         if (rc == 0) {
             n_pass++;
             print_str(STR("[ OK ]\n"));

@@ -26,7 +26,10 @@ else
 PERF_FLAGS := -ggdb
 endif
 
-CFLAGS := $(PERF_FLAGS) $(ARCH_CFLAGS) $(CFLAGS_BASE)
+# One section per function and object, so the linker can drop whatever nothing
+# references (--gc-sections below).
+CFLAGS := $(PERF_FLAGS) $(ARCH_CFLAGS) $(CFLAGS_BASE) \
+          -ffunction-sections -fdata-sections
 
 # Stack-protector (CONFIG_STACK_PROTECTOR=y)
 ifneq ($(filter y,$(CONFIG_STACK_PROTECTOR)),)
@@ -40,6 +43,15 @@ endif
 
 # Linker
 LIBGCC = $(shell $(CC) $(ARCH_CFLAGS) --print-libgcc-file-name)
-ARCH_LDFLAGS := -m elf64lriscv --no-relax -T arch/$(ARCH)/kernel.ld
+# The kernel links at the configured base address, and kernel.ld checks that the
+# image ends below the dynamic region. Kconfig accepts a hex value typed without
+# 0x, and config.h gets the prefix added, but .config keeps the value as typed
+# and ld would read it as decimal.
+kconfig_hex = 0x$(patsubst 0x%,%,$(patsubst 0X%,%,$(1)))
+LDSCRIPT := arch/$(ARCH)/kernel.ld
+ARCH_LDFLAGS := -m elf64lriscv --no-relax -T $(LDSCRIPT) \
+                --defsym=KERN_BASE_PADDR=$(call kconfig_hex,$(CONFIG_KERN_BASE_PADDR)) \
+                --defsym=KERN_DYN_PADDR=$(call kconfig_hex,$(CONFIG_KERN_DYN_PADDR)) \
+                --gc-sections
 
 endif # _MK_TOOLCHAIN_INCLUDED

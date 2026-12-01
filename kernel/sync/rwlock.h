@@ -30,16 +30,21 @@ struct rwlock {
 
 void rwlock_init(struct rwlock *rw);
 
-/* Acquire shared read lock.  Blocks if a writer holds or is waiting. */
-void rwlock_rdlock(struct rwlock *rw);
+/* Take a shared read lock, blocking while a writer holds or awaits the lock.
+ *
+ * Returns 0, or a negative code if the wait is aborted first, such as -EINTR
+ * for a pending signal or -ECANCELED for a pending cancellation.
+ */
 i32 rwlock_rdlock_interruptible(struct rwlock *rw);
 
 /* Try shared read lock.  Returns 0 on success, -EBUSY if would block. */
 i32 rwlock_tryrdlock(struct rwlock *rw);
 
-/* Acquire exclusive write lock. Blocks until all readers and writers release.
+/* Take the exclusive write lock, blocking until all readers and writers release
+ * it.
+ *
+ * Returns like rwlock_rdlock_interruptible.
  */
-void rwlock_wrlock(struct rwlock *rw);
 i32 rwlock_wrlock_interruptible(struct rwlock *rw);
 
 /* Try exclusive write lock.  Returns 0 on success, -EBUSY if would block. */

@@ -3,9 +3,7 @@
 #include <mazu/assert.h>
 #include <mazu/callout.h>
 #include <mazu/cap.h>
-#include <mazu/cpumask.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/ipi.h>
 #include <mazu/kvalloc.h>
@@ -15,7 +13,6 @@
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include <mazu/uaccess.h>
-#include "../kres.h"
 #include "../lockdep.h"
 #include "../proc/signal.h"
 #include "../sync/mutex.h"
@@ -24,14 +21,19 @@
 /* Lock ordering (global):
  *   wq->lock  ->  pcpu_runq_lock[cpu]  (never reversed)
  *   sched_lock  ->  pcpu_runq_lock[cpu]  (never reversed)
+ *   proc_table_lock  ->  sched_lock  (signal and POSIX timer wakes)
  *
  * pcpu_runq_lock[cpu] protects: pcpu_runq[cpu][], pcpu_runq_bitmap[cpu], and
  * run-queue membership on that CPU.
  *
- * sched_lock protects: global_sleep_list, global_next_id.
+ * sched_lock protects: global_sleep_list, td_sleep_until with the sleep
+ * callout's arm and cancel, domain membership and task->domain writes, domain
+ * depletion against the refill's budget reset (the charge itself is a lock-free
+ * atomic add), and deadline admission and parameters.
  *
- * Per-hart fields (curthread, idle, need_resched, sched_deferred_free) are
- * accessed without lock - each hart writes only its own slot.
+ * Per-hart fields (curthread, idle, sched_deferred_free) are accessed without
+ * lock - each hart writes only its own slot. Any hart may set another's
+ * need_resched, atomically.
  *
  * Idle-steal: a hart may spin_trylock another hart's pcpu_runq_lock to pull
  * migratable tasks. trylock prevents deadlock when two harts attempt to steal
@@ -44,7 +46,7 @@ static bool global_sched_initialized;
 spinlock_t sched_lock = SPINLOCK_INITIALIZER;
 
 static struct sched_task global_main_task;
-static u16 global_next_id;
+static u32 global_next_id; /* atomic; IDs are its low 16 bits */
 static struct list_head global_sleep_list;
 
 /* Per-CPU run queues and bitmaps. Each hart has its own set of priority-sorted
@@ -179,6 +181,47 @@ static void sched_arm_peer_quantum_locked(struct sched_task *cur, u32 cpu)
     update_pcpu_deadline();
 }
 
+/* Preempt this hart's current task. need_resched is consumed only at trap exit,
+ * and nothing may trap again for a long time (NO_HZ), so outside a trap raise a
+ * software interrupt, taken once interrupts are back on. With defer_in_syscall,
+ * a syscall is left to consume the flag as it returns.
+ */
+static void sched_resched_self(bool defer_in_syscall)
+{
+    struct pcpu *pc = get_pcpu();
+
+    __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
+    if (in_trap_context())
+        return;
+    if (!defer_in_syscall || !pc->curthread || !pc->curthread->td_in_syscall)
+        trigger_ssi();
+}
+
+void sched_flag_resched(u32 cpu)
+{
+    /* Preempting a syscall midway would let the woken task run, and even exit,
+     * while the caller still uses it.
+     */
+    if (cpu == get_cpuid())
+        sched_resched_self(true);
+    else
+        __atomic_store_n(&pcpu_array[cpu].need_resched, 1, __ATOMIC_RELEASE);
+}
+
+/* Ask hart cpu to run its scheduler again (it may be this hart). A priority
+ * change on this hart preempts at once, syscall or not.
+ */
+static void sched_kick_cpu(u32 cpu __unused) /* unused on UP */
+{
+#if CONFIG_SMP
+    if (cpu != get_cpuid()) {
+        ipi_send(cpu, IPI_SCHED);
+        return;
+    }
+#endif
+    sched_resched_self(false);
+}
+
 /* Internal: enqueue task to a specific CPU's run queue. Caller holds
  * pcpu_runq_lock[cpu].
  *
@@ -213,12 +256,14 @@ static bool sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
     if (dom &&
         __atomic_load_n(&dom->state, __ATOMIC_ACQUIRE) == DOMAIN_DEPLETED) {
         sched_set_task_state(task, TD_STATE_BLOCKED);
-        /* Double-check: refill may have raced and set ACTIVE. */
-        if (__atomic_load_n(&dom->state, __ATOMIC_ACQUIRE) == DOMAIN_ACTIVE) {
-            sched_set_task_state(task, TD_STATE_READY);
-        } else {
+
+        /* Double-check: refill may have raced and set ACTIVE. The full fence
+         * pairs with the one in sched_domain_refill_cb: either this reads
+         * ACTIVE, or the refill reads BLOCKED and wakes the task.
+         */
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&dom->state, __ATOMIC_ACQUIRE) != DOMAIN_ACTIVE)
             return false;
-        }
     }
 
     sched_set_task_state(task, TD_STATE_READY);
@@ -241,9 +286,12 @@ static bool sched_enqueue_cpu_locked(struct sched_task *task, u32 cpu)
      * priority than what that CPU is currently running.
      */
     if (cur && task->td_prio > cur->td_prio)
-        __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
+        sched_flag_resched(cpu);
 
-    if (cur && cur->td_prio == task->td_prio)
+    /* The outgoing task re-queues itself here during a switch, which then
+     * decides the incoming task's quantum.
+     */
+    if (cur && cur != task && cur->td_prio == task->td_prio)
         sched_arm_peer_quantum_locked(cur, cpu);
 
 #if CONFIG_SMP
@@ -353,30 +401,11 @@ void sched_enqueue_ready(struct sched_task *task)
     sched_decay_sleeping_load(task);
 #endif
     u32 cpu = sched_select_cpu(task);
-    lockdep_acquire(LOCK_LEVEL_SCHED);
-    u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpu]);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED);
     sched_enqueue_claimed_locked(task, cpu);
-    spin_unlock_irqrestore(&pcpu_runq_lock[cpu], flags);
-    lockdep_release(LOCK_LEVEL_SCHED);
-}
-
-/* Ask hart cpu to run its scheduler again (it may be this hart). */
-static void sched_kick_cpu(u32 cpu)
-{
-#if CONFIG_SMP
-    if (cpu != get_cpuid()) {
-        ipi_send(cpu, IPI_SCHED);
-        return;
-    }
-#endif
-    __atomic_store_n(&pcpu_array[cpu].need_resched, 1, __ATOMIC_RELEASE);
-
-    /* need_resched is consumed only at trap exit. Outside a trap nothing may
-     * trap again for a long time (NO_HZ), so raise a software interrupt, which
-     * is taken once interrupts are back on.
-     */
-    if (!in_trap_context())
-        trigger_ssi();
+    lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED,
+                                   flags);
 }
 
 void sched_set_effective_prio(struct sched_task *task, u8 prio)
@@ -398,38 +427,42 @@ void sched_set_effective_prio(struct sched_task *task, u8 prio)
     __atomic_store_n(&task->td_prio, prio, __ATOMIC_SEQ_CST);
     u32 slot = __atomic_load_n(&task->td_rq_slot, __ATOMIC_SEQ_CST);
     bool moved = false;
+    bool kick_remote = false;
     if (slot != 0) {
         u32 cpu = slot - 1;
-        u64 irq = intr_disable();
-        lockdep_acquire(LOCK_LEVEL_SCHED);
-        spin_lock(&pcpu_runq_lock[cpu]);
+        u64 irq =
+            lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED);
         u8 np = __atomic_load_n(&task->td_prio, __ATOMIC_SEQ_CST);
         if (task->td_rq_slot == slot) {
             moved = true;
             if (task->td_rq_prio != np) {
+                bool raised = np > task->td_rq_prio;
                 sched_runq_remove_locked(task, cpu);
                 sched_runq_insert_locked(task, cpu);
 
-                /* Same rules as an enqueue: preempt when the moved task now
-                 * beats what that hart runs, and on a tie arm the running
-                 * task's quantum (NO_HZ may have left it unarmed) instead of
-                 * preempting it. A remote hart cannot arm its own callout from
-                 * here, so it is told to re-evaluate.
+                /* Preempt when the moved task now beats what this hart runs,
+                 * and on a tie arm the running task's quantum (NO_HZ may have
+                 * left it unarmed) instead of preempting it. Another hart's
+                 * curthread may still name the task it is switching away from,
+                 * and only that hart can arm its callout, so a raise there
+                 * tells it to re-evaluate. A lowered task needs nothing new:
+                 * whatever it outranked before was already signalled.
                  */
                 struct sched_task *cur = pcpu_array[cpu].curthread;
-                if (cur && np > cur->td_prio) {
+                if (cpu != get_cpuid()) {
+                    kick_remote = raised;
+                } else if (cur && np > cur->td_prio) {
                     sched_kick_cpu(cpu);
                 } else if (cur && np == cur->td_prio) {
-                    if (cpu == get_cpuid())
-                        sched_arm_peer_quantum_locked(cur, cpu);
-                    else if (np > SCHED_PRIO_IDLE)
-                        sched_kick_cpu(cpu);
+                    sched_arm_peer_quantum_locked(cur, cpu);
                 }
             }
         }
-        spin_unlock(&pcpu_runq_lock[cpu]);
-        lockdep_release(LOCK_LEVEL_SCHED);
-        intr_restore(irq);
+        lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED,
+                                       irq);
+        /* After the unlock, which that hart needs to reschedule. */
+        if (kick_remote)
+            sched_kick_cpu(cpu);
     }
     if (moved)
         return;
@@ -643,8 +676,8 @@ static void sched_task_finalize_free(struct sched_task *dead)
 }
 
 /* Free a dead task's stack and callouts. Synchronization resources (PI mutexes,
- * block cleanup, kres) were already released immediately in sched_schedule() to
- * avoid latency under NO_HZ.
+ * block cleanup) were already released immediately in sched_schedule() to avoid
+ * latency under NO_HZ.
  *
  * For user threads, this is the sole place the JOIN_JOINABLE -> JOIN_EXITED
  * transition happens. Running here (on the cleanup hart, after the dying thread
@@ -713,6 +746,24 @@ void sched_clear_block_cleanup(struct sched_task *task)
     task->td_block_cleanup_ctx = NULL;
 }
 
+/* Mark dom depleted if its budget is still spent. sched_lock orders this
+ * against the refill, which resets the budget and reactivates the domain under
+ * it, so a refill that came after the charge is not undone.
+ */
+static void sched_domain_deplete(struct sched_domain *dom)
+{
+    u64 flags = spin_lock_irqsave(&sched_lock);
+    u64 consumed = __atomic_load_n(&dom->consumed_ticks, __ATOMIC_RELAXED);
+    bool spent = consumed >= dom->quantum_ticks;
+    if (spent)
+        __atomic_store_n(&dom->state, DOMAIN_DEPLETED, __ATOMIC_RELAXED);
+    spin_unlock_irqrestore(&sched_lock, flags);
+
+    if (spent)
+        KTRACE("event=domain_depleted quantum=%lu consumed=%lu",
+               dom->quantum_ticks, consumed);
+}
+
 struct sched_task *sched_schedule(struct sched_task *old)
 {
     struct pcpu *pc = get_pcpu();
@@ -755,21 +806,23 @@ struct sched_task *sched_schedule(struct sched_task *old)
                                               budget_delta, __ATOMIC_RELAXED);
         if (__atomic_load_n(&old_dom->state, __ATOMIC_RELAXED) ==
                 DOMAIN_ACTIVE &&
-            new_consumed >= old_dom->quantum_ticks) {
-            __atomic_store_n(&old_dom->state, DOMAIN_DEPLETED,
-                             __ATOMIC_RELAXED);
-            KTRACE("event=domain_depleted quantum=%lu consumed=%lu",
-                   old_dom->quantum_ticks, new_consumed);
-#if CONFIG_MIXED_CRIT
-            if (old_dom->criticality == SCHED_DOMAIN_CRIT_HI)
-                sched_mc_check_escalation(old_dom);
-#endif
-        }
+            new_consumed >= old_dom->quantum_ticks)
+            sched_domain_deplete(old_dom);
+    }
+
+    /* Free the stack of the task that terminated on the previous switch. This
+     * wakes its joiners, old possibly among them, so it comes before the pick:
+     * nothing would preempt a lower-priority task picked without seeing them.
+     */
+    if (sched_deferred_free[cpuid]) {
+        struct sched_task *dead = sched_deferred_free[cpuid];
+        sched_deferred_free[cpuid] = NULL;
+        sched_destroy_dead_task(dead);
     }
 
     /* Per-CPU critical section: enqueue old and pick next. */
-    lockdep_acquire(LOCK_LEVEL_SCHED);
-    u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED);
 
     switch (old->state) {
     case TD_STATE_YIELDING:
@@ -801,8 +854,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
      * WAITQ-level locks (lower ordering).
      */
     if (old_needs_free) {
-        spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
-        lockdep_release(LOCK_LEVEL_SCHED);
+        lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED,
+                                       flags);
 
         if (old->td_block_cleanup) {
             sched_block_cleanup_fn_t fn = old->td_block_cleanup;
@@ -811,11 +864,10 @@ struct sched_task *sched_schedule(struct sched_task *old)
             fn(old, ctx);
         }
         pi_mutex_release_all(old);
-        kres_destroy_all(old);
 
         /* Re-acquire to pick next with the woken tasks on the queue. */
-        lockdep_acquire(LOCK_LEVEL_SCHED);
-        flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
+        flags =
+            lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED);
     }
 
     struct sched_task *next = sched_pick_next_local(cpuid);
@@ -824,15 +876,27 @@ struct sched_task *sched_schedule(struct sched_task *old)
     u8 switch_prio = __atomic_load_n(&next->td_prio, __ATOMIC_SEQ_CST);
     DEBUG_ASSERT(next->td_prio < CONFIG_SCHED_NPRIO);
 
-    spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
-    lockdep_release(LOCK_LEVEL_SCHED);
-
-    /* Free the stack of the task that terminated on the previous switch. */
-    if (sched_deferred_free[cpuid]) {
-        struct sched_task *dead = sched_deferred_free[cpuid];
-        sched_deferred_free[cpuid] = NULL;
-        sched_destroy_dead_task(dead);
+#if CONFIG_SCHED_DEADLINE
+    /* Update RT-active flag for IPI filtering. A remote enqueue reads it under
+     * this run-queue lock, so it must change before the lock drops: otherwise a
+     * wake after the quantum decision below could still see the outgoing task's
+     * flag and send no IPI. Write the deadline before the flag, for readers
+     * that see rt_active=true via acquire.
+     */
+    bool next_is_dl = next->td_policy == SCHED_POLICY_DEADLINE;
+    if (next_is_dl || switch_prio >= SCHED_PRIO_REALTIME) {
+        __atomic_store_n(&pc->rt_deadline,
+                         next_is_dl ? next->dl.dl_abs_deadline : U64_MAX,
+                         __ATOMIC_RELAXED);
+        __atomic_store_n(&pc->rt_active, true, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&pc->rt_active, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&pc->rt_deadline, U64_MAX, __ATOMIC_RELAXED);
     }
+#endif
+
+    lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED,
+                                   flags);
 
     u64 now_ticks = time_rdtime();
     u64 delta_ticks = now_ticks - old->switch_in_ticks;
@@ -876,15 +940,23 @@ struct sched_task *sched_schedule(struct sched_task *old)
         next->td_quantum > 0 &&
         (__atomic_load_n(&pcpu_runq_bitmap[cpuid], __ATOMIC_RELAXED) &
          BIT(switch_prio));
+    pc->preempt_deadline = U64_MAX;
     if (arm_quantum) {
         u64 qticks = time_ms_to_ticks((u64) next->td_quantum * 10);
         callout_set_ticks(&next->td_quantum_callout, qticks, quantum_callout_cb,
                           next);
         u64 now = time_rdtime();
         pc->preempt_deadline = sched_deadline_saturate(now, qticks);
-    } else {
-        pc->preempt_deadline = U64_MAX;
     }
+
+    /* old's slice ends here. Left armed, its callout would fire during a later
+     * slice, and a switch-in on another hart would re-arm it on this one. When
+     * old runs again, the arming above has already replaced it. Cancel after
+     * arming next, so the timer is not first programmed for whatever follows
+     * old's callout.
+     */
+    if (next != old || !arm_quantum)
+        callout_cancel(&old->td_quantum_callout);
     update_pcpu_deadline();
     DEBUG_ASSERT((pc->preempt_deadline == U64_MAX) == !arm_quantum);
 
@@ -902,27 +974,6 @@ struct sched_task *sched_schedule(struct sched_task *old)
     pc->curthread = next;
     __atomic_store_n(&next->td_on_cpu, true, __ATOMIC_SEQ_CST);
     sched_set_task_state(next, TD_STATE_RUNNING);
-
-#if CONFIG_SCHED_DEADLINE
-    /* Update RT-active flag for IPI filtering. Write deadline before active
-     * flag so a remote reader that sees rt_active=true via acquire also sees
-     * the correct deadline.
-     */
-    if (next->td_policy == SCHED_POLICY_DEADLINE) {
-        __atomic_store_n(&pc->rt_deadline, next->dl.dl_abs_deadline,
-                         __ATOMIC_RELAXED);
-        __atomic_store_n(&pc->rt_active, true, __ATOMIC_RELEASE);
-        mp_set_cpu_realtime(cpuid);
-    } else if (switch_prio >= SCHED_PRIO_REALTIME) {
-        __atomic_store_n(&pc->rt_deadline, U64_MAX, __ATOMIC_RELAXED);
-        __atomic_store_n(&pc->rt_active, true, __ATOMIC_RELEASE);
-        mp_set_cpu_realtime(cpuid);
-    } else {
-        __atomic_store_n(&pc->rt_active, false, __ATOMIC_RELEASE);
-        __atomic_store_n(&pc->rt_deadline, U64_MAX, __ATOMIC_RELAXED);
-        mp_clear_cpu_realtime(cpuid);
-    }
-#endif
 
     if (next->td_prio > SCHED_PRIO_IDLE) {
         KTRACE("event=running_committed cpu=%hu tid=%hu", (u32) cpuid,
@@ -950,17 +1001,11 @@ struct sched_task *sched_schedule(struct sched_task *old)
      */
     pc->user_kstack_top = (u64 *) (next->stack + TASK_STACK_SIZE);
 
-    /* Update idle status for IPI notification. Atomic store: cross-hart readers
-     * (watchdog_check_harts, IPI sender) load with RELAXED.
+    /* Idle status for the watchdog and statistics. Atomic store: cross-hart
+     * readers load it with RELAXED.
      */
-    bool going_idle = (switch_prio == SCHED_PRIO_IDLE);
-    __atomic_store_n(&pc->idle, going_idle, __ATOMIC_RELAXED);
-
-    /* Maintain global CPU masks for cpumask-based IPI targeting. */
-    if (going_idle)
-        mp_set_cpu_idle(cpuid);
-    else
-        mp_clear_cpu_idle(cpuid);
+    __atomic_store_n(&pc->idle, switch_prio == SCHED_PRIO_IDLE,
+                     __ATOMIC_RELAXED);
 
     /* Context-switch telemetry: count and measure scheduler path cost. Only
      * count actual task transitions (skip when the same task is reselected
@@ -1075,23 +1120,28 @@ void sched_yield_trap(void)
     trigger_ssi();
 }
 
+/* Take the next task ID. */
+static u16 sched_alloc_id(void)
+{
+    return (u16) __atomic_fetch_add(&global_next_id, 1, __ATOMIC_RELAXED);
+}
+
 /* Helper to initialize an idle task for a given hart. */
-static void sched_init_idle(struct sched_task *idle, struct pcpu *pc, u8 prio)
+static void sched_init_idle(struct sched_task *idle, struct pcpu *pc)
 {
     byte_array_set(byte_array_new((void *) idle, sizeof(*idle)), 0);
     idle->magic = TASK_MAGIC;
-    idle->id = global_next_id++;
-    idle->td_prio = prio;
-    idle->td_base_prio = prio;
+    idle->id = sched_alloc_id();
+    idle->td_prio = SCHED_PRIO_IDLE;
+    idle->td_base_prio = SCHED_PRIO_IDLE;
     sched_set_task_state(idle, TD_STATE_READY);
     idle->td_affinity = (i32) pc->cpuid; /* pin idle to its hart */
     idle->td_last_cpu = pc->cpuid; /* idle tasks are pinned, no migration */
-    idle->td_quantum = sched_default_quantum[prio];
+    idle->td_quantum = sched_default_quantum[SCHED_PRIO_IDLE];
     idle->must_not_exit = true;
     idle->td_cleanup_queued = false;
     idle->callback = sched_idle_thread;
     list_init(&idle->sleep_list);
-    list_init(&idle->kres_list);
     list_init(&idle->pi_held_mutexes);
     list_init(&idle->pi_held_futexes);
     idle->td_pi_lock = (spinlock_t) SPINLOCK_INITIALIZER;
@@ -1114,8 +1164,6 @@ static void sched_task_finish(void)
     sched_domain_detach(td);
 
     disable_interrupts();
-    callout_cancel(&td->td_quantum_callout);
-    get_pcpu()->preempt_deadline = U64_MAX;
     sched_set_task_state(td, TD_STATE_TERMINATING);
     enable_interrupts();
     sched_yield_trap();
@@ -1183,7 +1231,6 @@ static struct sched_task *sched_task_alloc_init(void)
     task->td_cleanup_queued = false;
 
     list_init(&task->sleep_list);
-    list_init(&task->kres_list);
     list_init(&task->pi_held_mutexes);
     list_init(&task->pi_held_futexes);
     task->td_pi_lock = (spinlock_t) SPINLOCK_INITIALIZER;
@@ -1211,11 +1258,7 @@ static struct sched_task *sched_task_alloc_init(void)
 /* Assign priority, allocate ID, enqueue into run queue. */
 static void sched_task_enqueue(struct sched_task *task, u8 prio)
 {
-    /* Allocate task ID under sched_lock (protects global_next_id). */
-    u64 id_flags = spin_lock_irqsave(&sched_lock);
-    task->id = global_next_id++;
-    spin_unlock_irqrestore(&sched_lock, id_flags);
-
+    task->id = sched_alloc_id();
     task->td_prio = prio;
     task->td_base_prio = prio;
     sched_set_task_state(task, TD_STATE_READY);
@@ -1288,23 +1331,11 @@ struct result sched_create_task_pinned(sched_callback_func_t callback,
     return sched_create_impl_ex(callback, context, prio, (i32) cpu, false);
 }
 
-struct result sched_create_task(sched_callback_func_t callback, void *context)
-{
-    return sched_create_task_prio(callback, context, SCHED_PRIO_NORMAL);
-}
-
 struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
                                               void *context,
                                               u8 prio)
 {
     return sched_create_impl_ex(callback, context, prio, -1, true);
-}
-
-struct result sched_create_task_noreturn(sched_callback_func_t callback,
-                                         void *context)
-{
-    return sched_create_task_noreturn_prio(callback, context,
-                                           SCHED_PRIO_NORMAL);
 }
 
 /* Per-thread user stack VA within the proc slot. Thread index 0 (the leader)
@@ -1569,6 +1600,18 @@ struct sched_task *sched_current_task(void)
     return get_curthread();
 }
 
+/* Record a wake: restart the hung-task clock and mark the task READY. The
+ * caller still has to put it on a run queue.
+ */
+static void sched_mark_ready(struct sched_task *task)
+{
+    __atomic_store_n(&task->last_activity_ms, time_current_ms().ms,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
+    sched_set_task_state(task, TD_STATE_READY);
+    task->td_wakeup_ticks = time_rdtime();
+}
+
 /* Sleep
  *
  * Callout callback: wakes the sleeping task from ISR context.
@@ -1591,11 +1634,7 @@ static void sleep_callout_cb(void *arg)
         return;
     }
     list_del_init(&td->sleep_list);
-    __atomic_store_n(&td->last_activity_ms, time_current_ms().ms,
-                     __ATOMIC_RELAXED);
-    __atomic_store_n(&td->hung, false, __ATOMIC_RELAXED);
-    sched_set_task_state(td, TD_STATE_READY);
-    sched_note_wakeup(td);
+    sched_mark_ready(td);
     spin_unlock(&sched_lock);
 
     /* Enqueue to appropriate CPU's run queue (handles its own locking). */
@@ -1604,18 +1643,19 @@ static void sleep_callout_cb(void *arg)
 
 /* Force-wake a sleeping task (e.g. for signal delivery). Cancels the sleep
  * callout, removes from global_sleep_list, and re-enqueues as READY. Safe to
- * call from any context. No-op if the task is not in TD_STATE_SLEEPING.
+ * call from any context: interrupts stay off while sched_lock is held, since
+ * timer callbacks and the scheduler take it too, and until the task is queued.
+ * No-op if the task is not in TD_STATE_SLEEPING.
  */
 void sched_wake_sleeping(struct sched_task *td)
 {
-    spin_lock(&sched_lock);
+    u64 flags = spin_lock_irqsave(&sched_lock);
     if (td->state != TD_STATE_SLEEPING) {
-        spin_unlock(&sched_lock);
+        spin_unlock_irqrestore(&sched_lock, flags);
         return;
     }
     list_del_init(&td->sleep_list);
-    sched_set_task_state(td, TD_STATE_READY);
-    sched_note_wakeup(td);
+    sched_mark_ready(td);
 
     /* Cancel under sched_lock, which sleep_ms also holds while it arms the next
      * sleep, so this can only cancel the sleep it just ended. A plain cancel: a
@@ -1627,6 +1667,7 @@ void sched_wake_sleeping(struct sched_task *td)
     callout_cancel(&td->td_sleep_callout);
     spin_unlock(&sched_lock);
     sched_enqueue_ready(td);
+    intr_restore(flags);
 }
 
 void sched_cancel_blocked(struct sched_task *task)
@@ -1670,10 +1711,6 @@ void sleep_ms(struct time_ms duration)
 
     disable_interrupts();
 
-    /* Cancel quantum callout and disarm preemption deadline. */
-    callout_cancel(&td->td_quantum_callout);
-    get_pcpu()->preempt_deadline = U64_MAX;
-
     if (duration.ms == 0) {
         sched_set_task_state(td, TD_STATE_YIELDING);
     } else {
@@ -1711,14 +1748,13 @@ void sched_init(void)
         byte_array_new((void *) &global_main_task, sizeof(global_main_task)),
         0);
     global_main_task.magic = TASK_MAGIC;
-    global_main_task.id = global_next_id++;
+    global_main_task.id = sched_alloc_id();
     global_main_task.state = TD_STATE_RUNNING;
     global_main_task.td_prio = SCHED_PRIO_IDLE;
     global_main_task.td_base_prio = SCHED_PRIO_IDLE;
     global_main_task.td_affinity = 0; /* pin init flow to BSP */
     global_main_task.td_last_cpu = 0; /* main task starts on BSP */
     list_init(&global_main_task.sleep_list);
-    list_init(&global_main_task.kres_list);
     list_init(&global_main_task.pi_held_mutexes);
     list_init(&global_main_task.pi_held_futexes);
     global_main_task.td_pi_lock = (spinlock_t) SPINLOCK_INITIALIZER;
@@ -1748,7 +1784,7 @@ void sched_init(void)
 #endif
 
     /* BSP idle task: always-runnable fallback at lowest priority. */
-    sched_init_idle(&idle_tasks[0], pc, SCHED_PRIO_IDLE);
+    sched_init_idle(&idle_tasks[0], pc);
     idle_tasks[0].td_on_rq = true;
     sched_enqueue_cpu_locked(&idle_tasks[0], 0);
 
@@ -1773,11 +1809,11 @@ void sched_enter_secondary(void)
     u32 cpuid = pc->cpuid;
     struct sched_task *idle = &idle_tasks[cpuid];
 
-    lockdep_acquire(LOCK_LEVEL_SCHED);
-    u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
-    sched_init_idle(idle, pc, SCHED_PRIO_IDLE);
-    spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
-    lockdep_release(LOCK_LEVEL_SCHED);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED);
+    sched_init_idle(idle, pc);
+    lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED,
+                                   flags);
 
     /* Set curthread and mark RUNNING - entering the idle loop directly (not via
      * sret), so the pre-built trapframe is unused until the first context
@@ -1789,7 +1825,6 @@ void sched_enter_secondary(void)
     idle->td_on_rq = true;
     idle->switch_in_ticks = time_rdtime();
     __atomic_store_n(&pc->idle, true, __ATOMIC_RELAXED);
-    mp_set_cpu_idle(cpuid);
 
     /* Do NOT enable interrupts here. Still running on the interrupt stack (set
      * by _secondary_start). A trap taken now would nest below this frame, and a
@@ -1894,13 +1929,6 @@ void sched_for_each_task(sched_task_iter_cb_t cb, void *ctx)
     spin_unlock_irqrestore(&sched_lock, flags);
 }
 
-void sched_note_wakeup(struct sched_task *task)
-{
-    if (!task)
-        return;
-    task->td_wakeup_ticks = time_rdtime();
-}
-
 bool sched_end_if_detached(struct sched_task *td, bool to_user)
 {
     /* A user thread without a process was detached by its process's exit, which
@@ -1919,11 +1947,7 @@ void sched_wake_ready(struct sched_task *task)
     if (!task)
         return;
 
-    __atomic_store_n(&task->last_activity_ms, time_current_ms().ms,
-                     __ATOMIC_RELAXED);
-    __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
-    sched_set_task_state(task, TD_STATE_READY);
-    sched_note_wakeup(task);
+    sched_mark_ready(task);
     sched_enqueue_ready(task);
 }
 
@@ -2200,10 +2224,12 @@ int sched_domain_get_stats(u32 domain_id, struct sched_domain_stats *out)
  * the domain transitions to DEPLETED: member tasks are not re-enqueued after
  * yielding/preemption until the refill callout fires.
  *
- * Depletion is "lazy": tasks currently in run queues remain there but won't be
- * re-enqueued after their current slice. The running task finishes its current
- * context-switch normally. Budget overshoot is bounded by one quantum (each
- * task runs at most one quantum).
+ * Depletion is "lazy": members already in run queues remain there and are still
+ * picked, members running on other harts keep running, and each is held back
+ * only when it next switches out. No timer is armed for budget exhaustion, so
+ * each such run overshoots by up to a quantum when an equal-priority peer is
+ * queued, and otherwise lasts until the member blocks or another event preempts
+ * it.
  */
 
 /* Remove 'task' from 'dom->members[]' using swap-with-last. Caller must hold
@@ -2226,29 +2252,26 @@ static void sched_domain_refill_cb(void *arg)
 {
     struct sched_domain *dom = arg;
 
-    __atomic_store_n(&dom->consumed_ticks, 0, __ATOMIC_RELAXED);
-
-    /* RELEASE: ensures consumed_ticks=0 is visible before ACTIVE, so
-     * budget-check paths using ACQUIRE on state see consistent values.
-     */
-    __atomic_store_n(&dom->state, DOMAIN_ACTIVE, __ATOMIC_RELEASE);
-    dom->next_refill += dom->period_ticks;
-
-#if CONFIG_MIXED_CRIT
-    if (dom->criticality == SCHED_DOMAIN_CRIT_HI)
-        sched_mc_check_recovery(dom);
-#endif
-
     /* Re-arm for the next period. */
     callout_set_ticks(&dom->refill_callout, dom->period_ticks,
                       sched_domain_refill_cb, dom);
 
-    /* Re-enqueue members that were blocked by depletion. Only re-enqueue tasks
-     * that are in BLOCKED state and belong to this domain. Tasks that
-     * terminated or are sleeping stay in their current state.
+    /* Reset the budget and reactivate under sched_lock (see
+     * sched_domain_deplete), then re-enqueue members that were blocked by
+     * depletion. Only re-enqueue tasks that are in BLOCKED state and belong to
+     * this domain. Tasks that terminated or are sleeping stay in their current
+     * state.
      */
     u32 nr_requeued = 0;
     u64 flags = spin_lock_irqsave(&sched_lock);
+    __atomic_store_n(&dom->consumed_ticks, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&dom->state, DOMAIN_ACTIVE, __ATOMIC_RELEASE);
+
+    /* sched_enqueue_cpu_locked can block a member without sched_lock. The full
+     * fence pairs with the one there, so the loop cannot read the member's old
+     * state while that hart still reads DEPLETED.
+     */
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     for (u32 i = 0; i < dom->nr_members; i++) {
         struct sched_task *t = dom->members[i];
         if (!t || t->state != TD_STATE_BLOCKED || t->domain != dom)
@@ -2272,7 +2295,6 @@ void sched_domain_init(struct sched_domain *dom,
     memset(dom, 0, sizeof(*dom));
     dom->quantum_ticks = quantum_ticks;
     dom->period_ticks = period_ticks;
-    dom->next_refill = time_rdtime() + period_ticks;
     callout_init(&dom->refill_callout);
 
     /* Arm the first refill callout. */
@@ -2318,13 +2340,8 @@ void sched_domain_detach(struct sched_task *task)
 
     bool needs_wake = (task->state == TD_STATE_BLOCKED &&
                        task->sleep_list.next == &task->sleep_list);
-    if (needs_wake) {
-        __atomic_store_n(&task->last_activity_ms, time_current_ms().ms,
-                         __ATOMIC_RELAXED);
-        __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
-        sched_set_task_state(task, TD_STATE_READY);
-        sched_note_wakeup(task);
-    }
+    if (needs_wake)
+        sched_mark_ready(task);
     spin_unlock_irqrestore(&sched_lock, flags);
 
     if (needs_wake)
@@ -2474,8 +2491,8 @@ static void sched_load_balance(void *ctx __unused)
         /* Lock busiest CPU and steal one migratable task with the highest
          * load_avg (most impactful migration).
          */
-        lockdep_acquire(LOCK_LEVEL_SCHED);
-        u64 flags = spin_lock_irqsave(&pcpu_runq_lock[busiest_cpu]);
+        u64 flags = lockdep_spin_lock_irqsave(&pcpu_runq_lock[busiest_cpu],
+                                              LOCK_LEVEL_SCHED);
         struct sched_task *victim = NULL;
         u64 victim_load = 0;
         for (int p = SCHED_PRIO_NORMAL; p < CONFIG_SCHED_NPRIO; p++) {
@@ -2507,16 +2524,16 @@ static void sched_load_balance(void *ctx __unused)
             (void) sched_dequeue_task_locked(victim, busiest_cpu);
             victim->td_wakeup_ticks = woke;
         }
-        spin_unlock_irqrestore(&pcpu_runq_lock[busiest_cpu], flags);
-        lockdep_release(LOCK_LEVEL_SCHED);
+        lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[busiest_cpu],
+                                       LOCK_LEVEL_SCHED, flags);
 
         if (victim) {
             /* Enqueue to idlest CPU and wake it. */
-            lockdep_acquire(LOCK_LEVEL_SCHED);
-            flags = spin_lock_irqsave(&pcpu_runq_lock[idlest_cpu]);
+            flags = lockdep_spin_lock_irqsave(&pcpu_runq_lock[idlest_cpu],
+                                              LOCK_LEVEL_SCHED);
             sched_enqueue_claimed_locked(victim, idlest_cpu);
-            spin_unlock_irqrestore(&pcpu_runq_lock[idlest_cpu], flags);
-            lockdep_release(LOCK_LEVEL_SCHED);
+            lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[idlest_cpu],
+                                           LOCK_LEVEL_SCHED, flags);
         }
     }
 }

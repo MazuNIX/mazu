@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include <mazu/asm.h>
 #include <mazu/kvalloc.h>
+#include <mazu/net/arp.h>
 #include <mazu/net/ethernet.h>
+#include <mazu/net/ip.h>
 #include <mazu/net/netdev.h>
 #include <mazu/paging.h>
 #include <mazu/print.h>
@@ -23,16 +25,6 @@ static inline struct netdev *netdev_get_locked(struct netdev *dev)
         return NULL;
     __atomic_fetch_add(&dev->refcnt, 1, __ATOMIC_RELAXED);
     return dev;
-}
-
-static inline void netdev_meta_write_begin(struct netdev *dev)
-{
-    __atomic_fetch_add(&dev->meta_seq, 1, __ATOMIC_ACQ_REL);
-}
-
-static inline void netdev_meta_write_end(struct netdev *dev)
-{
-    __atomic_fetch_add(&dev->meta_seq, 1, __ATOMIC_RELEASE);
 }
 
 void netdev_set_default_ip_addr(struct ipv4_addr ip_addr)
@@ -61,7 +53,7 @@ struct result netdev_register_device(struct netdev *dev)
         return result_error(EINVAL);
     }
 
-    __atomic_store_n(&dev->meta_seq, 0, __ATOMIC_RELAXED);
+    dev->meta_seq = (seqcount_t) {0};
     dev->ip_addr = global_netdev_default_ip_addr;
     __atomic_store_n(&dev->refcnt, 0, __ATOMIC_RELAXED);
 
@@ -160,23 +152,6 @@ struct netdev *netdev_lookup_ip_addr(struct ipv4_addr addr)
     return last_match;
 }
 
-struct netdev *netdev_lookup_mac_addr(struct mac_addr addr)
-{
-    /* MAC addresses are unique within the global netdev table. */
-    u64 flags = spin_lock_irqsave(&netdev_table_lock);
-    for (sz i = 0; i < NETDEV_TABLE_SIZE; i++) {
-        if (global_netdev_table_used[i] &&
-            mac_addr_is_equal(addr, global_netdev_table[i]->mac_addr)) {
-            struct netdev *dev = netdev_get_locked(global_netdev_table[i]);
-            spin_unlock_irqrestore(&netdev_table_lock, flags);
-            return dev;
-        }
-    }
-    spin_unlock_irqrestore(&netdev_table_lock, flags);
-
-    return NULL;
-}
-
 void netdev_put(struct netdev *netdev)
 {
     assert(netdev);
@@ -188,11 +163,9 @@ void netdev_get_info(struct netdev *netdev, struct netdev_info *out)
     assert(netdev);
     assert(out);
 
-    for (;;) {
-        u32 seq0 = __atomic_load_n(&netdev->meta_seq, __ATOMIC_ACQUIRE);
-        if (seq0 & 1)
-            continue;
-
+    u32 seq;
+    do {
+        seq = seqcount_read_begin(&netdev->meta_seq);
         out->mac_addr = mac_addr_new(
             __atomic_load_n(&netdev->mac_addr.addr[0], __ATOMIC_RELAXED),
             __atomic_load_n(&netdev->mac_addr.addr[1], __ATOMIC_RELAXED),
@@ -206,19 +179,19 @@ void netdev_get_info(struct netdev *netdev, struct netdev_info *out)
             __atomic_load_n(&netdev->ip_addr.addr[2], __ATOMIC_RELAXED),
             __atomic_load_n(&netdev->ip_addr.addr[3], __ATOMIC_RELAXED));
         out->mtu = __atomic_load_n(&netdev->mtu, __ATOMIC_RELAXED);
-
-        u32 seq1 = __atomic_load_n(&netdev->meta_seq, __ATOMIC_ACQUIRE);
-        if (seq0 == seq1)
-            return;
-    }
+    } while (seqcount_read_retry(&netdev->meta_seq, seq));
 }
 
 void netdev_set_ip_addr(struct netdev *netdev, struct ipv4_addr ip_addr)
 {
     assert(netdev);
-    netdev_meta_write_begin(netdev);
-    netdev->ip_addr = ip_addr;
-    netdev_meta_write_end(netdev);
+    u64 flags = spin_lock_irqsave(&netdev_table_lock);
+    seqcount_write_begin(&netdev->meta_seq);
+    for (sz i = 0; i < countof(ip_addr.addr); i++)
+        __atomic_store_n(&netdev->ip_addr.addr[i], ip_addr.addr[i],
+                         __ATOMIC_RELAXED);
+    seqcount_write_end(&netdev->meta_seq);
+    spin_unlock_irqrestore(&netdev_table_lock, flags);
 }
 
 /* Send data */
@@ -431,6 +404,23 @@ struct input_packet *netdev_get_input(void)
     return &global_input_queue[tail];
 }
 
+struct result netdev_handle_input(struct input_packet *pkt,
+                                  const struct send_buf *sb,
+                                  struct arena tmp)
+{
+    switch (pkt->proto) {
+    case NETDEV_PROTO_ARP:
+        return arp_handle_packet(pkt, *sb, tmp);
+    case NETDEV_PROTO_IPV4:
+        return ipv4_handle_packet(pkt, *sb, tmp);
+    default:
+        pr_info(STR("Received packet with unknown protocol 0x%hx. Dropping "
+                    "...\n"),
+                pkt->proto);
+        return result_ok();
+    }
+}
+
 void netdev_release_input(struct input_packet *pkt)
 {
     assert(global_input_queue_is_initialized);
@@ -458,3 +448,5 @@ void netdev_release_input(struct input_packet *pkt)
 
     intr_restore(saved);
 }
+
+#include __INC_TEST(netdev)

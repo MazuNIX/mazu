@@ -241,10 +241,9 @@ i32 cap_open_timer(struct proc *p,
                    i32 slot_hint,
                    bool exact_target);
 bool cap_fd_is_valid(struct proc *p, i32 fd);
+bool cap_fd_is_pipe(struct proc *p, i32 fd);
 bool cap_fd_has_rights(struct proc *p, i32 fd, u8 rights);
 bool cap_fd_is_seekable(struct proc *p, i32 fd);
-bool cap_fd_is_pipe(struct proc *p, i32 fd);
-bool cap_fd_pipe_read_end(struct proc *p, i32 fd);
 u32 cap_fd_open_flags(struct proc *p, i32 fd);
 struct cap_slot_view cap_slot_read(struct proc *p, i32 slot_idx);
 i32 cap_find_free_fd(struct proc *p);

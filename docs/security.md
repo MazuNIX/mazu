@@ -90,9 +90,8 @@ into the caller itself returns `EINVAL`.
   range plus page-table validation only.
 - Stack-protector: GCC `-fstack-protector-strong` (when
   `CONFIG_STACK_PROTECTOR=y`) places canary values between local
-  variables and return addresses. The canary is initialized early in
-  boot from entropy-mixed `rdtime()` samples. Corruption triggers a
-  hard halt.
+  variables and return addresses. The canary is drawn from the kernel
+  CSPRNG early in boot. Corruption triggers a hard halt.
 - Guard pages: the bottom 4 KiB of each kernel task stack is unmapped.
   Stack overflow causes a page fault instead of silent memory
   corruption. User-space stacks do not currently have an explicit guard

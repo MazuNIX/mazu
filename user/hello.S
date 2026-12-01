@@ -6,7 +6,7 @@
  * independent).
  */
 
-#include <mazu/syscall.h>
+#include <mazu/abi.h>
 
     .section .text
     .globl _start

@@ -26,16 +26,7 @@
 #include <mazu/sched.h>
 #include <mazu/syscall.h>
 #include <mazu/uaccess.h>
-
-#if CONFIG_SEMIHOSTING
-/* Forward-declare instead of #include <semihost.h>: that header defines
- * SYS_OPEN / SYS_READ / SYS_WRITE / SYS_EXIT etc. for the semihosting ABI with
- * different values than mazu/syscall.h's kernel syscall numbers, and including
- * it after mazu/syscall.h triggers redefinition warnings. semihost_exit is the
- * only symbol we need here.
- */
-__noreturn void semihost_exit(i32 code);
-#endif
+#include <semihost.h>
 
 #include "../../kernel/proc/signal.h"
 
@@ -49,7 +40,7 @@ static struct str scause_str(u64 cause);
  * Each fp is validated against a plausible kernel address range.
  */
 
-#define KERNEL_TEXT_START 0x80200000UL
+#define KERNEL_TEXT_START ((u64) CONFIG_KERN_BASE_PADDR)
 #define KERNEL_ADDR_END 0xFFFFFFFFFFFFFFFFUL
 
 /* Whether the trap that produced f came from U-mode. */
@@ -835,7 +826,7 @@ schedule_decision:
 /* Pick the next task after the current one left RUNNING and return the frame to
  * restore. Runs on the interrupt stack: called from trap_dispatch() for an
  * S-mode trap, and from _trap_entry after it left a U-mode task's kernel stack.
- * __used: the asm caller is invisible to the compiler and linker GC.
+ * __used: the compiler cannot see the call from _trap_entry's asm.
  */
 __used struct trap_frame *trap_schedule(void)
 {

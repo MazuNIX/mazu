@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <mazu/paging.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
 #include <mazu/selftest.h>
@@ -26,8 +27,8 @@ static i32 selftest_uaccess_validation(void)
         assert(src[i] == dst[i]);
 
     /* Kernel address must be rejected. */
-    assert(copy_to_user(CONFIG_KERN_BASE_VADDR, buf, 4) < 0);
-    assert(copy_from_user(buf, CONFIG_KERN_BASE_VADDR, 4) < 0);
+    assert(copy_to_user(CONFIG_KERN_BASE_PADDR, buf, 4) < 0);
+    assert(copy_from_user(buf, CONFIG_KERN_BASE_PADDR, 4) < 0);
 
     /* Cross-page boundary past user-space limit must be rejected. */
     assert(copy_to_user(USER_STACK_TOP - 8, src, 16) == -(i64) EFAULT);
@@ -64,6 +65,30 @@ static i32 selftest_uaccess_validation(void)
     return 0;
 }
 DEFINE_SELFTEST(uaccess_validation, selftest_uaccess_validation);
+
+/* A copy that faults after validation (the page vanished under it) returns
+ * EFAULT with the caller's frame intact, in both directions and for copies of
+ * any length.
+ */
+static i32 selftest_uaccess_fault_recovery(void)
+{
+    static byte buf[64];
+    /* In the user window, mapped by no test. */
+    const vaddr_t hole = USER_STACK_TOP - 4 * PAGE_SIZE;
+    SELFTEST_ASSERT(!paging_user_range_accessible(hole, sizeof(buf)), 1);
+
+    volatile u64 canary = 0x1122334455667788ULL;
+    SELFTEST_ASSERT(
+        uaccess_copy(buf, (const void *) hole, sizeof(buf)) == -(i64) EFAULT,
+        2);
+    SELFTEST_ASSERT(
+        uaccess_copy((void *) hole, buf, sizeof(buf)) == -(i64) EFAULT, 3);
+    SELFTEST_ASSERT(uaccess_copy(buf, (const void *) hole, 8) == -(i64) EFAULT,
+                    4);
+    SELFTEST_ASSERT(canary == 0x1122334455667788ULL, 5);
+    return 0;
+}
+DEFINE_SELFTEST(uaccess_fault_recovery, selftest_uaccess_fault_recovery);
 
 /* A user thread its exiting process has detached (td_user set, proc NULL) gets
  * no user access, even to a page that is mapped: the slot it used may already

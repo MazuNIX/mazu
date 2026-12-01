@@ -37,7 +37,6 @@ typedef void (*sig_handler_fn_t)(i32);
 struct sigaction_entry {
     sig_handler_fn_t handler;
     u32 sa_mask;
-    u32 sa_flags;
 };
 
 struct signal_value_queue {
@@ -286,6 +285,7 @@ void proc_detach_task(struct proc *p, struct sched_task *td);
 void proc_init(void);
 u64 proc_table_lock_irqsave(void);
 void proc_table_unlock_irqrestore(u64 flags);
+
 u64 proc_fd_lock_irqsave(struct proc *p);
 void proc_fd_unlock_irqrestore(struct proc *p, u64 flags);
 u64 proc_sig_lock_irqsave(struct proc *p);
@@ -296,7 +296,6 @@ struct proc *proc_alloc(void);
 
 /* Close a single file descriptor in a process. */
 void proc_close_fd(struct proc *p, i32 fd);
-void proc_close_fd_locked(struct proc *p, i32 fd);
 
 /* Free a process entry back to the table. */
 void proc_free(struct proc *p);
@@ -377,6 +376,11 @@ static inline bool proc_child_matches_parent(const struct proc *child,
 typedef void (*proc_iter_cb_t)(struct proc *p, void *ctx);
 void proc_for_each(proc_iter_cb_t cb, void *ctx);
 
+/* The attached, non-terminating thread with this TID, or NULL. The caller holds
+ * proc_table_lock, which keeps the result attached until it is dropped.
+ */
+struct sched_task *proc_find_thread_locked(u32 tid);
+
 /* Allocate a physical page, map it at vaddr with the given perms (PT_FLAG_*),
  * and record it in proc->user_pages for cleanup.
  */
@@ -392,11 +396,9 @@ void proc_free_user_pages(struct proc *p);
 __must_check i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms);
 bool proc_remove_vma(struct proc *p, vaddr_t base, sz len);
 
-/* Check whether [addr, addr+len) falls entirely within a registered VMA. */
-bool proc_vma_contains(struct proc *p, ptr addr, sz len);
-
-/* Check spatial containment AND that the VMA's perms satisfy required_perms.
- * Pass 0 for required_perms to check containment only (same as above).
+/* Check that [addr, addr+len) falls entirely within a registered VMA AND that
+ * the VMA's perms satisfy required_perms. Pass 0 for required_perms to check
+ * containment only.
  */
 bool proc_vma_check_access(struct proc *p,
                            ptr addr,

@@ -214,8 +214,7 @@ static struct ram_fs_node *ram_fs_node_alloc(struct ram_fs *rfs,
 {
     struct ram_fs_node *node = pool_alloc(&rfs->node_alloc);
     if (!node) {
-        pr_debug(STR("ramfs: Failed to allocate node for '%.*s'\n"),
-                 (int) name.len, name.dat);
+        pr_debug(STR("ramfs: Failed to allocate node for '%s'\n"), name);
         return NULL;
     }
     node->first = NULL;
@@ -227,8 +226,8 @@ static struct ram_fs_node *ram_fs_node_alloc(struct ram_fs *rfs,
     char *name_dat = alloc_alloc(rfs->data_alloc, name.len, alignof(void *));
     if (!name_dat) {
         pr_debug(STR("ramfs: Failed to allocate name buffer (len=%ld) for "
-                     "'%.*s'\n"),
-                 name.len, (int) name.len, name.dat);
+                     "'%s'\n"),
+                 name.len, name);
         pool_free(&rfs->node_alloc, node);
         return NULL;
     }
@@ -408,9 +407,9 @@ struct result_ram_fs_node ram_fs_create_file(struct ram_fs_node *root,
     void *data = alloc_alloc(root->fs->data_alloc, RAM_FS_DEFAULT_FILE_SIZE,
                              alignof(void *));
     if (!data) {
-        pr_debug(STR("ramfs: Failed to allocate file data for '%.*s' "
+        pr_debug(STR("ramfs: Failed to allocate file data for '%s' "
                      "(size=%d)\n"),
-                 (int) filepath.len, filepath.dat, RAM_FS_DEFAULT_FILE_SIZE);
+                 filepath, RAM_FS_DEFAULT_FILE_SIZE);
         return result_ram_fs_node_error(ENOMEM);
     }
 
@@ -433,8 +432,8 @@ struct result_ram_fs_node ram_fs_open(struct ram_fs_node *root,
     struct arena scratch = root->fs->scratch;
     struct result_path_name path_res = path_name_parse(filename, &scratch);
     if (path_res.is_error) {
-        pr_debug(STR("ramfs: Failed to parse path '%.*s': err=%d\n"),
-                 (int) filename.len, filename.dat, path_res.code);
+        pr_debug(STR("ramfs: Failed to parse path '%s': err=%d\n"), filename,
+                 path_res.code);
         return result_ram_fs_node_error(path_res.code);
     }
 
@@ -445,8 +444,7 @@ struct result_ram_fs_node ram_fs_open(struct ram_fs_node *root,
 
     struct ram_fs_node *node = ram_fs_node_lookup(root, path);
     if (!node) {
-        pr_debug(STR("ramfs: Node not found for path '%.*s'\n"),
-                 (int) filename.len, filename.dat);
+        pr_debug(STR("ramfs: Node not found for path '%s'\n"), filename);
         return result_ram_fs_node_error(ENOENT);
     }
 
@@ -536,16 +534,6 @@ struct result_sz ram_fs_write(struct ram_fs_node *rfs_node,
     return result_sz_ok(write_len);
 }
 
-struct ram_fs_node *ram_fs_child_at(struct ram_fs_node *dir, sz index)
-{
-    if (!dir || dir->type != RAM_FS_TYPE_DIR)
-        return NULL;
-    struct ram_fs_node *child = dir->first;
-    for (sz i = 0; i < index && child; i++)
-        child = child->next;
-    return child;
-}
-
 #if CONFIG_RAMFS_WRITABLE
 
 struct result ram_fs_unlink(struct ram_fs_node *root, struct str path)
@@ -598,66 +586,6 @@ struct result ram_fs_unlink(struct ram_fs_node *root, struct str path)
     }
 
     return result_error(ENOENT);
-}
-
-struct result ram_fs_rmdir(struct ram_fs_node *root, struct str path)
-{
-    assert(root);
-
-    struct arena scratch = root->fs->scratch;
-    struct result_path_name path_res = path_name_parse(path, &scratch);
-    if (path_res.is_error)
-        return result_error(path_res.code);
-
-    struct path_name pn = result_path_name_checked(path_res);
-    if (pn.n_components == 0)
-        return result_error(EINVAL); /* can't remove root */
-
-    /* Find parent directory. */
-    struct path_name parent_pn = pn;
-    parent_pn.n_components--;
-    struct ram_fs_node *parent = ram_fs_node_lookup(root, parent_pn);
-    if (!parent || parent->type != RAM_FS_TYPE_DIR)
-        return result_error(ENOENT);
-
-    struct str target_name = pn.components[pn.n_components - 1];
-
-    struct ram_fs_node *prev = NULL;
-    struct ram_fs_node *curr = parent->first;
-    while (curr) {
-        if (str_is_equal(curr->name, target_name)) {
-            if (curr->type != RAM_FS_TYPE_DIR)
-                return result_error(ENOTDIR);
-            if (curr->flags & RAM_FS_FLAG_READONLY)
-                return result_error(EROFS);
-            if (curr->first != NULL)
-                return result_error(ENOTEMPTY);
-
-            /* Unlink from sibling list. */
-            if (prev)
-                prev->next = curr->next;
-            else
-                parent->first = curr->next;
-
-            pool_free(&curr->fs->node_alloc, curr);
-            return result_ok();
-        }
-        prev = curr;
-        curr = curr->next;
-    }
-
-    return result_error(ENOENT);
-}
-
-struct result ram_fs_truncate(struct ram_fs_node *node)
-{
-    assert(node);
-    if (node->type != RAM_FS_TYPE_FILE)
-        return result_error(EINVAL);
-    if (node->flags & RAM_FS_FLAG_READONLY)
-        return result_error(EROFS);
-    node->data.len = 0;
-    return result_ok();
 }
 
 #endif /* CONFIG_RAMFS_WRITABLE */
@@ -778,18 +706,6 @@ static struct result ramfs_vfs_mkdir(void *ctx, struct str path)
     return result_ok();
 }
 
-static struct result ramfs_vfs_rmdir(void *ctx, struct str path)
-{
-#if CONFIG_RAMFS_WRITABLE
-    struct ram_fs *rfs = ctx;
-    return ram_fs_rmdir(rfs->root, path);
-#else
-    (void) ctx;
-    (void) path;
-    return result_error(EROFS);
-#endif
-}
-
 struct vfs_ops ramfs_vfs_ops(void)
 {
     return (struct vfs_ops) {
@@ -802,7 +718,6 @@ struct vfs_ops ramfs_vfs_ops(void)
         .create = ramfs_vfs_create,
         .unlink = ramfs_vfs_unlink,
         .mkdir = ramfs_vfs_mkdir,
-        .rmdir = ramfs_vfs_rmdir,
     };
 }
 

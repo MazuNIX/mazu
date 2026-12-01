@@ -131,7 +131,7 @@ struct pcpu {
     u64 rt_deadline; /* absolute deadline of current RT task (or U64_MAX) */
 #endif
 
-    /* Per-hart idle state tracking (item 22).
+    /* Per-hart idle state tracking.
      * ACTIVE:  running a non-idle task.
      * SHALLOW: in wfi, timer armed at next callout/quantum deadline.
      * DEEP: in wfi, periodic tick suppressed, timer armed at
@@ -147,7 +147,7 @@ struct pcpu {
     u16 held_locks;
 } __aligned(64); /* cache-line aligned to prevent false sharing */
 
-/* Idle state enum for item 22 deep idle tracking. */
+/* Idle state enum for deep idle tracking. */
 enum pcpu_idle_state {
     PCPU_IDLE_ACTIVE = 0,  /* running non-idle task */
     PCPU_IDLE_SHALLOW = 1, /* wfi, timer armed normally */

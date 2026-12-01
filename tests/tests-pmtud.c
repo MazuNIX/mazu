@@ -2,6 +2,24 @@
 #include <mazu/net/ip.h>
 #include <mazu/selftest.h>
 
+/* The tests reset, age, and restore live cache entries. Each write goes through
+ * pmtu_lock and the entry's seqcount, like the production writers, so the
+ * counter keeps counting and a lockless reader sees an entry whole.
+ */
+static void pmtu_test_ent_set(sz i, const struct pmtu_entry *v)
+{
+    u64 flags = spin_lock_irqsave(&pmtu_lock);
+    struct pmtu_entry *e = &pmtu_cache[i];
+    if (v->valid) {
+        pmtu_entry_set(e, v->dest, v->pmtu, v->updated_ms);
+    } else {
+        seqcount_write_begin(&e->seq);
+        __atomic_store_n(&e->valid, false, __ATOMIC_RELAXED);
+        seqcount_write_end(&e->seq);
+    }
+    spin_unlock_irqrestore(&pmtu_lock, flags);
+}
+
 /* Test: PMTU cache insert, lookup, and update. */
 static i32 test_pmtu_cache_basic(void)
 {
@@ -12,7 +30,7 @@ static i32 test_pmtu_cache_basic(void)
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++)
         saved[i] = pmtu_cache[i];
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++)
-        pmtu_cache[i].valid = false;
+        pmtu_test_ent_set(i, &(struct pmtu_entry) {0});
 
     i32 rc = 0;
 
@@ -54,7 +72,7 @@ static i32 test_pmtu_cache_basic(void)
 
 out:
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++)
-        pmtu_cache[i] = saved[i];
+        pmtu_test_ent_set(i, &saved[i]);
 
     return rc;
 }
@@ -72,19 +90,21 @@ static i32 test_pmtu_cache_expiry_snapshot(void)
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++)
         saved[i] = pmtu_cache[i];
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++)
-        pmtu_cache[i] = (struct pmtu_entry) {0};
+        pmtu_test_ent_set(i, &(struct pmtu_entry) {0});
 
     i32 rc = 0;
 
-    pmtu_entry_set(&pmtu_cache[0], dest, 1400, now);
+    pmtu_test_ent_set(
+        0, &(struct pmtu_entry) {
+               .dest = dest, .pmtu = 1400, .valid = true, .updated_ms = now});
     if (pmtu_lookup(dest) != 1400) {
         rc = 1;
         goto out;
     }
 
-    pmtu_entry_write_begin(&pmtu_cache[0]);
-    pmtu_cache[0].updated_ms = now - PMTU_CACHE_AGE_MS;
-    pmtu_entry_write_end(&pmtu_cache[0]);
+    struct pmtu_entry aged = pmtu_cache[0];
+    aged.updated_ms = now - PMTU_CACHE_AGE_MS;
+    pmtu_test_ent_set(0, &aged);
     if (pmtu_lookup(dest) != 0) {
         rc = 2;
         goto out;
@@ -99,9 +119,26 @@ static i32 test_pmtu_cache_expiry_snapshot(void)
         goto out;
     }
 
+    /* A stamp later than the caller's clock is a fresh entry: a lookup still
+     * returns it, and an update must not raise it.
+     */
+    pmtu_test_ent_set(
+        0, &(struct pmtu_entry) {.dest = dest,
+                                 .pmtu = 1200,
+                                 .valid = true,
+                                 .updated_ms = time_current_ms().ms + 60000});
+    if (pmtu_lookup(dest) != 1200) {
+        rc = 5;
+        goto out;
+    }
+    if (pmtu_update(dest, 1400) != 1200) {
+        rc = 6;
+        goto out;
+    }
+
 out:
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++)
-        pmtu_cache[i] = saved[i];
+        pmtu_test_ent_set(i, &saved[i]);
 
     return rc;
 }

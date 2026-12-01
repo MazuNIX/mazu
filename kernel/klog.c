@@ -141,19 +141,6 @@ static void klog_ring_read(char *out, sz n)
         memcpy(out + first, &klog_buf[0], n - first);
 }
 
-sz klog_drain(char *out, sz max)
-{
-    u64 flags = spin_lock_irqsave(&klog_lock);
-
-    sz avail = (sz) (klog_head - klog_tail);
-    sz n = avail < max ? avail : max;
-    klog_ring_read(out, n);
-    klog_tail += n;
-
-    spin_unlock_irqrestore(&klog_lock, flags);
-    return n;
-}
-
 sz klog_peek(char *out, sz max)
 {
     u64 flags = spin_lock_irqsave(&klog_lock);
@@ -162,6 +149,19 @@ sz klog_peek(char *out, sz max)
     sz n = avail < max ? avail : max;
     klog_ring_read(out, n);
     /* Do NOT advance tail; peek only. */
+
+    spin_unlock_irqrestore(&klog_lock, flags);
+    return n;
+}
+
+sz klog_drain(char *out, sz max)
+{
+    u64 flags = spin_lock_irqsave(&klog_lock);
+
+    sz avail = (sz) (klog_head - klog_tail);
+    sz n = avail < max ? avail : max;
+    klog_ring_read(out, n);
+    klog_tail += n;
 
     spin_unlock_irqrestore(&klog_lock, flags);
     return n;
@@ -213,3 +213,4 @@ void klog_init(void)
 /* Self-tests */
 
 #include __INC_TEST(klog)
+#include __INC_TEST(eventlog)

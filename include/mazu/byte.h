@@ -94,11 +94,6 @@ static inline void *byte_buf_ptr(struct byte_buf bb)
 
 /* Byte array conversions. */
 
-static inline struct byte_array byte_array_from_buf(struct byte_buf bb)
-{
-    return byte_array_new(bb.dat, bb.len);
-}
-
 /* This is a convenience function that returns a void pointer to the start of
  * the byte array. It's nice when you want to cast the byte array to some other
  * kind of pointer because it spares you from doing an explicit cast.
@@ -109,11 +104,6 @@ static inline void *byte_array_ptr(struct byte_array ba)
 }
 
 /* Byte view conversions. */
-
-static inline struct byte_view byte_view_from_array(struct byte_array ba)
-{
-    return byte_view_new(ba.dat, ba.len);
-}
 
 static inline struct byte_view byte_view_from_buf(struct byte_buf bb)
 {

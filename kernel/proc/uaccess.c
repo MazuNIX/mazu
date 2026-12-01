@@ -9,8 +9,16 @@
 #include <mazu/pcpu.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
-#include <mazu/string.h>
 #include <mazu/uaccess.h>
+
+/* Whether [addr, addr+len) does not wrap and lies in [lo, hi). */
+static bool user_range_in_window(ptr addr, sz len, uptr lo, uptr hi)
+{
+    uptr uaddr = (uptr) addr;
+    if (uaddr > (uptr) (U64_MAX - len))
+        return false;
+    return uaddr >= lo && uaddr + (uptr) len <= hi;
+}
 
 /* Common range check for user address validation.
  *
@@ -19,14 +27,10 @@
  */
 static bool user_addr_range_ok(ptr addr, sz len, u16 vma_perms)
 {
-    uptr uaddr = (uptr) addr;
-
     if (len == 0)
         return true;
-    if (uaddr > (uptr) (U64_MAX - len))
-        return false;
-    uptr end = uaddr + (uptr) len;
-    if (uaddr < (uptr) USER_CODE_BASE || end > (uptr) USER_STACK_TOP)
+    if (!user_range_in_window(addr, len, (uptr) USER_CODE_BASE,
+                              (uptr) USER_STACK_TOP))
         return false;
 
     /* A user thread its exiting process has detached has no address space to
@@ -108,124 +112,6 @@ static bool user_addr_validate_cached(ptr addr, sz len, bool writable)
     return ok;
 }
 
-static inline void uaccess_copy_small_to_user(ptr udst, const void *src, sz len)
-{
-    const u8 *s = src;
-    volatile u8 *d = (volatile u8 *) udst;
-
-    switch (len) {
-    case 16:
-        d[15] = s[15];
-        __fallthrough;
-    case 15:
-        d[14] = s[14];
-        __fallthrough;
-    case 14:
-        d[13] = s[13];
-        __fallthrough;
-    case 13:
-        d[12] = s[12];
-        __fallthrough;
-    case 12:
-        d[11] = s[11];
-        __fallthrough;
-    case 11:
-        d[10] = s[10];
-        __fallthrough;
-    case 10:
-        d[9] = s[9];
-        __fallthrough;
-    case 9:
-        d[8] = s[8];
-        __fallthrough;
-    case 8:
-        d[7] = s[7];
-        __fallthrough;
-    case 7:
-        d[6] = s[6];
-        __fallthrough;
-    case 6:
-        d[5] = s[5];
-        __fallthrough;
-    case 5:
-        d[4] = s[4];
-        __fallthrough;
-    case 4:
-        d[3] = s[3];
-        __fallthrough;
-    case 3:
-        d[2] = s[2];
-        __fallthrough;
-    case 2:
-        d[1] = s[1];
-        __fallthrough;
-    case 1:
-        d[0] = s[0];
-        __fallthrough;
-    default:
-        break;
-    }
-}
-
-static inline void uaccess_copy_small_from_user(void *dst, ptr usrc, sz len)
-{
-    u8 *d = dst;
-    volatile const u8 *s = (volatile const u8 *) usrc;
-
-    switch (len) {
-    case 16:
-        d[15] = s[15];
-        __fallthrough;
-    case 15:
-        d[14] = s[14];
-        __fallthrough;
-    case 14:
-        d[13] = s[13];
-        __fallthrough;
-    case 13:
-        d[12] = s[12];
-        __fallthrough;
-    case 12:
-        d[11] = s[11];
-        __fallthrough;
-    case 11:
-        d[10] = s[10];
-        __fallthrough;
-    case 10:
-        d[9] = s[9];
-        __fallthrough;
-    case 9:
-        d[8] = s[8];
-        __fallthrough;
-    case 8:
-        d[7] = s[7];
-        __fallthrough;
-    case 7:
-        d[6] = s[6];
-        __fallthrough;
-    case 6:
-        d[5] = s[5];
-        __fallthrough;
-    case 5:
-        d[4] = s[4];
-        __fallthrough;
-    case 4:
-        d[3] = s[3];
-        __fallthrough;
-    case 3:
-        d[2] = s[2];
-        __fallthrough;
-    case 2:
-        d[1] = s[1];
-        __fallthrough;
-    case 1:
-        d[0] = s[0];
-        __fallthrough;
-    default:
-        break;
-    }
-}
-
 bool user_addr_valid(ptr addr, sz len)
 {
     return user_addr_validate_cached(addr, len, false);
@@ -236,22 +122,51 @@ bool user_addr_writable(ptr addr, sz len)
     return user_addr_validate_cached(addr, len, true);
 }
 
-/* The fault-recovery state lives in the current task, so a copy can be
- * preempted and migrate without interrupts disabled for the length of the copy.
- * Every caller runs in task context.
+/* Where a faulting uaccess_raw_copy resumes. */
+extern const char uaccess_raw_copy_resume[];
+
+/* Byte copy with sstatus.SUM set. It is assembly with no stack frame so that
+ * the trap handler can resume at its return instruction whatever the copy was
+ * doing: ra and sp are still the caller's. Resuming inside a compiled function
+ * (or a memcpy it called) would continue with the wrong frame.
  */
-static void uaccess_begin(u64 recover_sepc)
+static __naked void uaccess_raw_copy(void *dst __unused,
+                                     const void *src __unused,
+                                     sz len __unused)
+{
+    __asm__(
+        "blez a2, uaccess_raw_copy_resume\n"
+        "add a2, a0, a2\n" /* a2 = end of dst */
+        "1: lbu t0, 0(a1)\n"
+        "addi a1, a1, 1\n"
+        "addi a0, a0, 1\n"
+        "sb t0, -1(a0)\n"
+        "bne a0, a2, 1b\n"
+        ".globl uaccess_raw_copy_resume\n"
+        "uaccess_raw_copy_resume:\n"
+        "ret\n");
+}
+
+/* Copy len bytes under fault recovery, between a kernel buffer and a user range
+ * the caller has validated. Faults are recovered in trap_dispatch through
+ * uaccess_handle_page_fault(). The recovery state lives in the current task, so
+ * the copy can be preempted and migrate without interrupts disabled for its
+ * length; every caller runs in task context.
+ *
+ * Returns 0 or -EFAULT.
+ */
+static i64 uaccess_copy(void *dst, const void *src, sz len)
 {
     struct sched_task *td = sched_current_task();
     ALWAYS_ASSERT(td);
     td->td_uaccess.faulted = false;
-    td->td_uaccess.recover_sepc = recover_sepc;
+    td->td_uaccess.recover_sepc = (u64) (uptr) uaccess_raw_copy_resume;
     __atomic_store_n(&td->td_uaccess.active, true, __ATOMIC_RELEASE);
-}
 
-static i64 uaccess_end(void)
-{
-    struct sched_task *td = sched_current_task();
+    /* Set SUM so S-mode can access U-mode pages. */
+    uaccess_enable();
+    uaccess_raw_copy(dst, src, len);
+
     bool faulted = td->td_uaccess.faulted;
     __atomic_store_n(&td->td_uaccess.active, false, __ATOMIC_RELEASE);
     td->td_uaccess.recover_sepc = 0;
@@ -262,69 +177,25 @@ static i64 uaccess_end(void)
 
 i64 copy_to_user(ptr udst, const void *src, sz len)
 {
-    i64 rc = 0;
-
     if (!user_addr_writable(udst, len))
         return -(i64) EFAULT;
-    if (len == 0)
-        return 0;
-
-    uaccess_begin((u64) (uptr) __extension__ && fault_recover);
-
-    /* Set SUM so S-mode can access U-mode pages. Faults are recovered in
-     * trap_dispatch via uaccess_handle_page_fault().
-     */
-    uaccess_enable();
-    if (len <= 16)
-        uaccess_copy_small_to_user(udst, src, len);
-    else
-        memcpy((void *) udst, src, len);
-    goto out;
-
-fault_recover:
-    rc = -(i64) EFAULT;
-
-out:
-    if (uaccess_end() < 0)
-        rc = -(i64) EFAULT;
-    return rc;
+    return uaccess_copy((void *) udst, src, len);
 }
 
 i64 copy_from_user(void *dst, ptr usrc, sz len)
 {
-    i64 rc = 0;
-
     if (!user_addr_valid(usrc, len))
         return -(i64) EFAULT;
-    if (len == 0)
-        return 0;
-
-    uaccess_begin((u64) (uptr) __extension__ && fault_recover);
-    uaccess_enable();
-    if (len <= 16)
-        uaccess_copy_small_from_user(dst, usrc, len);
-    else
-        memcpy(dst, (const void *) usrc, len);
-    goto out;
-
-fault_recover:
-    rc = -(i64) EFAULT;
-
-out:
-    if (uaccess_end() < 0)
-        rc = -(i64) EFAULT;
-    return rc;
+    return uaccess_copy(dst, (const void *) usrc, len);
 }
 
 bool user_addr_in_proc_window(const struct proc *p, ptr addr, sz len)
 {
-    uptr uaddr = (uptr) addr;
-    if (uaddr > (uptr) (U64_MAX - len))
-        return false;
-    uptr end = uaddr + (uptr) len;
     if (p)
-        return uaddr >= (uptr) p->va_code_base && end <= (uptr) p->va_stack_top;
-    return uaddr >= (uptr) USER_CODE_BASE && end <= (uptr) USER_STACK_TOP;
+        return user_range_in_window(addr, len, (uptr) p->va_code_base,
+                                    (uptr) p->va_stack_top);
+    return user_range_in_window(addr, len, (uptr) USER_CODE_BASE,
+                                (uptr) USER_STACK_TOP);
 }
 
 /* Validate destination against page-table permissions (not VMAs). Used by the
@@ -352,54 +223,16 @@ static bool user_addr_valid_proc(struct proc *p, ptr addr, sz len)
 
 i64 copy_from_user_proc(struct proc *p, void *dst, ptr usrc, sz len)
 {
-    i64 rc = 0;
-
     if (!p || !user_addr_valid_proc(p, usrc, len))
         return -(i64) EFAULT;
-    if (len == 0)
-        return 0;
-
-    uaccess_begin((u64) (uptr) __extension__ && fault_recover_from_proc);
-    uaccess_enable();
-    if (len <= 16)
-        uaccess_copy_small_from_user(dst, usrc, len);
-    else
-        memcpy(dst, (const void *) usrc, len);
-    goto out;
-
-fault_recover_from_proc:
-    rc = -(i64) EFAULT;
-
-out:
-    if (uaccess_end() < 0)
-        rc = -(i64) EFAULT;
-    return rc;
+    return uaccess_copy(dst, (const void *) usrc, len);
 }
 
 i64 copy_to_user_proc(struct proc *p, ptr udst, const void *src, sz len)
 {
-    i64 rc = 0;
-
     if (!user_addr_writable_proc(p, udst, len))
         return -(i64) EFAULT;
-    if (len == 0)
-        return 0;
-
-    uaccess_begin((u64) (uptr) __extension__ && fault_recover_proc);
-    uaccess_enable();
-    if (len <= 16)
-        uaccess_copy_small_to_user(udst, src, len);
-    else
-        memcpy((void *) udst, src, len);
-    goto out;
-
-fault_recover_proc:
-    rc = -(i64) EFAULT;
-
-out:
-    if (uaccess_end() < 0)
-        rc = -(i64) EFAULT;
-    return rc;
+    return uaccess_copy((void *) udst, src, len);
 }
 
 bool uaccess_handle_page_fault(struct trap_frame *tf)

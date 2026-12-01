@@ -56,57 +56,38 @@ static i32 proc_detach_thread_cap_slot_locked(struct sched_task *td)
     return slot;
 }
 
-/* Interrupts go off before lockdep_acquire and back on after lockdep_release:
- * lockdep state is per hart, and a preemptible syscall could otherwise migrate
- * between the two and leave the level marked held on the wrong hart.
- */
 u64 proc_table_lock_irqsave(void)
 {
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_PROC);
-    spin_lock(&proc_table_lock);
-    return flags;
+    return lockdep_spin_lock_irqsave(&proc_table_lock, LOCK_LEVEL_PROC);
 }
 
 void proc_table_unlock_irqrestore(u64 flags)
 {
-    spin_unlock(&proc_table_lock);
-    lockdep_release(LOCK_LEVEL_PROC);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&proc_table_lock, LOCK_LEVEL_PROC, flags);
 }
 
 u64 proc_fd_lock_irqsave(struct proc *p)
 {
     assert(p);
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_FD);
-    spin_lock(&p->fd_lock);
-    return flags;
+    return lockdep_spin_lock_irqsave(&p->fd_lock, LOCK_LEVEL_FD);
 }
 
 void proc_fd_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock(&p->fd_lock);
-    lockdep_release(LOCK_LEVEL_FD);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&p->fd_lock, LOCK_LEVEL_FD, flags);
 }
 
 u64 proc_sig_lock_irqsave(struct proc *p)
 {
     assert(p);
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_SIG);
-    spin_lock(&p->sig_lock);
-    return flags;
+    return lockdep_spin_lock_irqsave(&p->sig_lock, LOCK_LEVEL_SIG);
 }
 
 void proc_sig_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock(&p->sig_lock);
-    lockdep_release(LOCK_LEVEL_SIG);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&p->sig_lock, LOCK_LEVEL_SIG, flags);
 }
 
 static u16 proc_alloc_pid_locked(void)
@@ -442,13 +423,6 @@ void proc_reap_exited_thread(struct proc *p, struct sched_task *td)
     proc_drop_thread_token(p, token);
 }
 
-void proc_close_fd_locked(struct proc *p, i32 fd)
-{
-    assert(p);
-    assert(fd >= 0 && fd < PROC_FD_MAX);
-    (void) cap_close_fd(p, fd);
-}
-
 void proc_close_fd(struct proc *p, i32 fd)
 {
     (void) cap_close_fd(p, fd);
@@ -629,6 +603,20 @@ void proc_for_each(proc_iter_cb_t cb, void *ctx)
     proc_table_unlock_irqrestore(flags);
 }
 
+struct sched_task *proc_find_thread_locked(u32 tid)
+{
+    for (sz i = 0; i < PROC_MAX; i++) {
+        if (proc_table[i].state == PROC_STATE_FREE)
+            continue;
+        for (u8 t = 0; t < PROC_THREAD_MAX; t++) {
+            struct sched_task *td = proc_table[i].tasks[t];
+            if (td && td->id == tid && td->state != TD_STATE_TERMINATING)
+                return td;
+        }
+    }
+    return NULL;
+}
+
 /* The first zombie that is parent's child by pid and generation, or NULL. After
  * pid reuse a pid match alone can be another parent's child.
  */
@@ -782,6 +770,17 @@ struct result proc_map_user_page(struct proc *p, vaddr_t vaddr, u16 perms)
     return result_ok();
 }
 
+/* Return an unmapped user page to kvalloc (identity-mapped, so the physical
+ * address converts back).
+ */
+static void proc_release_page(paddr_t paddr)
+{
+    struct result_vaddr_t va = phys_to_virt(paddr);
+    if (!va.is_error)
+        kvalloc_free(
+            byte_array_new((byte *) result_vaddr_t_checked(va), PAGE_SIZE));
+}
+
 bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
 {
     assert(p);
@@ -793,12 +792,8 @@ bool proc_unmap_user_page(struct proc *p, vaddr_t vaddr)
          * shatter. If it ever fails, leak the page rather than free it while it
          * is still mapped.
          */
-        bool unmapped = !paging_unmap_page(vaddr).is_error;
-        struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
-        if (unmapped && !va.is_error) {
-            vaddr_t kva = result_vaddr_t_checked(va);
-            kvalloc_free(byte_array_new((byte *) kva, PAGE_SIZE));
-        }
+        if (!paging_unmap_page(vaddr).is_error)
+            proc_release_page(p->user_pages[i].paddr);
 
         p->n_user_pages--;
         p->user_pages[i] = p->user_pages[p->n_user_pages];
@@ -825,14 +820,8 @@ void proc_free_user_pages(struct proc *p)
     if (p->n_user_pages != 0) /* an empty or failed process mapped nothing */
         paging_flush_remote(0);
     for (sz i = 0; i < p->n_user_pages; i++) {
-        if (p->user_pages[i].paddr == 0)
-            continue;
-        /* Convert paddr back to vaddr for kvalloc_free (identity-mapped). */
-        struct result_vaddr_t va = phys_to_virt(p->user_pages[i].paddr);
-        if (!va.is_error) {
-            vaddr_t kva = result_vaddr_t_checked(va);
-            kvalloc_free(byte_array_new((byte *) kva, PAGE_SIZE));
-        }
+        if (p->user_pages[i].paddr != 0)
+            proc_release_page(p->user_pages[i].paddr);
     }
     p->n_user_pages = 0;
 }
@@ -880,11 +869,6 @@ bool proc_remove_vma(struct proc *p, vaddr_t base, sz len)
     }
     proc_vma_write_end(p, flags);
     return removed;
-}
-
-bool proc_vma_contains(struct proc *p, ptr addr, sz len)
-{
-    return proc_vma_check_access(p, addr, len, 0);
 }
 
 /* Whether VMA i of p covers [uaddr, uend) with required_perms; *covers says

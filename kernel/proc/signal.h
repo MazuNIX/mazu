@@ -10,47 +10,21 @@
 #define MAZU_SIGNAL_H
 
 #include <isr.h>
+#include <mazu/abi.h>
 #include <mazu/errordef.h>
 #include <mazu/posix_time.h>
 #include <mazu/proc.h>
 #include <mazu/sched.h>
 #include <mazu/uaccess.h>
 
-/* Signal numbers (POSIX subset). */
-#define SIGHUP 1
-#define SIGINT 2
-#define SIGQUIT 3
-#define SIGILL 4
-#define SIGABRT 6
-#define SIGFPE 8
-#define SIGKILL 9
-#define SIGUSR1 10
-#define SIGSEGV 11
-#define SIGUSR2 12
-#define SIGPIPE 13
-#define SIGALRM 14
-#define SIGTERM 15
-#define SIGCHLD 17
-
 /* Signal disposition values. */
 #define SIG_DFL ((sig_handler_fn_t) 0)
 #define SIG_IGN ((sig_handler_fn_t) 1)
-
-/* sigprocmask(2) how arguments. */
-#define SIG_BLOCK 0
-#define SIG_UNBLOCK 1
-#define SIG_SETMASK 2
 
 static inline u32 sig_bit(i32 signo)
 {
     return 1U << signo;
 }
-
-/* Initialize per-process signal state for a new process. The per-thread fields
- * (pending/blocked/frame_*) live in struct sched_task::td_sig and are zeroed at
- * task creation, not here.
- */
-void signal_init(struct signal_state *ss);
 
 /* Enqueue a signal to a process. Process-directed delivery records the bit in
  * proc_pending and picks one thread only as a wakeup hint.

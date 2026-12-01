@@ -2,6 +2,8 @@
 #include <mazu/blkdev.h>
 #include <mazu/selftest.h>
 
+#include "tests-common.h"
+
 static i32 selftest_virtio_blk_probe(void)
 {
     /* Probe if not already done (selftest mode runs before init). */
@@ -100,3 +102,23 @@ static i32 selftest_virtio_blk_async(void)
 }
 
 DEFINE_SELFTEST(virtio_blk_async, selftest_virtio_blk_async);
+
+/* Queue setup refuses a size the drivers cannot use: none, not a power of two,
+ * or too small. A register file in memory stands in for the device.
+ */
+static i32 selftest_virtio_queue_size_rejected(void)
+{
+    static u32 regs[VMIO_CONFIG / sizeof(u32)];
+    const u32 bad[] = {0, 12, 2};
+    struct vmio_vq vq;
+
+    for (u32 i = 0; i < countof(bad); i++) {
+        regs[VMIO_QUEUE_NUM_MAX / sizeof(u32)] = bad[i];
+        struct result res = vmio_setup_queue(
+            (u64) (uptr) regs, VMIO_VERSION_MODERN, 0, 3, VBQ_SIZE, &vq);
+        SELFTEST_ASSERT(res.is_error && res.code == ENODEV, 1 + (i32) i);
+    }
+    return 0;
+}
+DEFINE_SELFTEST(virtio_queue_size_rejected,
+                selftest_virtio_queue_size_rejected);

@@ -2,18 +2,26 @@
 /*
  * DAG-based init system.
  *
- * Replaces the level-based init hook framework with a dependency graph. Tasks
- * declare which stages they require (must be satisfied before running) and
- * which stages they entail (satisfied after running). A topological sort
+ * Tasks declare which stages they require (must be satisfied before running)
+ * and which stages they entail (satisfied after running). A topological sort
  * (Kahn's algorithm) determines execution order.
  *
- * All data lives in BSS or linker sections - no heap allocation needed.
+ * Descriptors live in a linker section and the sort works on the stack - no
+ * heap allocation needed.
  */
 
 #ifndef MAZU_INITGRAPH_H
 #define MAZU_INITGRAPH_H
 
 #include <mazu/base.h>
+#include <mazu/stringdef.h>
+
+/* CPU lifecycle passes: the boot hart runs PRIMARY once, and each secondary
+ * hart runs SECONDARY as it comes up. A task runs in every pass whose flag it
+ * carries.
+ */
+#define INIT_FLAG_PRIMARY BIT(0)
+#define INIT_FLAG_SECONDARY BIT(1)
 
 /* Maximum graph dimensions.  Sized for current kernel; bump if needed. */
 #define INITGRAPH_MAX_TASKS 32
@@ -45,7 +53,7 @@ typedef void (*initgraph_fn_t)(u32 lifecycle_flag);
  * INIT_TASK macro.
  */
 struct initgraph_task {
-    const char *name;  /* human-readable, for debug/cycle reports */
+    struct str name;   /* human-readable, for debug/cycle reports */
     initgraph_fn_t fn; /* init function */
     u8
         requires[
@@ -64,7 +72,7 @@ struct initgraph_task {
 #define INIT_TASK(name_, fn_, req_, ent_, flags_)                \
     static const __used __section(".initgraph")                  \
         __aligned(8) struct initgraph_task __initgraph_##fn_ = { \
-            .name = (name_),                                     \
+            .name = STR_STATIC(name_),                           \
             .fn = (fn_),                                         \
             .requires = {req_},                                  \
             .entails = {ent_},                                   \

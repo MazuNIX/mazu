@@ -213,7 +213,6 @@ struct vfs_ops devfs_vfs_ops(void)
         .create = vfs_readonly_mutation,
         .unlink = vfs_readonly_mutation,
         .mkdir = vfs_readonly_mutation,
-        .rmdir = vfs_readonly_mutation,
     };
 }
 

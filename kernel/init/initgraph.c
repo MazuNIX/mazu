@@ -3,8 +3,9 @@
  * DAG-based init system - topological sort engine.
  *
  * Uses Kahn's algorithm over initgraph_task descriptors collected by the linker
- * into the .initgraph section. All working storage is in BSS. no heap
- * allocation is needed (this runs before the allocator in some configurations).
+ * into the .initgraph section. All working storage is on the caller's stack, so
+ * no heap allocation is needed (this runs before the allocator in some
+ * configurations), and secondary harts can run their pass concurrently.
  *
  * The graph is bipartite: tasks and stages. A task with INIT_ENTAILS(stage) has
  * an edge task -> stage; a task with INIT_REQUIRES(stage) has an edge stage ->
@@ -16,16 +17,11 @@
 
 #include <mazu/assert.h>
 #include <mazu/base.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/print.h>
 
 extern const struct initgraph_task __initgraph_start[];
 extern const struct initgraph_task __initgraph_end[];
-
-/* BSS working arrays sized for INITGRAPH_MAX_TASKS. */
-static u16 in_degree[INITGRAPH_MAX_TASKS];
-static u16 queue[INITGRAPH_MAX_TASKS];
 
 /* For each stage, track which tasks entail it and how many. A stage is
  * "satisfied" when all providers have executed.
@@ -35,11 +31,16 @@ struct stage_providers {
     u8 count;                         /* number of providers */
 };
 
-static struct stage_providers providers[INITGRAPH_MAX_STAGES];
-
 void initgraph_run(u32 lifecycle_flag)
 {
     ALWAYS_ASSERT(lifecycle_flag != 0);
+
+    /* Per-call working arrays: every secondary hart runs its pass at the same
+     * time, so shared static storage would let the passes corrupt each other.
+     */
+    u16 in_degree[INITGRAPH_MAX_TASKS];
+    u16 queue[INITGRAPH_MAX_TASKS];
+    struct stage_providers providers[INITGRAPH_MAX_STAGES];
 
     const struct initgraph_task *base = __initgraph_start;
     sz n_total = __initgraph_end - __initgraph_start;

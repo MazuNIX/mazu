@@ -419,37 +419,6 @@ struct result_sfs sfs_mount(struct bcache *cache)
     return result_sfs_ok(fs);
 }
 
-struct result sfs_fsck(struct sfs *fs)
-{
-    assert(fs);
-    struct bcache *cache = fs->cache;
-    struct sfs_super *super = &fs->super;
-
-    /* Verify every non-free dirent's sectors are marked allocated. */
-    for (u32 i = 0; i < super->n_dirents; i++) {
-        struct buf *b;
-        struct sfs_dirent *d = sfs_read_dirent(cache, super, i, &b);
-        if (!d)
-            continue;
-        if (d->type == SFS_TYPE_FILE && d->size > 0) {
-            u32 nsectors =
-                (d->size + BCACHE_SECTOR_SIZE - 1) / BCACHE_SECTOR_SIZE;
-            for (u32 s = d->start_sector; s < d->start_sector + nsectors; s++) {
-                if (!bitmap_get(cache, super, s)) {
-                    bcache_release(b);
-                    pr_warn(STR("sfs: fsck: dirent %u sector %u not "
-                                "allocated\n"),
-                            i, s);
-                    return result_error(EIO);
-                }
-            }
-        }
-        bcache_release(b);
-    }
-
-    return result_ok();
-}
-
 /* VFS adapter */
 
 struct sfs_file {
@@ -911,63 +880,6 @@ static struct result sfs_vfs_mkdir(void *ctx, struct str path)
     return result_ok();
 }
 
-static struct result sfs_vfs_rmdir(void *ctx, struct str path)
-{
-    struct sfs *fs = ctx;
-
-    u64 flags = spin_lock_irqsave(&fs->lock);
-
-    u32 idx = sfs_lookup(fs->cache, &fs->super, path);
-    if (idx == SFS_MAX_DIRENTS || idx == 0) {
-        spin_unlock_irqrestore(&fs->lock, flags);
-        return result_error(ENOENT);
-    }
-
-    struct buf *db;
-    struct sfs_dirent *d = sfs_read_dirent(fs->cache, &fs->super, idx, &db);
-    if (!d) {
-        spin_unlock_irqrestore(&fs->lock, flags);
-        return result_error(EIO);
-    }
-
-    if (d->type != SFS_TYPE_DIR) {
-        bcache_release(db);
-        spin_unlock_irqrestore(&fs->lock, flags);
-        return result_error(ENOTDIR);
-    }
-    bcache_release(db);
-
-    /* Check directory is empty. */
-    for (u32 i = 0; i < fs->super.n_dirents; i++) {
-        struct buf *cb;
-        struct sfs_dirent *cd = sfs_read_dirent(fs->cache, &fs->super, i, &cb);
-        if (!cd)
-            continue;
-        if (cd->type != SFS_TYPE_FREE && cd->parent_idx == (u16) idx) {
-            bcache_release(cb);
-            spin_unlock_irqrestore(&fs->lock, flags);
-            return result_error(ENOTEMPTY);
-        }
-        bcache_release(cb);
-    }
-
-    /* Free the entry. */
-    d = sfs_read_dirent(fs->cache, &fs->super, idx, &db);
-    if (!d) {
-        spin_unlock_irqrestore(&fs->lock, flags);
-        return result_error(EIO);
-    }
-    d->type = SFS_TYPE_FREE;
-    bcache_mark_dirty(db);
-    bcache_mark_meta(db);
-    bcache_release(db);
-
-    bcache_sync(fs->cache);
-    spin_unlock_irqrestore(&fs->lock, flags);
-
-    return result_ok();
-}
-
 struct vfs_ops sfs_vfs_ops(void)
 {
     return (struct vfs_ops) {
@@ -980,7 +892,6 @@ struct vfs_ops sfs_vfs_ops(void)
         .create = sfs_vfs_create,
         .unlink = sfs_vfs_unlink,
         .mkdir = sfs_vfs_mkdir,
-        .rmdir = sfs_vfs_rmdir,
     };
 }
 

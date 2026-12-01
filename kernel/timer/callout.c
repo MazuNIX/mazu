@@ -77,13 +77,11 @@ static void callout_reprogram_locked(u32 cpu)
 void callout_reprogram_local(void)
 {
     u32 cpu = get_cpuid();
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_CALLOUT);
-    spin_lock(&callout_lock[cpu]);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&callout_lock[cpu], LOCK_LEVEL_CALLOUT);
     callout_reprogram_locked(cpu);
-    spin_unlock(&callout_lock[cpu]);
-    lockdep_release(LOCK_LEVEL_CALLOUT);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&callout_lock[cpu], LOCK_LEVEL_CALLOUT,
+                                   flags);
 }
 
 /* Insert 'c' into the sorted list for 'cpu'.  Caller holds the lock. */
@@ -135,16 +133,14 @@ void callout_set_ticks(struct callout *c,
         cpu = (c->flags & CALLOUT_FLAG_ARMED) ? c->cpu : get_cpuid();
         assert(cpu < MAX_CPUS);
 
-        flags = intr_disable();
-        lockdep_acquire(LOCK_LEVEL_CALLOUT);
-        spin_lock(&callout_lock[cpu]);
+        flags =
+            lockdep_spin_lock_irqsave(&callout_lock[cpu], LOCK_LEVEL_CALLOUT);
         old_head = callout_list[cpu].next;
 
         /* If armed, verify cpu hasn't migrated. */
         if ((c->flags & CALLOUT_FLAG_ARMED) && c->cpu != cpu) {
-            spin_unlock(&callout_lock[cpu]);
-            lockdep_release(LOCK_LEVEL_CALLOUT);
-            intr_restore(flags);
+            lockdep_spin_unlock_irqrestore(&callout_lock[cpu],
+                                           LOCK_LEVEL_CALLOUT, flags);
             continue;
         }
 
@@ -183,14 +179,8 @@ void callout_set_ticks(struct callout *c,
         }
     }
 
-    spin_unlock(&callout_lock[cpu]);
-    lockdep_release(LOCK_LEVEL_CALLOUT);
-    intr_restore(flags);
-}
-
-void callout_set_usec(struct callout *c, u64 usec, callout_fn_t func, void *arg)
-{
-    callout_set_ticks(c, time_usec_to_ticks(usec), func, arg);
+    lockdep_spin_unlock_irqrestore(&callout_lock[cpu], LOCK_LEVEL_CALLOUT,
+                                   flags);
 }
 
 void callout_cancel(struct callout *c)
@@ -210,22 +200,19 @@ void callout_cancel(struct callout *c)
             return; /* already fired or canceled */
 
         u32 cpu = c->cpu;
-        u64 flags = intr_disable();
-        lockdep_acquire(LOCK_LEVEL_CALLOUT);
-        spin_lock(&callout_lock[cpu]);
+        u64 flags =
+            lockdep_spin_lock_irqsave(&callout_lock[cpu], LOCK_LEVEL_CALLOUT);
 
         if (!(c->flags & CALLOUT_FLAG_ARMED)) {
-            spin_unlock(&callout_lock[cpu]);
-            lockdep_release(LOCK_LEVEL_CALLOUT);
-            intr_restore(flags);
+            lockdep_spin_unlock_irqrestore(&callout_lock[cpu],
+                                           LOCK_LEVEL_CALLOUT, flags);
             return;
         }
 
         if (c->cpu != cpu) {
             /* Migrated while the lock was being acquired; retry. */
-            spin_unlock(&callout_lock[cpu]);
-            lockdep_release(LOCK_LEVEL_CALLOUT);
-            intr_restore(flags);
+            lockdep_spin_unlock_irqrestore(&callout_lock[cpu],
+                                           LOCK_LEVEL_CALLOUT, flags);
             continue;
         }
 
@@ -248,9 +235,8 @@ void callout_cancel(struct callout *c)
             }
         }
 
-        spin_unlock(&callout_lock[cpu]);
-        lockdep_release(LOCK_LEVEL_CALLOUT);
-        intr_restore(flags);
+        lockdep_spin_unlock_irqrestore(&callout_lock[cpu], LOCK_LEVEL_CALLOUT,
+                                       flags);
 
         if (need_remote_ipi)
             ipi_send(cpu, IPI_TIMER);
@@ -307,9 +293,8 @@ void callout_process(void)
         u64 now = time_rdtime();
         int n = 0;
 
-        u64 flags = intr_disable();
-        lockdep_acquire(LOCK_LEVEL_CALLOUT);
-        spin_lock(&callout_lock[cpu]);
+        u64 flags =
+            lockdep_spin_lock_irqsave(&callout_lock[cpu], LOCK_LEVEL_CALLOUT);
 
         while (!list_empty(&callout_list[cpu]) && n < CALLOUT_BATCH) {
             struct callout *c =
@@ -340,17 +325,12 @@ void callout_process(void)
         /* If nothing was collected, reprogram and exit - single reprogram point
          * when no more work remains.
          */
-        if (n == 0) {
+        if (n == 0)
             callout_reprogram_locked(cpu);
-            spin_unlock(&callout_lock[cpu]);
-            lockdep_release(LOCK_LEVEL_CALLOUT);
-            intr_restore(flags);
+        lockdep_spin_unlock_irqrestore(&callout_lock[cpu], LOCK_LEVEL_CALLOUT,
+                                       flags);
+        if (n == 0)
             return;
-        }
-
-        spin_unlock(&callout_lock[cpu]);
-        lockdep_release(LOCK_LEVEL_CALLOUT);
-        intr_restore(flags);
 
         for (int i = 0; i < n; i++) {
             /* Measure lateness: how far past deadline this callback fired.
@@ -389,12 +369,6 @@ void callout_subsys_init(void)
     u32 cpu = get_cpuid();
     list_init(&callout_list[cpu]);
     callout_lock[cpu] = (spinlock_t) SPINLOCK_INITIALIZER;
-}
-
-bool callout_list_empty(void)
-{
-    u32 cpu = get_cpuid();
-    return list_empty(&callout_list[cpu]);
 }
 
 void callout_get_stats(struct callout_stats *out)

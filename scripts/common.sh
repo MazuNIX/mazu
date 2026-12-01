@@ -17,6 +17,11 @@ set_colors() {
     fi
 }
 
+# Libc calls with safer replacements, as an ERE alternation. The pre-commit hook
+# and .ci/check-security.sh both reject them.
+# shellcheck disable=SC2034
+BANNED_FUNCTIONS='gets|sprintf|vsprintf|strcpy|stpcpy|strcat|atoi|atol|atoll|atof|mktemp|tmpnam|tempnam'
+
 # Print the clang-format binary to use, or nothing if version 22 is missing.
 # clang-format layout differs between major versions and CI pins 22, so any
 # other version would report false drift.

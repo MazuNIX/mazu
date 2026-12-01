@@ -9,6 +9,7 @@
 #ifndef MAZU_ERRORDEF_H
 #define MAZU_ERRORDEF_H
 
+#include <mazu/abi.h>
 #include <mazu/base.h>
 #include <mazu/stringdef.h>
 
@@ -67,61 +68,6 @@ static inline struct result result_ok(void)
         .code = 0,
     };
 }
-
-/* Error codes. These are the errno values because these are well-known and seem
- * exhaustive enough. For example, see https://en.wikipedia.org/wiki/Errno.h
- */
-
-#define EPERM 1
-#define ENOENT 2
-#define ESRCH 3
-#define EINTR 4
-#define EIO 5
-#define ENXIO 6
-#define ENOEXEC 8
-#define EBADF 9
-#define ECHILD 10
-#define EAGAIN 11
-#define ENOMEM 12
-#define EACCES 13
-#define EFAULT 14
-#define EBUSY 16
-#define EEXIST 17
-#define ENODEV 19
-#define ENOTDIR 20
-#define EISDIR 21
-#define EINVAL 22
-#define ENFILE 23
-#define EMFILE 24
-#define ENOTTY 25
-#define EFBIG 27
-#define ENOSPC 28
-#define ESPIPE 29
-#define EROFS 30
-#define EPIPE 32
-#define ERANGE 34
-#define EDEADLK 35
-#define ENAMETOOLONG 36
-#define ENOSYS 38
-#define ENOTEMPTY 39
-#define EMSGSIZE 90
-#define EADDRINUSE 98
-#define EADDRNOTAVAIL 99
-#define ECONNRESET 104
-#define ENOBUFS 105
-#define ETIMEDOUT 110
-#define ECONNREFUSED 111
-#define EHOSTUNREACH 113
-#define ECANCELED 125 /* operation canceled (POSIX, pthread_cancel) */
-#define ENOTSUP 95    /* operation not supported (POSIX) */
-
-/* POSIX robust-mutex semantics: the previous owner died holding the lock
- * (EOWNERDEAD), or the protected state cannot be recovered and the mutex is now
- * permanently unusable (ENOTRECOVERABLE). Numbers match Linux's
- * asm-generic/errno.h so libc wrappers do not need translation.
- */
-#define EOWNERDEAD 130
-#define ENOTRECOVERABLE 131
 
 static inline struct str error_code_str(u16 code)
 {

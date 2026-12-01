@@ -507,6 +507,4 @@ struct byte_array fdt_find_rng_seed(u8 *fdt, u32 len, u32 min_len)
     return none;
 }
 
-#if CONFIG_SEMIHOSTING
 #include __INC_TEST(fdt)
-#endif /* CONFIG_SEMIHOSTING */

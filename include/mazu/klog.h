@@ -2,9 +2,9 @@
 /*
  * Kernel log ring buffer.
  *
- * IRQ-safe write path (irqsave spinlock). Drain kthread consumes the ring to
- * UART. After klog_init, printk output goes through the ring instead of
- * directly to UART, decoupling console I/O from task latency.
+ * IRQ-safe write path (irqsave spinlock). After klog_init, printk output is
+ * teed: it is captured in the ring and still written to the console
+ * synchronously. No task drains the ring; /api/klog peeks at it.
  *
  * Overflow: oldest data is dropped, klog_dropped() tracks lost bytes.
  */
@@ -36,8 +36,8 @@ void klog_security_event(const char *action,
                          u16 tid,
                          u64 syscall_nr,
                          u16 err_code);
-sz klog_drain(char *out, sz max);
 sz klog_peek(char *out, sz max);
+sz klog_drain(char *out, sz max);
 bool klog_has_data(void);
 u64 klog_dropped(void);
 

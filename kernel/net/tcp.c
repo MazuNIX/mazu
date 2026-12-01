@@ -5,7 +5,6 @@
 #include <mazu/assert.h>
 #include <mazu/byte.h>
 #include <mazu/eventlog.h>
-#include <mazu/init.h>
 #include <mazu/initgraph.h>
 #include <mazu/kvalloc.h>
 #include <mazu/list.h>
@@ -39,7 +38,7 @@ static bool global_tcp_is_initialized;
  */
 static spinlock_t tcp_pool_lock = SPINLOCK_INITIALIZER;
 
-/* Observability counters (item 22). */
+/* Observability counters. */
 static sz global_tcp_stats_bytes_tx;
 static sz global_tcp_stats_bytes_rx;
 static sz global_tcp_stats_retransmits;
@@ -197,13 +196,6 @@ static_assert(sizeof(struct tcp_option_ts) == 12,
 
 #define TCP_OPT_TS_KIND 8
 #define TCP_OPT_TS_LENGTH 10
-
-#if CONFIG_TCP_SACK
-#define TCP_OPT_SACK_PERMITTED_KIND 4   /* RFC 2018 */
-#define TCP_OPT_SACK_PERMITTED_LENGTH 2 /* RFC 2018 */
-#define TCP_OPT_SACK_KIND 5             /* RFC 2018 */
-#define TCP_SACK_MAX_BLOCKS 3
-#endif
 
 /* Circular receive buffer
  *
@@ -589,21 +581,9 @@ static const struct tcp_cc_ops tcp_cc_reno = {
     .on_timeout = tcp_cc_reno_on_timeout,
 };
 
-#if CONFIG_TCP_SACK
-struct tcp_sack_block {
-    u32 left_edge;
-    u32 right_edge;
-};
-#endif
-
 struct tsopt {
     bool have_ts;
     u32 tsval, tsecr;
-#if CONFIG_TCP_SACK
-    bool have_sack_permitted;
-    u8 n_sack_blocks;
-    struct tcp_sack_block sack_blocks[3];
-#endif
 };
 
 /* Magic number for struct tcp_conn (ASCII 'tcp '). */
@@ -661,10 +641,6 @@ struct tcp_conn {
     struct ipv4_addr host_addr;
     struct ipv4_addr peer_addr;
     u8 ooo_buf[1500];
-#if CONFIG_TCP_SACK
-    u8 n_ooo_slots;
-    struct tcp_sack_block ooo_blocks[3];
-#endif
 };
 
 static inline const struct tcp_notify *tcp_notify_get(struct tcp_conn *conn)
@@ -690,11 +666,10 @@ static inline const struct tcp_notify *tcp_notify_get(struct tcp_conn *conn)
  * module-internal pointer. The default instance wires to real platform
  * functions; kernel selftests can swap in a mock.
  */
-const struct net_ops net_ops_default = {
+static const struct net_ops net_ops_default = {
     .current_ms = time_current_ms,
     .rdtime = time_rdtime,
-    .timebase_freq = time_get_timebase_freq,
-    .ip_send = ipv4_send_packet,
+    .ip_send = ipv4_send_packet_from,
     .ip_route_addr = ipv4_route_interface_addr,
     .ip_route_mtu = ipv4_route_mtu,
 };
@@ -921,27 +896,37 @@ static inline void tcp_conn_set_internal_timeout(struct tcp_conn *conn)
     tcp_timer_hint(conn->internal_timeout.ms);
 }
 
+/* Apply a connection's expired internal timeout, if any. A connection the user
+ * no longer holds (TIME_WAIT, SYN_RCVD, LAST_ACK, FIN_WAIT, and so on) is
+ * freed. A SYN_SENT one is only reset, since the user holds the pointer: it
+ * learns of the reset from tcp_conn_is_connected and must call
+ * tcp_conn_close().
+ *
+ * Returns whether the timeout applied.
+ */
+static bool tcp_conn_expire(struct tcp_conn *conn, u64 now_ms)
+{
+    if (now_ms < conn->internal_timeout.ms)
+        return false;
+    if (tcp_conn_is_internal(conn)) {
+        tcp_free_conn(conn);
+        return true;
+    }
+    if (conn->state == TCP_CONN_STATE_SYN_SENT) {
+        tcp_set_state(conn, TCP_CONN_STATE_RESET);
+        return true;
+    }
+    return false;
+}
+
 static inline void tcp_purge_old_conn(void)
 {
+    /* One clock read for the whole pass: it runs with interrupts off. */
+    u64 now_ms = tcp_net_ops->current_ms().ms;
     for (sz i = 0; i < TCP_CONN_MAX_NUM; i++) {
         struct tcp_conn *conn = &global_tcp_conn_table[i];
-        if (!conn->is_used)
-            continue;
-
-        if (tcp_conn_is_internal(conn) &&
-            tcp_net_ops->current_ms().ms >= conn->internal_timeout.ms) {
-            tcp_free_conn(conn);
-            continue;
-        }
-
-        /* SYN_SENT timeout: user holds pointer, so transition to RESET rather
-         * than freeing. User detects this via tcp_conn_is_connected returning
-         * false and must call tcp_conn_close().
-         */
-        if (conn->state == TCP_CONN_STATE_SYN_SENT &&
-            tcp_net_ops->current_ms().ms >= conn->internal_timeout.ms) {
-            tcp_set_state(conn, TCP_CONN_STATE_RESET);
-        }
+        if (conn->is_used)
+            (void) tcp_conn_expire(conn, now_ms);
     }
 }
 
@@ -1584,12 +1569,12 @@ static struct result tcp_send_segment_noqueue_raw(struct ipv4_addr host_addr,
         .urgent = net_u16_from_u16(0),
     };
 
-    struct tcp_ip_pseudo_header pseudo_hdr = {
+    struct ipv4_pseudo_header pseudo_hdr = {
         .src_addr = host_addr,
         .dest_addr = peer_addr,
         .zero = 0,
         .protocol = IPV4_PROTOCOL_TCP,
-        .tcp_length = net_u16_from_u16(sizeof(hdr) + opt_size + payload_len),
+        .length = net_u16_from_u16(sizeof(hdr) + opt_size + payload_len),
     };
 
     net_u16 checksum = net_u16_from_u16(0);
@@ -1635,8 +1620,8 @@ static struct result tcp_send_segment_noqueue_raw(struct ipv4_addr host_addr,
     assert(byte_buf_append(buf, byte_view_new((void *) &hdr, sizeof(hdr))) ==
            sizeof(hdr));
 
-    return ipv4_send_packet_from(host_addr, peer_addr, IPV4_PROTOCOL_TCP, sb,
-                                 tmp);
+    return tcp_net_ops->ip_send(host_addr, peer_addr, IPV4_PROTOCOL_TCP, sb,
+                                tmp);
 }
 
 static struct result tcp_send_segment_noqueue(struct tcp_conn *conn,
@@ -1984,17 +1969,8 @@ static struct result tcp_poll_retransmit_locked(struct arena tmp)
             continue;
         }
 
-        /* Internal timeout (TIME_WAIT, SYN_RCVD, LAST_ACK, FIN_WAIT, etc.):
-         * free or reset the connection so it doesn't block the heap root.
-         */
-        if (tcp_conn_is_internal(conn) && now_ms >= conn->internal_timeout.ms) {
-            tcp_free_conn(conn);
-            tcp_heap_rebuild();
-            continue;
-        }
-        if (conn->state == TCP_CONN_STATE_SYN_SENT &&
-            now_ms >= conn->internal_timeout.ms) {
-            tcp_set_state(conn, TCP_CONN_STATE_RESET);
+        /* Rebuild after an expiry, so the connection doesn't block the root. */
+        if (tcp_conn_expire(conn, now_ms)) {
             tcp_heap_rebuild();
             continue;
         }
@@ -2716,16 +2692,6 @@ static struct result tcp_handle_receive_time_wait(struct tcp_conn *conn,
     return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
 }
 
-static bool tcp_checksum_is_ok(struct tcp_ip_pseudo_header pseudo_hdr,
-                               struct byte_view segment)
-{
-    net_u16 checksum = net_u16_from_u16(0);
-    checksum = internet_checksum_iterate(
-        checksum, byte_view_new((void *) &pseudo_hdr, sizeof(pseudo_hdr)));
-    checksum = internet_checksum_iterate(checksum, segment);
-    return internet_checksum_finalize(checksum).inner == 0;
-}
-
 static bool tcp_conn_accepts_syn_options(const struct tcp_conn *conn)
 {
     assert(conn);
@@ -2806,41 +2772,6 @@ static struct tsopt tcp_handle_options(struct tcp_conn *conn,
                           ((u32) opts.dat[i + 8] << 8) | (u32) opts.dat[i + 9];
             i += TCP_OPT_TS_LENGTH;
             break;
-#if CONFIG_TCP_SACK
-        case TCP_OPT_SACK_PERMITTED_KIND:
-            if (i + TCP_OPT_SACK_PERMITTED_LENGTH > opts.len)
-                return tsopt;
-            if (allow_syn_options)
-                tsopt.have_sack_permitted = true;
-            i += TCP_OPT_SACK_PERMITTED_LENGTH;
-            break;
-        case TCP_OPT_SACK_KIND: {
-            if (i + 2 > opts.len)
-                return tsopt;
-            u8 sack_len = opts.dat[i + 1];
-            if (sack_len < 2 || i + sack_len > opts.len)
-                return tsopt;
-            /* Each SACK block is 8 bytes (left_edge + right_edge). */
-            u8 n_blocks = (u8) ((sack_len - 2) / 8);
-            if (n_blocks > TCP_SACK_MAX_BLOCKS)
-                n_blocks = TCP_SACK_MAX_BLOCKS;
-            tsopt.n_sack_blocks = n_blocks;
-            sz off = i + 2;
-            for (u8 b = 0; b < n_blocks; b++) {
-                tsopt.sack_blocks[b].left_edge =
-                    ((u32) opts.dat[off] << 24) |
-                    ((u32) opts.dat[off + 1] << 16) |
-                    ((u32) opts.dat[off + 2] << 8) | (u32) opts.dat[off + 3];
-                tsopt.sack_blocks[b].right_edge =
-                    ((u32) opts.dat[off + 4] << 24) |
-                    ((u32) opts.dat[off + 5] << 16) |
-                    ((u32) opts.dat[off + 6] << 8) | (u32) opts.dat[off + 7];
-                off += 8;
-            }
-            i += sack_len;
-            break;
-        }
-#endif /* CONFIG_TCP_SACK */
         default:
             /* All options except for EOL and NOP have a "length" field after
              * the "kind" field. Use the "length" field to skip the rest of this
@@ -2974,7 +2905,7 @@ static struct result tcp_handle_packet_locked(struct byte_view segment,
     }
 }
 
-struct result tcp_handle_packet(struct tcp_ip_pseudo_header pseudo_hdr,
+struct result tcp_handle_packet(struct ipv4_pseudo_header pseudo_hdr,
                                 struct byte_view segment,
                                 struct send_buf sb,
                                 struct arena tmp)
@@ -3015,7 +2946,7 @@ struct result tcp_handle_packet(struct tcp_ip_pseudo_header pseudo_hdr,
                  tcp_hdr->header_len, hdr_bytes, segment.len);
         return result_ok();
     }
-    if (!tcp_checksum_is_ok(pseudo_hdr, segment)) {
+    if (!ipv4_pseudo_checksum_is_ok(pseudo_hdr, segment)) {
         pr_debug(
             STR("Received TCP segment with invalid checksum. Dropping ...\n"));
         return result_ok();
@@ -3523,107 +3454,6 @@ void tcp_pmtu_update(struct ipv4_addr dest, u16 new_mtu)
     spin_unlock_irqrestore(&tcp_pool_lock, flags);
 }
 #endif /* CONFIG_PMTUD */
-
-/* SACK stubs -- compile-time placeholders for CONFIG_TCP_SACK. These satisfy
- * the test harness (tests/tests-tcp.c) so that an allyesconfig builds. Every
- * stub test returns failure until the real implementation lands.
- */
-#if CONFIG_TCP_SACK
-
-struct tcp_option_sack_permitted {
-    u8 nop1;
-    u8 nop2;
-    u8 kind;
-    u8 length;
-} __packed;
-
-#endif /* CONFIG_TCP_SACK */
-
-/* SYN-cookie stubs -- compile-time placeholders for CONFIG_SYN_COOKIES. */
-#if CONFIG_SYN_COOKIES
-
-static const u16 tcp_syncookie_mss_table[] = {
-    536, 1220, 1360, 1440, 1452, 1460, 1480, 1500,
-};
-
-static u32 tcp_syncookie_encode_mss(u16 mss)
-{
-    /* Return the index of the closest table entry. */
-    u32 best = 0;
-    for (u32 i = 1; i < countof(tcp_syncookie_mss_table); i++) {
-        u16 d_cur = (mss > tcp_syncookie_mss_table[i])
-                        ? (u16) (mss - tcp_syncookie_mss_table[i])
-                        : (u16) (tcp_syncookie_mss_table[i] - mss);
-        u16 d_best = (mss > tcp_syncookie_mss_table[best])
-                         ? (u16) (mss - tcp_syncookie_mss_table[best])
-                         : (u16) (tcp_syncookie_mss_table[best] - mss);
-        if (d_cur < d_best)
-            best = i;
-    }
-    return best;
-}
-
-/* Simple hash of the 4-tuple for cookie generation. Uses a Jenkins
- * one-at-a-time hash seeded with a compile-time secret. The low 3 bits encode
- * the MSS table index; the remaining bits are the hash.
- */
-static u32 syncookie_hash(struct ipv4_addr la,
-                          u16 lp,
-                          struct ipv4_addr ra,
-                          u16 rp)
-{
-    u32 h = 0x5A17C00E; /* arbitrary seed */
-    u8 key[12];
-    key[0] = la.addr[0];
-    key[1] = la.addr[1];
-    key[2] = la.addr[2];
-    key[3] = la.addr[3];
-    key[4] = ra.addr[0];
-    key[5] = ra.addr[1];
-    key[6] = ra.addr[2];
-    key[7] = ra.addr[3];
-    key[8] = (u8) (lp >> 8);
-    key[9] = (u8) lp;
-    key[10] = (u8) (rp >> 8);
-    key[11] = (u8) rp;
-    for (u32 i = 0; i < 12; i++) {
-        h += key[i];
-        h += h << 10;
-        h ^= h >> 6;
-    }
-    h += h << 3;
-    h ^= h >> 11;
-    h += h << 15;
-    return h;
-}
-
-static u32 tcp_syncookie_generate(struct ipv4_addr local_addr,
-                                  u16 local_port,
-                                  struct ipv4_addr remote_addr,
-                                  u16 remote_port,
-                                  u16 mss)
-{
-    u32 mss_idx = tcp_syncookie_encode_mss(mss);
-    u32 h = syncookie_hash(local_addr, local_port, remote_addr, remote_port);
-    return (h & ~(u32) 7) | (mss_idx & 7);
-}
-
-static u16 tcp_syncookie_validate(struct ipv4_addr local_addr,
-                                  u16 local_port,
-                                  struct ipv4_addr remote_addr,
-                                  u16 remote_port,
-                                  u32 cookie)
-{
-    u32 h = syncookie_hash(local_addr, local_port, remote_addr, remote_port);
-    if ((cookie & ~(u32) 7) != (h & ~(u32) 7))
-        return 0;
-    u32 idx = cookie & 7;
-    if (idx >= countof(tcp_syncookie_mss_table))
-        return 0;
-    return tcp_syncookie_mss_table[idx];
-}
-
-#endif /* CONFIG_SYN_COOKIES */
 
 /* Self-tests */
 

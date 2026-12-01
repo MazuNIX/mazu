@@ -10,9 +10,7 @@
  * with a negative step number on failure.
  */
 
-#include <mazu/syscall.h>
-
-#define SIGUSR1 10
+#include <mazu/abi.h>
 
     .section .text
     .globl _start

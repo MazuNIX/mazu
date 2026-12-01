@@ -13,6 +13,7 @@
 #define MAZU_SCHED_H
 
 #include <isr.h>
+#include <mazu/abi.h>
 #include <mazu/base.h>
 #include <mazu/callout.h>
 #include <mazu/error.h>
@@ -23,22 +24,6 @@
 #include <mazu/tls.h>
 #include <mazu/waitqueue.h>
 
-/* Direct defconfig copies may omit implicit Kconfig defaults. Keep scheduler
- * buildable by providing the canonical defaults here. Mazu is a hard-RT kernel:
- * preemption is mandatory, not optional.
- */
-#ifndef CONFIG_SCHED_PREEMPTIVE
-#define CONFIG_SCHED_PREEMPTIVE 1
-#endif
-
-#if !CONFIG_SCHED_PREEMPTIVE
-#error "Mazu requires CONFIG_SCHED_PREEMPTIVE=y for hard-RT behavior"
-#endif
-
-#ifndef CONFIG_SCHED_NPRIO
-#define CONFIG_SCHED_NPRIO 4
-#endif
-
 /* Magic number for struct sched_task (ASCII 'task'). */
 #define TASK_MAGIC 0x7461736BU
 
@@ -48,14 +33,6 @@ struct futex_pi_state;
 
 #define TASK_STACK_SIZE 0x4000
 #define TASK_GUARD_SIZE PAGE_SIZE
-
-/* Priority levels: higher numeric value = higher priority. CONFIG_SCHED_NPRIO
- * determines the total number of levels (default 4).
- */
-#define SCHED_PRIO_IDLE 0
-#define SCHED_PRIO_NORMAL 1
-#define SCHED_PRIO_HIGH 2
-#define SCHED_PRIO_REALTIME 3
 
 #ifdef CONFIG_SCHED_DEADLINE
 
@@ -91,7 +68,8 @@ struct sched_dl_entity {
 /* Scheduling domain: CPU time budget enforcement per task group. Once
  * consumed_ticks reaches quantum_ticks, the domain becomes DEPLETED and member
  * tasks stop re-entering READY until the refill callout restores the budget.
- * This keeps domain throttling timer-driven and deterministic.
+ * The refill is timer-driven; depletion takes effect when a member next
+ * switches out.
  */
 #define SCHED_DOMAIN_MAX_MEMBERS 8
 
@@ -100,37 +78,14 @@ enum sched_domain_state {
     DOMAIN_DEPLETED = 1,
 };
 
-#ifdef CONFIG_MIXED_CRIT
-/* Criticality levels for scheduling domains. */
-#define SCHED_DOMAIN_CRIT_LO 0
-#define SCHED_DOMAIN_CRIT_HI 1
-
-/* Escalation state: NORMAL (both running) or ESCALATED (LO suspended). */
-enum mc_escalation_state {
-    MC_NORMAL = 0,
-    MC_ESCALATED = 1,
-};
-
-#ifndef CONFIG_MIXED_CRIT_HI_PCT
-#define CONFIG_MIXED_CRIT_HI_PCT 70
-#endif
-#endif /* CONFIG_MIXED_CRIT */
-
 struct sched_domain {
     u64 quantum_ticks;  /* budget allowed per period */
     u64 period_ticks;   /* period length in ticks */
     u64 consumed_ticks; /* ticks consumed this period */
-    u64 next_refill;    /* absolute rdtime of next refill */
     enum sched_domain_state state;
     struct callout refill_callout;
     struct sched_task *members[SCHED_DOMAIN_MAX_MEMBERS];
     u32 nr_members;
-
-#ifdef CONFIG_MIXED_CRIT
-    u8 criticality; /* SCHED_DOMAIN_CRIT_HI or _LO */
-    enum mc_escalation_state mc_state;
-    struct sched_domain *mc_peer; /* peer domain (HI<->LO link) */
-#endif
 };
 
 /* Initialize a scheduling domain with the given budget and period. */
@@ -214,7 +169,6 @@ struct sched_task {
     struct sched_domain *domain; /* CPU budget domain, or NULL (unlimited) */
 
     struct list_head sleep_list;
-    struct list_head kres_list; /* per-task resource auto-cleanup chain */
     struct list_head
         pi_held_mutexes; /* PI mutexes currently held by this task */
     struct list_head
@@ -277,10 +231,9 @@ struct sched_task {
      * (pthread_sigmask). The signal-frame trampoline state is also per-thread
      * because each thread runs handlers on its own user stack, so process-wide
      * chain would corrupt with concurrent delivery once threads become real
-     * (PROC_THREAD_MAX > 1). The pending mask is per-thread to give the future
-     * thread-directed signal path (pthread_kill, SIGEV_THREAD_ID) somewhere to
-     * deposit its bit; today, signal_send walks tasks[] and ORs into elected
-     * thread's td_sig.pending.
+     * (PROC_THREAD_MAX > 1). The pending mask holds thread-directed signals
+     * (pthread_kill, SIGEV_THREAD_ID timers); process-directed ones (kill,
+     * sigqueue) are posted to proc->sig_state instead.
      *
      * Lifetime: zeroed on task creation. Read/written under proc->sig_lock (the
      * lock scope stays per-proc; the data lives per-task).
@@ -289,9 +242,7 @@ struct sched_task {
         u32 pending;
         u32 blocked;
         ptr frame_top;
-        ptr frame_prev;
         u32 frame_cookie;
-        u32 frame_prev_cookie;
 
         /* Signal mask to restore on return-to-user after sigsuspend.
          * sys_sigsuspend_h captures the prior blocked mask here and sets
@@ -395,18 +346,10 @@ struct result sched_create_task_pinned(sched_callback_func_t callback,
                                        u8 prio,
                                        u32 cpu);
 
-/* Create a new task at SCHED_PRIO_NORMAL (default). */
-struct result sched_create_task(sched_callback_func_t callback, void *context);
-
-/* Like sched_create_task, but the task is expected to run forever. If the
- * callback returns, the kernel panics immediately; an unexpected return from an
- * infinite-loop task indicates a bug or corrupted state, not a recoverable
- * error.
+/* Create a task at the given priority that is expected to run forever. If the
+ * callback returns, the kernel panics: an infinite-loop task that returns means
+ * a bug or corrupted state, not a recoverable error.
  */
-struct result sched_create_task_noreturn(sched_callback_func_t callback,
-                                         void *context);
-
-/* Like sched_create_task_noreturn, but at the given priority level. */
 struct result sched_create_task_noreturn_prio(sched_callback_func_t callback,
                                               void *context,
                                               u8 prio);
@@ -519,11 +462,19 @@ void sched_enter_secondary(void);
  */
 void sched_enqueue_ready(struct sched_task *task);
 
-/* Change a task's effective (possibly boosted) priority. A READY task moves to
- * the matching run-queue list, and the hart running something lower is told to
- * reschedule. Every td_prio write after creation goes through here.
+/* Change a task's effective (possibly boosted) priority. A queued task moves to
+ * the matching run-queue list: on this hart it preempts if it now outranks the
+ * running task, and a raise on another hart tells that hart to reschedule. For
+ * a task that is running or about to run, its hart is told too. Every td_prio
+ * write after creation goes through here.
  */
 void sched_set_effective_prio(struct sched_task *task, u8 prio);
+
+/* Have hart cpu preempt its current task, because a task that outranks it
+ * became ready. On this hart, a syscall is left to switch as it returns. For
+ * another hart this only sets the flag, and the caller sends the IPI.
+ */
+void sched_flag_resched(u32 cpu);
 
 /* Return the currently running task (wrapper around get_pcpu()->curthread). */
 struct sched_task *sched_current_task(void);
@@ -551,9 +502,6 @@ struct sched_latency_stats {
     u64 wakeup_latency_max_us;
     u64 wakeup_latency_hist[6];
 };
-
-/* Mark the timestamp of a READY transition for wakeup-latency telemetry. */
-void sched_note_wakeup(struct sched_task *task);
 
 /* Transition a blocked task back to READY and enqueue it. This is the canonical
  * wake path used by wait queues and timer callbacks.
@@ -738,26 +686,9 @@ struct sched_dl_stats {
     u64 nr_throttles;
     u64 nr_replenishments;
 };
+
+/* Snapshot the admission and enforcement counters. */
 void sched_dl_get_stats(struct sched_dl_stats *out);
 #endif /* CONFIG_SCHED_DEADLINE */
-
-#ifdef CONFIG_MIXED_CRIT
-/* Initialize mixed-criticality for a domain pair. hi_dom gets criticality=HI,
- * lo_dom gets criticality=LO. They become peers for escalation/recovery
- * signaling.
- */
-void sched_mc_init_pair(struct sched_domain *hi_dom,
-                        struct sched_domain *lo_dom);
-
-/* Check escalation state after HI domain budget accounting. Called from domain
- * refill callback and budget charge paths.
- */
-void sched_mc_check_escalation(struct sched_domain *hi_dom);
-
-/* Check recovery: called after HI domain budget is replenished. If HI load
- * dropped below threshold, resume LO domain.
- */
-void sched_mc_check_recovery(struct sched_domain *hi_dom);
-#endif /* CONFIG_MIXED_CRIT */
 
 #endif /* MAZU_SCHED_H */

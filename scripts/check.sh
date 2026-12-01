@@ -16,7 +16,7 @@ if [ "${1:-}" = "--profile-matrix" ]; then
     backup_file=""
     if [ -f .config ]; then
         had_config=1
-        backup_file="$(mktemp /tmp/mazu.config.backup.XXXXXX)"
+        backup_file="$(mktemp "${TMPDIR:-/tmp}/mazu.config.backup.XXXXXX")"
         cp .config "$backup_file"
     fi
 
@@ -47,12 +47,14 @@ if [ "${1:-}" = "--profile-matrix" ]; then
             echo "profile defconfig FAIL: $label" >&2
             return 1
         fi
-        if ! make -j4 >/tmp/mazu.profile.build.log 2>&1; then
-            tail -n 160 /tmp/mazu.profile.build.log >&2
-            rm -f /tmp/mazu.profile.build.log
+        local log
+        log=$(mktemp "${TMPDIR:-/tmp}/mazu.profile.build.XXXXXX")
+        if ! make -j4 >"$log" 2>&1; then
+            tail -n 160 "$log" >&2
+            rm -f "$log"
             return 1
         fi
-        rm -f /tmp/mazu.profile.build.log
+        rm -f "$log"
         echo "profile build OK: $label"
     }
 
@@ -65,16 +67,18 @@ if [ "${1:-}" = "--profile-matrix" ]; then
             echo "profile selftest SKIP (no semihosting): $label"
             return 0
         fi
-        if ! make check-selftest >/tmp/mazu.profile.selftest.log 2>&1; then
+        local log
+        log=$(mktemp "${TMPDIR:-/tmp}/mazu.profile.selftest.XXXXXX")
+        if ! make check-selftest >"$log" 2>&1; then
             echo "profile selftest FAIL: $label" >&2
-            tail -n 20 /tmp/mazu.profile.selftest.log >&2
-            rm -f /tmp/mazu.profile.selftest.log
+            tail -n 20 "$log" >&2
+            rm -f "$log"
             return 1
         fi
         local count
         count=$(grep -oE '[0-9]+ passed' build/check_selftest_serial.log 2>/dev/null |
             head -1 | grep -oE '[0-9]+') || true
-        rm -f /tmp/mazu.profile.selftest.log
+        rm -f "$log"
         echo "profile selftest OK: $label (${count:-?} tests)"
     }
 
@@ -363,7 +367,7 @@ test_error_handling() {
 }
 
 ###############################################################################
-# Negative HTTP tests (Task 9x): parser rejection paths
+# Negative HTTP tests: parser rejection paths
 ###############################################################################
 
 test_negative_http() {
@@ -377,6 +381,10 @@ test_negative_http() {
     # 2. Overflowed Content-Length (exceeds u64) -> 400
     check_raw_status "overflow Content-Length" "400" \
         "POST /api/shell/in?sid=1&tok=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999999999999999\r\n\r\ndata"
+
+    # 2b. A length that fits in u64 but not in the signed size type -> 400
+    check_raw_status "oversized Content-Length" "400" \
+        "POST /api/shell/in?sid=1&tok=1 HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9223372036854775808\r\n\r\ndata"
 
     # 3. POST body exceeding WEB_SHELL_POST_BODY_MAX (4096) -> 413
     check_raw_status "POST body too large" "413" \
@@ -417,7 +425,7 @@ test_negative_http() {
 }
 
 ###############################################################################
-# Negative WebSocket tests (Task 9x): protocol violation close codes
+# Negative WebSocket tests: protocol violation close codes
 ###############################################################################
 
 # Shared Python helpers for WebSocket tests.  Injected as a prefix so each
@@ -592,9 +600,10 @@ test_etag_304() {
 
 test_stats_endpoint() {
     section_begin "stats endpoint"
-    check_status "GET /mazu-stats" "$BASE_URL/mazu-stats" 200
-    check_body_contains "/mazu-stats uptime-ms" "$BASE_URL/mazu-stats" '"uptime-ms"'
-    check_body_contains "/mazu-stats commit" "$BASE_URL/mazu-stats" '"commit"'
+    check_status "GET /mazu-stats is gone" "$BASE_URL/mazu-stats" 404
+    check_body_contains "/api/stats commit" "$BASE_URL/api/stats" '"commit"'
+    check_body_contains "/api/stats pool exhaustion" "$BASE_URL/api/stats" \
+        '"pool_exhaustion"'
     section_end
 }
 
@@ -649,7 +658,7 @@ test_shell_commands() {
     fi
 
     local cmds=("help" "ls" "ls /web" "cat /hello.txt" "mem" "ps" "netstat" "tcpstats")
-    local expects=("commands:" "web/" "shell.html" "Welcome to" "pages" "kernel tasks" "LISTEN" "uptime")
+    local expects=("commands:" "web/" "shell.html" "Welcome to" "pages" "kernel tasks" "LISTEN" "pool_exhaustion")
 
     for i in "${!cmds[@]}"; do
         local cmd="${cmds[$i]}"
@@ -705,7 +714,7 @@ test_keepalive() {
         codes=$(curl -s --max-time 8 \
             -o /dev/null -w '%{http_code} ' "$BASE_URL/" \
             -o /dev/null -w '%{http_code} ' "$BASE_URL/shell.html" \
-            -o /dev/null -w '%{http_code} ' "$BASE_URL/mazu-stats" 2>/dev/null) || true
+            -o /dev/null -w '%{http_code} ' "$BASE_URL/api/stats" 2>/dev/null) || true
         all_ok=true
         for c in $codes; do
             if [ "$c" != "200" ]; then
@@ -971,7 +980,7 @@ test_nslookup() {
 }
 
 ###############################################################################
-# JSON API tests (Phase F)
+# JSON API tests
 ###############################################################################
 
 test_api_stats() {
@@ -1267,7 +1276,7 @@ if not errors:
 }
 
 ###############################################################################
-# Web UI tests (Phase F): pages, assets, and interactive endpoints
+# Web UI tests: pages, assets, and interactive endpoints
 ###############################################################################
 
 test_web_ui() {
@@ -1309,7 +1318,7 @@ test_web_ui() {
 }
 
 ###############################################################################
-# Phase G: User-space process tests
+# User-space process tests
 ###############################################################################
 
 test_spawn_hello() {
@@ -1338,7 +1347,7 @@ test_spawn_concurrent_net() {
     fi
     # Four sleepers occupy process slots 0-3 for 15 s, long enough to overlap
     # even if a spawn is retried, and the GETs below run while all four live.
-    # The fourth slot's stack used to land on the virtio MMIO window (TODO X11),
+    # The fourth slot's stack used to land on the virtio MMIO window,
     # which broke the NIC.
     local i body ok=0 started
     started=$(date +%s)
@@ -1463,7 +1472,7 @@ test_stats_endpoint
 # Run keepalive early, while SLIRP connection tracking is fresh.
 test_keepalive
 
-# Phase F: JSON API and web page tests.
+# JSON API and web page tests.
 slirp_probe
 test_api_stats
 test_smp_coverage
@@ -1514,7 +1523,7 @@ slirp_probe
 test_shell_session
 test_shell_commands
 
-# Phase G: user-space process tests.
+# User-space process tests.
 slirp_probe
 test_spawn_hello
 test_spawn_concurrent_net

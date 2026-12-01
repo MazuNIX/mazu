@@ -306,20 +306,17 @@ static i32 test_futex_robust_clears_pi_boost(void)
     ptr futex_addr = (ptr) (va + sizeof(ptr));
     u32 idx = futex_hash(futex_addr);
     struct futex_bucket *b = &futex_table[idx];
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
     struct futex_pi_state *st = futex_pi_state_get_locked(b, futex_addr, true);
     if (!st) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         free_proc_and_task(p, owner);
         return 4;
     }
     st->top_waiter_prio = SCHED_PRIO_HIGH;
     futex_pi_link_owner_locked(st, owner);
     futex_pi_refresh_task_locked(owner);
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
 
     if (owner->td_prio != SCHED_PRIO_HIGH ||
         owner->td_futex_pi_prio != SCHED_PRIO_HIGH) {
@@ -343,16 +340,14 @@ static i32 test_futex_robust_clears_pi_boost(void)
         return 7;
     }
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    flags = spin_lock_irqsave(&b->lock);
+    flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
     st = futex_pi_state_get_locked(b, futex_addr, false);
     bool ok = st && st->owner == NULL && st->owner_died;
     if (st) {
         st->owner_died = false;
         futex_pi_state_maybe_free_locked(b, st);
     }
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
     free_proc_and_task(p, owner);
     return ok ? 0 : 8;
 }

@@ -15,7 +15,7 @@
 /* Test 1: basic send and receive. */
 static i32 test_mq_basic(void)
 {
-    i32 h = mqueue_open(NULL, 4, 64);
+    i32 h = mqueue_open(4, 64);
     SELFTEST_ASSERT(h >= 0, 1);
 
     u8 msg[] = {0xAA, 0xBB, 0xCC};
@@ -36,7 +36,7 @@ DEFINE_SELFTEST(mq_basic, test_mq_basic);
 /* Test 2: priority ordering. */
 static i32 test_mq_priority(void)
 {
-    i32 h = mqueue_open(NULL, 8, 8);
+    i32 h = mqueue_open(8, 8);
     SELFTEST_ASSERT(h >= 0, 1);
 
     u8 lo = 1, mid = 2, hi = 3;
@@ -78,7 +78,7 @@ static void mq_receiver_task(void *ctx __unused)
 
 static i32 test_mq_blocking(void)
 {
-    i32 h = mqueue_open(NULL, 4, 8);
+    i32 h = mqueue_open(4, 8);
     SELFTEST_ASSERT(h >= 0, 1);
     __atomic_store_n(&mq_cross_handle, h, __ATOMIC_RELEASE);
     __atomic_store_n(&mq_cross_received, false, __ATOMIC_RELEASE);
@@ -102,7 +102,7 @@ DEFINE_SELFTEST(mq_blocking, test_mq_blocking);
 /* Test 4: timed receive timeout. */
 static i32 test_mq_timedreceive(void)
 {
-    i32 h = mqueue_open(NULL, 4, 8);
+    i32 h = mqueue_open(4, 8);
     SELFTEST_ASSERT(h >= 0, 1);
 
     u8 buf;
@@ -135,7 +135,7 @@ static void mq_timedsend_receiver(void *ctx __unused)
 
 static i32 test_mq_timedsend(void)
 {
-    i32 h = mqueue_open(NULL, 1, 8);
+    i32 h = mqueue_open(1, 8);
     SELFTEST_ASSERT(h >= 0, 1);
 
     u8 first = 1;
@@ -173,7 +173,7 @@ static i32 test_mq_close_invalid(void)
 {
     SELFTEST_ASSERT(mqueue_close(-1) == -(i32) EBADF, 1);
 
-    i32 h = mqueue_open(NULL, 4, 8);
+    i32 h = mqueue_open(4, 8);
     SELFTEST_ASSERT(h >= 0, 2);
     SELFTEST_ASSERT(mqueue_close(h) == 0, 3);
     SELFTEST_ASSERT(mqueue_close(h) == -(i32) EBADF, 4);
@@ -200,7 +200,7 @@ static void mq_close_blocked_sender(void *ctx __unused)
 
 static i32 test_mq_close_wakes_blocked_sender(void)
 {
-    i32 h = mqueue_open(NULL, 1, 8);
+    i32 h = mqueue_open(1, 8);
     SELFTEST_ASSERT(h >= 0, 1);
     u8 val = 1;
     SELFTEST_ASSERT(mqueue_send(h, &val, 1, 0) == 0, 2); /* now full */

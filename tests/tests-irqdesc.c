@@ -2,6 +2,15 @@
 #include <mazu/irqdesc.h>
 #include <mazu/selftest.h>
 
+/* Test-only helpers, kept out of the kernel proper. */
+
+static const struct irq_desc *irq_get_desc(int irq)
+{
+    if (irq < 0 || irq >= NR_IRQS)
+        return NULL;
+    return &irq_desc[irq];
+}
+
 /* Test IRQ NACK back-off: a handler returning IRQ_NONE repeatedly should
  * increment unhandled_count and eventually disable the IRQ.
  */

@@ -4,14 +4,23 @@
  *
  * Included by individual test files to reduce boilerplate. Provides:
  * - SELFTEST_ASSERT: return-on-fail with contextual error code
- * - SMP task coordination helpers (require mazu/ipi.h and mazu/sched.h
- *   from the including source file)
+ * - sched_create_task: a SCHED_PRIO_NORMAL task on any hart
+ * - SMP task coordination helpers (require mazu/ipi.h from the including
+ *   source file)
  */
 
 #ifndef TESTS_COMMON_H
 #define TESTS_COMMON_H
 
+#include <mazu/sched.h>
 #include <mazu/selftest.h>
+
+/* Create a test task at SCHED_PRIO_NORMAL on any hart. */
+static inline struct result sched_create_task(sched_callback_func_t callback,
+                                              void *context)
+{
+    return sched_create_task_prio(callback, context, SCHED_PRIO_NORMAL);
+}
 
 /* Return 'rc' from the enclosing function if 'cond' is false. Keeps the
  * lightweight selftest convention (return nonzero = fail) while giving each
