@@ -10,6 +10,7 @@
 #include <mazu/arena.h>
 #include <mazu/byte.h>
 #include <mazu/net/ip_addr.h>
+#include <mazu/net/mac_addr.h>
 #include <mazu/net/netdev.h>
 #include <mazu/net/send_buf.h>
 
@@ -41,14 +42,15 @@ struct result udp_register(u16 port, udp_handler_fn handler);
 /* Unregister the listener on 'port'.  No-op if 'port' is not registered. */
 void udp_unregister(u16 port);
 
-/* Called by ip.c when a UDP datagram arrives. 'dest_port' is extracted from the
- * UDP header by the caller.
+/* Called by ip.c with the IPv4 payload of a UDP datagram. Drops a datagram
+ * whose length field is below the header size or past the payload, or whose
+ * non-zero checksum does not match, and hands the declared payload to the
+ * listener on its destination port.
  */
 struct result udp_handle_packet(struct netdev *recv_dev,
                                 struct ipv4_addr src_ip,
-                                u16 src_port,
-                                u16 dest_port,
-                                struct byte_view payload,
+                                struct ipv4_addr dest_ip,
+                                struct byte_view datagram,
                                 struct send_buf sb,
                                 struct arena tmp);
 
@@ -59,14 +61,17 @@ struct result udp_send(struct ipv4_addr dest_ip,
                        struct send_buf sb,
                        struct arena arn);
 
-/* Send a broadcast UDP datagram (src=0.0.0.0, dst=255.255.255.255) directly on
- * 'dev', bypassing the routing table and ARP. Used by DHCP before an IP address
- * has been assigned to the interface.
+/* Send a datagram on 'dev' to the link address 'dest_mac' with the given IPv4
+ * addresses and TTL, bypassing the routing table and ARP. Used before the
+ * interface has an address (DHCP) and for multicast (mDNS).
  */
-struct result udp_send_broadcast(struct netdev *dev,
-                                 u16 src_port,
-                                 u16 dest_port,
-                                 struct send_buf sb,
-                                 struct arena arn);
+struct result udp_send_link(struct netdev *dev,
+                            struct mac_addr dest_mac,
+                            struct ipv4_addr src_ip,
+                            struct ipv4_addr dest_ip,
+                            u8 ttl,
+                            u16 src_port,
+                            u16 dest_port,
+                            struct send_buf sb);
 
 #endif /* MAZU_NET_UDP_H */

@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include <mazu/asm.h>
 #include <mazu/kvalloc.h>
+#include <mazu/net/arp.h>
 #include <mazu/net/ethernet.h>
+#include <mazu/net/ip.h>
 #include <mazu/net/netdev.h>
 #include <mazu/paging.h>
 #include <mazu/print.h>
@@ -400,6 +402,23 @@ struct input_packet *netdev_get_input(void)
     intr_restore(saved);
 
     return &global_input_queue[tail];
+}
+
+struct result netdev_handle_input(struct input_packet *pkt,
+                                  const struct send_buf *sb,
+                                  struct arena tmp)
+{
+    switch (pkt->proto) {
+    case NETDEV_PROTO_ARP:
+        return arp_handle_packet(pkt, *sb, tmp);
+    case NETDEV_PROTO_IPV4:
+        return ipv4_handle_packet(pkt, *sb, tmp);
+    default:
+        pr_info(STR("Received packet with unknown protocol 0x%hx. Dropping "
+                    "...\n"),
+                pkt->proto);
+        return result_ok();
+    }
 }
 
 void netdev_release_input(struct input_packet *pkt)

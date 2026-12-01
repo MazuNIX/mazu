@@ -377,7 +377,8 @@ __noreturn void kernel_init(void)
                             ipv4_addr_format(info.ip_addr, &tmp));
                 }
             } else {
-                pr_info(STR("DHCP: timed out, using static IP\n"));
+                pr_info(STR("DHCP: no lease (error %hu), using static IP\n"),
+                        dhcp_res.code);
             }
             netdev_put(dev);
         }
@@ -479,21 +480,8 @@ static void task_net_receive(void *ctx_ptr)
 
             send_buf_clear(&ctx->sb);
 
-            struct result res;
-            switch (in_packet->proto) {
-            case NETDEV_PROTO_ARP:
-                res = arp_handle_packet(in_packet, ctx->sb, ctx->tmp);
-                break;
-            case NETDEV_PROTO_IPV4:
-                res = ipv4_handle_packet(in_packet, ctx->sb, ctx->tmp);
-                break;
-            default:
-                pr_info(STR("Received packet with unknown protocol 0x%hx. "
-                            "Dropping ...\n"),
-                        in_packet->proto);
-                res = result_ok();
-                break;
-            }
+            struct result res =
+                netdev_handle_input(in_packet, &ctx->sb, ctx->tmp);
 
             if (res.is_error) {
                 pr_warn(STR("Failed to handle packet 0x%lx. Total attempts: "

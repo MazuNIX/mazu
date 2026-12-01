@@ -20,6 +20,7 @@
 #define MAZU_NET_TCP_H
 
 #include <mazu/base.h>
+#include <mazu/net/ip.h>
 #include <mazu/net/ip_addr.h>
 #include <mazu/net/netorder.h>
 #include <mazu/net/send_buf.h>
@@ -47,15 +48,7 @@ u64 tcp_timer_next_ms(void);
 
 /* IP side */
 
-struct tcp_ip_pseudo_header {
-    struct ipv4_addr src_addr;
-    struct ipv4_addr dest_addr;
-    u8 zero;
-    u8 protocol;
-    net_u16 tcp_length;
-};
-
-struct result tcp_handle_packet(struct tcp_ip_pseudo_header pseudo_hdr,
+struct result tcp_handle_packet(struct ipv4_pseudo_header pseudo_hdr,
                                 struct byte_view segment,
                                 struct send_buf sb,
                                 struct arena tmp);

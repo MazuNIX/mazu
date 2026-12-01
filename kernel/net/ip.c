@@ -85,6 +85,24 @@ net_u16 internet_checksum(struct byte_view data)
         internet_checksum_iterate(net_u16_from_u16(0), data));
 }
 
+bool ipv4_pseudo_checksum_is_ok(struct ipv4_pseudo_header pseudo,
+                                struct byte_view segment)
+{
+    net_u16 sum = internet_checksum_iterate(
+        net_u16_from_u16(0), byte_view_new(&pseudo, sizeof(pseudo)));
+    sum = internet_checksum_iterate(sum, segment);
+    return internet_checksum_finalize(sum).inner == 0;
+}
+
+#if CONFIG_DHCP
+static const struct netdev *ipv4_boot_netdev;
+
+void ipv4_set_boot_netdev(const struct netdev *dev)
+{
+    ipv4_boot_netdev = dev;
+}
+#endif
+
 static inline bool ipv4_checksum_is_ok(struct ipv4_header *hdr)
 {
     return internet_checksum(byte_view_new(hdr, sizeof(struct ipv4_header)))
@@ -161,10 +179,12 @@ struct result ipv4_handle_packet(struct input_packet *pkt,
     bool dest_ok = ipv4_addr_is_equal(ip_hdr->dest_addr, pkt->netdev->ip_addr);
 #if CONFIG_NET_UDP
 #if CONFIG_DHCP
-    /* Also accept IPv4 broadcast for UDP (needed for DHCP server replies). */
+    /* Also accept IPv4 broadcast for UDP (needed for DHCP server replies), and
+     * any destination on the interface the boot exchange runs on.
+     */
     if (!dest_ok && ip_hdr->protocol == IPV4_PROTOCOL_UDP)
-        dest_ok = ipv4_addr_is_equal(ip_hdr->dest_addr,
-                                     ipv4_addr_new(255, 255, 255, 255));
+        dest_ok = pkt->netdev == ipv4_boot_netdev ||
+                  ipv4_addr_is_equal(ip_hdr->dest_addr, IPV4_ADDR_BROADCAST);
 #endif
 #if CONFIG_NET_MDNS
     /* Accept the mDNS multicast group address (224.0.0.251, RFC 6762). */
@@ -189,32 +209,19 @@ struct result ipv4_handle_packet(struct input_packet *pkt,
     case IPV4_PROTOCOL_ICMP:
         return icmpv4_handle_message(ip_hdr->src_addr, payload, sb, arn);
     case IPV4_PROTOCOL_TCP: {
-        struct tcp_ip_pseudo_header pseudo_hdr = {
+        struct ipv4_pseudo_header pseudo_hdr = {
             .src_addr = ip_hdr->src_addr,
             .dest_addr = ip_hdr->dest_addr,
             .zero = 0,
             .protocol = ip_hdr->protocol,
-            .tcp_length =
-                net_u16_from_u16(total_len - sizeof(struct ipv4_header)),
+            .length = net_u16_from_u16(total_len - sizeof(struct ipv4_header)),
         };
         return tcp_handle_packet(pseudo_hdr, payload, sb, arn);
     }
 #if CONFIG_NET_UDP
-    case IPV4_PROTOCOL_UDP: {
-        if (payload.len < 8) {
-            pr_debug(STR("UDP payload too small (%ld < 8 bytes). "
-                         "Dropping ...\n"),
-                     payload.len);
-            return result_ok();
-        }
-        const u8 *udp_hdr = byte_view_ptr(payload);
-        u16 src_port = (u16) (((u16) udp_hdr[0] << 8) | udp_hdr[1]);
-        u16 dest_port = (u16) (((u16) udp_hdr[2] << 8) | udp_hdr[3]);
-        struct byte_view udp_payload =
-            byte_view_new((void *) (udp_hdr + 8), payload.len - 8);
-        return udp_handle_packet(pkt->netdev, ip_hdr->src_addr, src_port,
-                                 dest_port, udp_payload, sb, arn);
-    }
+    case IPV4_PROTOCOL_UDP:
+        return udp_handle_packet(pkt->netdev, ip_hdr->src_addr,
+                                 ip_hdr->dest_addr, payload, sb, arn);
 #endif
     default:
         pr_warn(STR("Received IPv4 datagram with unknown protocol %hhu. "

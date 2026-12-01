@@ -1569,12 +1569,12 @@ static struct result tcp_send_segment_noqueue_raw(struct ipv4_addr host_addr,
         .urgent = net_u16_from_u16(0),
     };
 
-    struct tcp_ip_pseudo_header pseudo_hdr = {
+    struct ipv4_pseudo_header pseudo_hdr = {
         .src_addr = host_addr,
         .dest_addr = peer_addr,
         .zero = 0,
         .protocol = IPV4_PROTOCOL_TCP,
-        .tcp_length = net_u16_from_u16(sizeof(hdr) + opt_size + payload_len),
+        .length = net_u16_from_u16(sizeof(hdr) + opt_size + payload_len),
     };
 
     net_u16 checksum = net_u16_from_u16(0);
@@ -2692,16 +2692,6 @@ static struct result tcp_handle_receive_time_wait(struct tcp_conn *conn,
     return tcp_send_segment_empty(conn, TCP_HDR_FLAG_ACK, tmp);
 }
 
-static bool tcp_checksum_is_ok(struct tcp_ip_pseudo_header pseudo_hdr,
-                               struct byte_view segment)
-{
-    net_u16 checksum = net_u16_from_u16(0);
-    checksum = internet_checksum_iterate(
-        checksum, byte_view_new((void *) &pseudo_hdr, sizeof(pseudo_hdr)));
-    checksum = internet_checksum_iterate(checksum, segment);
-    return internet_checksum_finalize(checksum).inner == 0;
-}
-
 static bool tcp_conn_accepts_syn_options(const struct tcp_conn *conn)
 {
     assert(conn);
@@ -2915,7 +2905,7 @@ static struct result tcp_handle_packet_locked(struct byte_view segment,
     }
 }
 
-struct result tcp_handle_packet(struct tcp_ip_pseudo_header pseudo_hdr,
+struct result tcp_handle_packet(struct ipv4_pseudo_header pseudo_hdr,
                                 struct byte_view segment,
                                 struct send_buf sb,
                                 struct arena tmp)
@@ -2956,7 +2946,7 @@ struct result tcp_handle_packet(struct tcp_ip_pseudo_header pseudo_hdr,
                  tcp_hdr->header_len, hdr_bytes, segment.len);
         return result_ok();
     }
-    if (!tcp_checksum_is_ok(pseudo_hdr, segment)) {
+    if (!ipv4_pseudo_checksum_is_ok(pseudo_hdr, segment)) {
         pr_debug(
             STR("Received TCP segment with invalid checksum. Dropping ...\n"));
         return result_ok();
