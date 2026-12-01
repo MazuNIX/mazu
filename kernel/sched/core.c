@@ -1546,6 +1546,18 @@ struct sched_task *sched_current_task(void)
     return get_curthread();
 }
 
+/* Record a wake: restart the hung-task clock and mark the task READY. The
+ * caller still has to put it on a run queue.
+ */
+static void sched_mark_ready(struct sched_task *task)
+{
+    __atomic_store_n(&task->last_activity_ms, time_current_ms().ms,
+                     __ATOMIC_RELAXED);
+    __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
+    sched_set_task_state(task, TD_STATE_READY);
+    sched_note_wakeup(task);
+}
+
 /* Sleep
  *
  * Callout callback: wakes the sleeping task from ISR context.
@@ -1568,11 +1580,7 @@ static void sleep_callout_cb(void *arg)
         return;
     }
     list_del_init(&td->sleep_list);
-    __atomic_store_n(&td->last_activity_ms, time_current_ms().ms,
-                     __ATOMIC_RELAXED);
-    __atomic_store_n(&td->hung, false, __ATOMIC_RELAXED);
-    sched_set_task_state(td, TD_STATE_READY);
-    sched_note_wakeup(td);
+    sched_mark_ready(td);
     spin_unlock(&sched_lock);
 
     /* Enqueue to appropriate CPU's run queue (handles its own locking). */
@@ -1895,11 +1903,7 @@ void sched_wake_ready(struct sched_task *task)
     if (!task)
         return;
 
-    __atomic_store_n(&task->last_activity_ms, time_current_ms().ms,
-                     __ATOMIC_RELAXED);
-    __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
-    sched_set_task_state(task, TD_STATE_READY);
-    sched_note_wakeup(task);
+    sched_mark_ready(task);
     sched_enqueue_ready(task);
 }
 
@@ -2294,13 +2298,8 @@ void sched_domain_detach(struct sched_task *task)
 
     bool needs_wake = (task->state == TD_STATE_BLOCKED &&
                        task->sleep_list.next == &task->sleep_list);
-    if (needs_wake) {
-        __atomic_store_n(&task->last_activity_ms, time_current_ms().ms,
-                         __ATOMIC_RELAXED);
-        __atomic_store_n(&task->hung, false, __ATOMIC_RELAXED);
-        sched_set_task_state(task, TD_STATE_READY);
-        sched_note_wakeup(task);
-    }
+    if (needs_wake)
+        sched_mark_ready(task);
     spin_unlock_irqrestore(&sched_lock, flags);
 
     if (needs_wake)

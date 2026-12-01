@@ -61,7 +61,7 @@ JOBS="${JOBS:-1}"
 #                                      identical empty bodies would erase the inline
 #                                      rationale (see sched_finish_task_switch)
 #   performance-no-int-to-ptr       -- uptr<->pointer casts fundamental to MMIO/paging
-#   clang-analyzer-security.PointerSub -- linker-section iteration (initcall, selftest)
+#   clang-analyzer-security.PointerSub -- linker-section iteration (initgraph, selftest)
 #   clang-analyzer-security.ArrayBound -- false positives on (a) per-CPU arrays
 #                                      sized to MAX_CPUS=1 in UP builds where the
 #                                      analyzer can't prove cpu==0, and (b)

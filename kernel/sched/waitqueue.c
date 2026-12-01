@@ -18,6 +18,7 @@
 #include <mazu/sched.h>
 #include <mazu/spinlock.h>
 #include "../lockdep.h"
+#include "prio_list.h"
 
 static void waitqueue_block_cleanup(struct sched_task *task, void *ctx_ptr)
 {
@@ -68,21 +69,9 @@ void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     lockdep_acquire(LOCK_LEVEL_WAITQ);
     spin_lock(&wq->lock);
 
-    /* Only add if not already on this queue (idempotent). Keep waiters in
-     * descending priority order so wake-up is O(n).
-     */
-    if (e->node.next == &e->node) {
-        struct list_head *pos = &wq->head;
-        struct wait_queue_entry *it;
-        list_for_each_entry_safe (&wq->head, it, struct wait_queue_entry,
-                                  node) {
-            if (it->task->td_prio < e->task->td_prio) {
-                pos = &it->node;
-                break;
-            }
-        }
-        list_add_tail(pos, &e->node);
-    }
+    /* Only add if not already on this queue (idempotent). */
+    if (e->node.next == &e->node)
+        PRIO_LIST_INSERT(&wq->head, e, struct wait_queue_entry);
 
     /* Do not overwrite a terminal reason if one was delivered asynchronously.
      */

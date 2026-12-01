@@ -109,8 +109,10 @@ void sem_init(struct semaphore *sem, i32 initial_count)
     list_init(&sem->waiters);
 }
 
-/* Take a token, blocking until one is posted; returns -EINTR if a signal
- * becomes pending first.
+/* Take a token, blocking until one is posted.
+ *
+ * Returns 0, or a negative code if the wait is aborted first, such as -EINTR
+ * for a pending signal or -ECANCELED for a pending cancellation.
  */
 i32 sem_wait_interruptible(struct semaphore *sem)
 {

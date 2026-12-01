@@ -15,7 +15,7 @@ APIs and runs a web-based shell as ordinary preemptible tasks alongside
 deadline-scheduled control work.
 
 Two design lineages run through the codebase:
-- From Linux: subsystem modularity (initcall registration, irqchip
+- From Linux: subsystem modularity (init task registration, irqchip
   vtables, IRQ descriptor tables, waitqueues, lockdep), synchronization
   primitives (priority-inheritance mutexes, futexes with PI and requeue,
   counting semaphores with direct handover), buddy allocator, per-CPU

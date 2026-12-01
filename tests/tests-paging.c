@@ -106,7 +106,7 @@ DEFINE_SELFTEST(wxn_enforcement, selftest_wxn_enforcement);
  *   task, is skipped by the helper's unmap, and must catch up on leaving idle.
  *
  * The VA lies outside every identity and user window so nothing else maps it.
- * The probe borrows the uaccess fault-recovery hook in struct pcpu.
+ * The probe borrows the uaccess fault-recovery hook in the current task.
  */
 #define TLB_TEST_VA 0x2000000000ULL
 

@@ -390,8 +390,9 @@ void proc_free_user_pages(struct proc *p);
 __must_check i32 proc_add_vma(struct proc *p, vaddr_t base, sz len, u16 perms);
 bool proc_remove_vma(struct proc *p, vaddr_t base, sz len);
 
-/* Check spatial containment AND that the VMA's perms satisfy required_perms.
- * Pass 0 for required_perms to check containment only (same as above).
+/* Check that [addr, addr+len) falls entirely within a registered VMA AND that
+ * the VMA's perms satisfy required_perms. Pass 0 for required_perms to check
+ * containment only.
  */
 bool proc_vma_check_access(struct proc *p,
                            ptr addr,

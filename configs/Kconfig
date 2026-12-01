@@ -60,8 +60,8 @@ menu "Security"
         help
           Enable GCC stack-protector to detect stack buffer overflows at
           runtime.  Adds a canary value between local variables and the
-          return address; __stack_chk_fail() panics on corruption.  The
-          canary is initialized from entropy-mixed rdtime() at boot.
+          return address; __stack_chk_fail() halts on corruption.  The
+          canary is drawn from the kernel CSPRNG at boot.
           Disable with CONFIG_STACK_PROTECTOR=n for minimal builds.
 endmenu
 

@@ -71,9 +71,9 @@ struct sync_rwlock_slot {
     bool in_use;
 };
 
-/* All alloc functions take the owning process for isolation. All get functions
- * validate the caller matches the owner. The _inc_idx helpers atomically take
- * an active-use reference on the underlying primitive.
+/* All alloc functions record the owning process. The get functions do not check
+ * it: the capability layer must authorize the caller first. The _inc_idx
+ * helpers atomically take an active-use reference on the underlying primitive.
  *
  * Returns true on success, false if the slot was already torn down. Callers
  * MUST pair every successful increment with the matching _put_idx so the

@@ -10,6 +10,7 @@
 #include <mazu/net/mac_addr.h>
 #include <mazu/net/send_buf.h>
 #include <mazu/option.h>
+#include <mazu/seqcount.h>
 
 /* NOTE: The idea behind the 'NETDEV_*' constants is that they are independent
  * of any specific protocol. This means that numbers used by specific protocols
@@ -38,7 +39,7 @@ typedef struct result (*send_frame_func_t)(struct netdev *dev,
                                            struct send_buf sb);
 
 struct netdev {
-    u32 meta_seq;
+    seqcount_t meta_seq; /* written under netdev_table_lock */
     struct mac_addr mac_addr;
     struct ipv4_addr ip_addr;
     netdev_link_type_t link_type;

@@ -23,6 +23,7 @@
 #include <mazu/spinlock.h>
 #include "../lockdep.h"
 #include "../proc/signal.h"
+#include "../sched/prio_list.h"
 #include "futex.h"
 
 struct pi_mutex_waiter {
@@ -281,19 +282,9 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
 
         pi_set_wait_dependency(self, mtx, mtx->owner);
 
-        /* Insert into waiter list in descending priority order once. */
-        if (w.node.next == &w.node) {
-            struct list_head *pos = &mtx->waiters;
-            struct pi_mutex_waiter *it;
-            list_for_each_entry_safe (&mtx->waiters, it, struct pi_mutex_waiter,
-                                      node) {
-                if (it->task->td_prio < self->td_prio) {
-                    pos = &it->node;
-                    break;
-                }
-            }
-            list_add_tail(pos, &w.node);
-        }
+        /* Queue on the mutex once. */
+        if (w.node.next == &w.node)
+            PRIO_LIST_INSERT(&mtx->waiters, &w, struct pi_mutex_waiter);
         pi_mutex_refresh_waiters_locked(mtx, NULL);
         struct sched_task *owner = mtx->owner;
         if (owner)
@@ -443,16 +434,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
         pi_set_wait_dependency(self, mtx, mtx->owner);
 
         if (w.node.next == &w.node) {
-            struct list_head *pos = &mtx->waiters;
-            struct pi_mutex_waiter *it;
-            list_for_each_entry_safe (&mtx->waiters, it, struct pi_mutex_waiter,
-                                      node) {
-                if (it->task->td_prio < self->td_prio) {
-                    pos = &it->node;
-                    break;
-                }
-            }
-            list_add_tail(pos, &w.node);
+            PRIO_LIST_INSERT(&mtx->waiters, &w, struct pi_mutex_waiter);
             callout_set_ticks(&tmo, time_ms_to_ticks(timeout.ms),
                               pi_mutex_timeout_fn, &tctx);
         }

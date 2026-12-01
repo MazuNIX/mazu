@@ -52,9 +52,6 @@ knownConditionTrueFalse:kernel/sched/core.c
 # posix_timer_delete clears t->armed concurrently; cppcheck can't model races
 knownConditionTrueFalse:kernel/timer/posix_timer.c
 
-# GCC label-as-value (&&label) for fault recovery; cppcheck doesn't track it
-unusedLabel:kernel/proc/uaccess.c
-
 # POSIX SIG_IGN = (sig_handler_fn_t)1 — standard convention
 intToPointerCast:kernel/proc/signal.c
 

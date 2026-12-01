@@ -52,7 +52,7 @@ several Kconfig defaults).
 | `CONFIG_RAMFS_WRITABLE` | y | Writable RAM filesystem |
 | `CONFIG_SEMIHOSTING` | y | RISC-V semihosting for host communication and self-tests |
 | `CONFIG_EVENTLOG` | y | Per-CPU event log (binary, ringbuffer) |
-| `CONFIG_STACK_PROTECTOR` | y | GCC `-fstack-protector-strong` (canary init from `rdtime` entropy) |
+| `CONFIG_STACK_PROTECTOR` | y | GCC `-fstack-protector-strong` (canary drawn from the kernel CSPRNG at boot) |
 | `CONFIG_DHCP` | n | DHCPv4 boot-time client (Kconfig default is `y`; defconfig disables it) |
 | `CONFIG_UBSAN` | n | Trap-mode UBSan (`-fsanitize=undefined -fsanitize-trap=all`) |
 | `CONFIG_DEBUG_ENDPOINT` | n | `/debug` HTTP endpoint for runtime inspection |

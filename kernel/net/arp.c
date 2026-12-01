@@ -4,6 +4,7 @@
 #include <mazu/net/arp.h>
 #include <mazu/net/ethernet.h>
 #include <mazu/net/netdev.h>
+#include <mazu/seqcount.h>
 #include <mazu/spinlock.h>
 #include <mazu/time.h>
 
@@ -14,7 +15,7 @@ static u64 arp_last_defend_ms;
 static bool arp_has_defended;
 
 struct arp_table_ent {
-    u32 seq;
+    seqcount_t seq; /* written under arp_table_lock */
     bool is_used;
     struct ipv4_addr ip_addr;
     struct mac_addr mac_addr;
@@ -44,26 +45,14 @@ static_assert(sizeof(struct ip_ethernet_arp_payload) == 20,
               "ip_ethernet_arp_"
               "payload size");
 
-static void arp_table_ent_write_begin(struct arp_table_ent *ent)
-{
-    __atomic_fetch_add(&ent->seq, 1, __ATOMIC_ACQ_REL);
-}
-
-static void arp_table_ent_write_end(struct arp_table_ent *ent)
-{
-    __atomic_fetch_add(&ent->seq, 1, __ATOMIC_RELEASE);
-}
-
 static struct arp_table_ent_snapshot arp_table_ent_snapshot_load(
     struct arp_table_ent *ent)
 {
     struct arp_table_ent_snapshot snap;
 
-    for (;;) {
-        u32 seq0 = __atomic_load_n(&ent->seq, __ATOMIC_ACQUIRE);
-        if (seq0 & 1)
-            continue;
-
+    u32 seq;
+    do {
+        seq = seqcount_read_begin(&ent->seq);
         snap.is_used = __atomic_load_n(&ent->is_used, __ATOMIC_RELAXED);
         snap.ip_addr = ipv4_addr_new(
             __atomic_load_n(&ent->ip_addr.addr[0], __ATOMIC_RELAXED),
@@ -78,11 +67,8 @@ static struct arp_table_ent_snapshot arp_table_ent_snapshot_load(
             __atomic_load_n(&ent->mac_addr.addr[4], __ATOMIC_RELAXED),
             __atomic_load_n(&ent->mac_addr.addr[5], __ATOMIC_RELAXED));
         snap.added_ms = __atomic_load_n(&ent->added_ms, __ATOMIC_RELAXED);
-
-        u32 seq1 = __atomic_load_n(&ent->seq, __ATOMIC_ACQUIRE);
-        if (seq0 == seq1)
-            return snap;
-    }
+    } while (seqcount_read_retry(&ent->seq, seq));
+    return snap;
 }
 
 static inline bool arp_entry_is_stale(u64 now, u64 added_ms)
@@ -168,9 +154,9 @@ struct option_mac_addr arp_lookup_mac_addr(struct ipv4_addr ip_addr)
 
 static void arp_table_ent_clear(struct arp_table_ent *ent)
 {
-    arp_table_ent_write_begin(ent);
-    ent->is_used = false;
-    arp_table_ent_write_end(ent);
+    seqcount_write_begin(&ent->seq);
+    __atomic_store_n(&ent->is_used, false, __ATOMIC_RELAXED);
+    seqcount_write_end(&ent->seq);
 }
 
 static void arp_table_ent_store(struct arp_table_ent *ent,
@@ -178,12 +164,16 @@ static void arp_table_ent_store(struct arp_table_ent *ent,
                                 struct mac_addr mac_addr,
                                 u64 now)
 {
-    arp_table_ent_write_begin(ent);
-    ent->ip_addr = ip_addr;
-    ent->mac_addr = mac_addr;
-    ent->added_ms = now;
-    ent->is_used = true;
-    arp_table_ent_write_end(ent);
+    seqcount_write_begin(&ent->seq);
+    for (sz i = 0; i < countof(ip_addr.addr); i++)
+        __atomic_store_n(&ent->ip_addr.addr[i], ip_addr.addr[i],
+                         __ATOMIC_RELAXED);
+    for (sz i = 0; i < countof(mac_addr.addr); i++)
+        __atomic_store_n(&ent->mac_addr.addr[i], mac_addr.addr[i],
+                         __ATOMIC_RELAXED);
+    __atomic_store_n(&ent->added_ms, now, __ATOMIC_RELAXED);
+    __atomic_store_n(&ent->is_used, true, __ATOMIC_RELAXED);
+    seqcount_write_end(&ent->seq);
 }
 
 static struct result_bool arp_table_update_or_insert(struct ipv4_addr ip_addr,

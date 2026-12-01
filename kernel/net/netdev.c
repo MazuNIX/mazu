@@ -25,16 +25,6 @@ static inline struct netdev *netdev_get_locked(struct netdev *dev)
     return dev;
 }
 
-static inline void netdev_meta_write_begin(struct netdev *dev)
-{
-    __atomic_fetch_add(&dev->meta_seq, 1, __ATOMIC_ACQ_REL);
-}
-
-static inline void netdev_meta_write_end(struct netdev *dev)
-{
-    __atomic_fetch_add(&dev->meta_seq, 1, __ATOMIC_RELEASE);
-}
-
 void netdev_set_default_ip_addr(struct ipv4_addr ip_addr)
 {
     u64 flags = spin_lock_irqsave(&netdev_table_lock);
@@ -61,7 +51,7 @@ struct result netdev_register_device(struct netdev *dev)
         return result_error(EINVAL);
     }
 
-    __atomic_store_n(&dev->meta_seq, 0, __ATOMIC_RELAXED);
+    dev->meta_seq = (seqcount_t) {0};
     dev->ip_addr = global_netdev_default_ip_addr;
     __atomic_store_n(&dev->refcnt, 0, __ATOMIC_RELAXED);
 
@@ -171,11 +161,9 @@ void netdev_get_info(struct netdev *netdev, struct netdev_info *out)
     assert(netdev);
     assert(out);
 
-    for (;;) {
-        u32 seq0 = __atomic_load_n(&netdev->meta_seq, __ATOMIC_ACQUIRE);
-        if (seq0 & 1)
-            continue;
-
+    u32 seq;
+    do {
+        seq = seqcount_read_begin(&netdev->meta_seq);
         out->mac_addr = mac_addr_new(
             __atomic_load_n(&netdev->mac_addr.addr[0], __ATOMIC_RELAXED),
             __atomic_load_n(&netdev->mac_addr.addr[1], __ATOMIC_RELAXED),
@@ -189,19 +177,19 @@ void netdev_get_info(struct netdev *netdev, struct netdev_info *out)
             __atomic_load_n(&netdev->ip_addr.addr[2], __ATOMIC_RELAXED),
             __atomic_load_n(&netdev->ip_addr.addr[3], __ATOMIC_RELAXED));
         out->mtu = __atomic_load_n(&netdev->mtu, __ATOMIC_RELAXED);
-
-        u32 seq1 = __atomic_load_n(&netdev->meta_seq, __ATOMIC_ACQUIRE);
-        if (seq0 == seq1)
-            return;
-    }
+    } while (seqcount_read_retry(&netdev->meta_seq, seq));
 }
 
 void netdev_set_ip_addr(struct netdev *netdev, struct ipv4_addr ip_addr)
 {
     assert(netdev);
-    netdev_meta_write_begin(netdev);
-    netdev->ip_addr = ip_addr;
-    netdev_meta_write_end(netdev);
+    u64 flags = spin_lock_irqsave(&netdev_table_lock);
+    seqcount_write_begin(&netdev->meta_seq);
+    for (sz i = 0; i < countof(ip_addr.addr); i++)
+        __atomic_store_n(&netdev->ip_addr.addr[i], ip_addr.addr[i],
+                         __ATOMIC_RELAXED);
+    seqcount_write_end(&netdev->meta_seq);
+    spin_unlock_irqrestore(&netdev_table_lock, flags);
 }
 
 /* Send data */
@@ -441,3 +429,5 @@ void netdev_release_input(struct input_packet *pkt)
 
     intr_restore(saved);
 }
+
+#include __INC_TEST(netdev)

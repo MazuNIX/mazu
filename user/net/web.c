@@ -1316,8 +1316,8 @@ static bool http_request_keep_alive(struct str request_data,
                                   STR("close"));
 }
 
-/* /debug endpoint, guarded by CONFIG_DEBUG_ENDPOINT; never compiled in release
- * builds.
+/* /debug endpoint, guarded by CONFIG_DEBUG_ENDPOINT (off by default). Never
+ * enable it in release builds; the build does not enforce this.
  */
 
 #if CONFIG_DEBUG_ENDPOINT

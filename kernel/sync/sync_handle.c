@@ -2,9 +2,9 @@
 /*
  * Handle table for PSE51 synchronization objects.
  *
- * Each slot tracks the owning process (pointer + generation) for cross-process
- * isolation. get() returns NULL if the caller is not the owner, preventing
- * handle-guessing attacks.
+ * Each slot records its owning process (pointer + generation). Access control
+ * belongs to the capability layer: the _get helpers take only a handle and do
+ * not check the owner.
  */
 
 #include "sync_handle.h"

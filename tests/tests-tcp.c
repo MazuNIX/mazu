@@ -399,23 +399,20 @@ static u64 mock_rdtime(void)
 static i32 test_tcp_net_ops(void)
 {
     /* Default instance should match real platform functions. */
-    if (net_ops_default.current_ms != time_current_ms)
-        return 1;
-    if (net_ops_default.rdtime != time_rdtime)
-        return 1;
-    if (net_ops_default.ip_send != ipv4_send_packet_from)
-        return 1;
-    if (net_ops_default.ip_route_addr != ipv4_route_interface_addr)
-        return 1;
-    if (net_ops_default.ip_route_mtu != ipv4_route_mtu)
-        return 1;
+    SELFTEST_ASSERT(net_ops_default.current_ms == time_current_ms, 1);
+    SELFTEST_ASSERT(net_ops_default.rdtime == time_rdtime, 2);
+    SELFTEST_ASSERT(net_ops_default.ip_send == ipv4_send_packet_from, 3);
+    SELFTEST_ASSERT(net_ops_default.ip_route_addr == ipv4_route_interface_addr,
+                    4);
+    SELFTEST_ASSERT(net_ops_default.ip_route_mtu == ipv4_route_mtu, 5);
 
     /* tcp_net_ops should point to the default by default. */
-    if (tcp_net_ops != &net_ops_default)
-        return 1;
+    SELFTEST_ASSERT(tcp_net_ops == &net_ops_default, 6);
 
-    /* Swap to a mock and verify TCP uses the mock. */
-    const struct net_ops mock = {
+    /* Swap to a mock and verify TCP uses the mock. Static, since an unlocked
+     * reader on another hart can still hold the pointer after this returns.
+     */
+    static const struct net_ops mock = {
         .current_ms = mock_current_ms,
         .rdtime = mock_rdtime,
         .ip_send = ipv4_send_packet_from,
@@ -423,8 +420,9 @@ static i32 test_tcp_net_ops(void)
         .ip_route_mtu = ipv4_route_mtu,
     };
 
-    /* TCP reads tcp_net_ops under tcp_pool_lock, so hold it while the mock is
-     * in place: the live poll and receive tasks must never see the mock time.
+    /* Hold tcp_pool_lock while the mock is in place, so no locked TCP path runs
+     * against it. Reads made before the lock is taken (the poll fast path,
+     * tcp_conn_connect, tcp_conn_send, and tcp_stats_get) can still see it.
      */
     u64 flags = spin_lock_irqsave(&tcp_pool_lock);
     const struct net_ops *saved = tcp_net_ops;
@@ -433,9 +431,9 @@ static i32 test_tcp_net_ops(void)
     /* Verify indirection works. */
     i32 rc = 0;
     if (tcp_net_ops->current_ms().ms != 42)
-        rc = 1;
+        rc = 7;
     else if (tcp_net_ops->rdtime() != 12345)
-        rc = 1;
+        rc = 8;
 
     tcp_net_ops = saved;
     spin_unlock_irqrestore(&tcp_pool_lock, flags);
@@ -630,7 +628,8 @@ static i32 test_tcp_retx_eagain_backoff(void)
 {
     static u8 tmp_mem[8192];
     struct arena tmp = arena_new(byte_array_new(tmp_mem, sizeof(tmp_mem)));
-    const struct net_ops mock = {
+    /* Static: unlocked readers can outlive this call, as in tcp_net_ops. */
+    static const struct net_ops mock = {
         .current_ms = failroute_current_ms,
         .rdtime = time_rdtime,
         .ip_send = failroute_ip_send_eagain,

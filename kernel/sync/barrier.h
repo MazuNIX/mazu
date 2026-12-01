@@ -30,6 +30,13 @@ struct barrier {
 /* Initialize a barrier for 'count' threads. */
 void barrier_init(struct barrier *b, u32 count);
 
+/* Block until 'count' threads have arrived.
+ *
+ * Returns PTHREAD_BARRIER_SERIAL_THREAD for exactly one waiter and 0 for the
+ * rest, or another negative code if the wait is aborted first, such as -EINTR
+ * for a pending signal or -ECANCELED for a pending cancellation. The serial
+ * value is negative too, so test for it before treating a result as an error.
+ */
 i32 barrier_wait_interruptible(struct barrier *b);
 
 /* Destroy the barrier.  Returns -EBUSY if threads are blocked. */

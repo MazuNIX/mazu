@@ -2,7 +2,7 @@
 /*
  * User-space memory access helpers.
  *
- * copy_to_user / copy_from_user toggle sstatus.SUM around a memcpy and validate
+ * copy_to_user / copy_from_user toggle sstatus.SUM around the copy and validate
  * that the user pointer falls within the user-space address range.
  *
  * Returns 0 on success, -EFAULT on bounds violation.
@@ -89,7 +89,7 @@ __must_check i64 copy_to_user_proc(struct proc *p,
 
 /* Trap-time uaccess fault handling.
  * Returns true if the fault was recognized as a recoverable uaccess fault and
- * tf was rewritten to continue at the uaccess recovery label.
+ * tf was rewritten to continue at the copy routine's resume address.
  */
 bool uaccess_handle_page_fault(struct trap_frame *tf);
 

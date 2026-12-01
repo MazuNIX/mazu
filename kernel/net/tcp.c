@@ -896,27 +896,37 @@ static inline void tcp_conn_set_internal_timeout(struct tcp_conn *conn)
     tcp_timer_hint(conn->internal_timeout.ms);
 }
 
+/* Apply a connection's expired internal timeout, if any. A connection the user
+ * no longer holds (TIME_WAIT, SYN_RCVD, LAST_ACK, FIN_WAIT, and so on) is
+ * freed. A SYN_SENT one is only reset, since the user holds the pointer: it
+ * learns of the reset from tcp_conn_is_connected and must call
+ * tcp_conn_close().
+ *
+ * Returns whether the timeout applied.
+ */
+static bool tcp_conn_expire(struct tcp_conn *conn, u64 now_ms)
+{
+    if (now_ms < conn->internal_timeout.ms)
+        return false;
+    if (tcp_conn_is_internal(conn)) {
+        tcp_free_conn(conn);
+        return true;
+    }
+    if (conn->state == TCP_CONN_STATE_SYN_SENT) {
+        tcp_set_state(conn, TCP_CONN_STATE_RESET);
+        return true;
+    }
+    return false;
+}
+
 static inline void tcp_purge_old_conn(void)
 {
+    /* One clock read for the whole pass: it runs with interrupts off. */
+    u64 now_ms = tcp_net_ops->current_ms().ms;
     for (sz i = 0; i < TCP_CONN_MAX_NUM; i++) {
         struct tcp_conn *conn = &global_tcp_conn_table[i];
-        if (!conn->is_used)
-            continue;
-
-        if (tcp_conn_is_internal(conn) &&
-            tcp_net_ops->current_ms().ms >= conn->internal_timeout.ms) {
-            tcp_free_conn(conn);
-            continue;
-        }
-
-        /* SYN_SENT timeout: user holds pointer, so transition to RESET rather
-         * than freeing. User detects this via tcp_conn_is_connected returning
-         * false and must call tcp_conn_close().
-         */
-        if (conn->state == TCP_CONN_STATE_SYN_SENT &&
-            tcp_net_ops->current_ms().ms >= conn->internal_timeout.ms) {
-            tcp_set_state(conn, TCP_CONN_STATE_RESET);
-        }
+        if (conn->is_used)
+            (void) tcp_conn_expire(conn, now_ms);
     }
 }
 
@@ -1959,17 +1969,8 @@ static struct result tcp_poll_retransmit_locked(struct arena tmp)
             continue;
         }
 
-        /* Internal timeout (TIME_WAIT, SYN_RCVD, LAST_ACK, FIN_WAIT, etc.):
-         * free or reset the connection so it doesn't block the heap root.
-         */
-        if (tcp_conn_is_internal(conn) && now_ms >= conn->internal_timeout.ms) {
-            tcp_free_conn(conn);
-            tcp_heap_rebuild();
-            continue;
-        }
-        if (conn->state == TCP_CONN_STATE_SYN_SENT &&
-            now_ms >= conn->internal_timeout.ms) {
-            tcp_set_state(conn, TCP_CONN_STATE_RESET);
+        /* Rebuild after an expiry, so the connection doesn't block the root. */
+        if (tcp_conn_expire(conn, now_ms)) {
             tcp_heap_rebuild();
             continue;
         }

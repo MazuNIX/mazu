@@ -6,6 +6,7 @@
 #include <mazu/net/ip.h>
 #include <mazu/net/netdev.h>
 #include <mazu/net/tcp.h>
+#include <mazu/seqcount.h>
 #include <mazu/spinlock.h>
 #if CONFIG_NET_UDP
 #include <mazu/net/udp.h>
@@ -487,7 +488,7 @@ struct result ipv4_send_packet(struct ipv4_addr dest_ip,
 #define PMTU_MIN 576                          /* RFC 1191 minimum */
 
 struct pmtu_entry {
-    u32 seq;
+    seqcount_t seq; /* written under pmtu_lock */
     struct ipv4_addr dest;
     u16 pmtu;
     bool valid;
@@ -497,12 +498,6 @@ struct pmtu_entry {
 static struct pmtu_entry pmtu_cache[PMTU_CACHE_SIZE];
 static spinlock_t pmtu_lock = SPINLOCK_INITIALIZER;
 
-static inline struct ipv4_addr ipv4_addr_from_raw(u32 raw)
-{
-    return ipv4_addr_new((u8) (raw >> 24), (u8) (raw >> 16), (u8) (raw >> 8),
-                         (u8) raw);
-}
-
 struct pmtu_entry_snapshot {
     struct ipv4_addr dest;
     u16 pmtu;
@@ -510,38 +505,31 @@ struct pmtu_entry_snapshot {
     u64 updated_ms;
 };
 
-static void pmtu_entry_write_begin(struct pmtu_entry *e)
-{
-    __atomic_fetch_add(&e->seq, 1, __ATOMIC_ACQ_REL);
-}
-
-static void pmtu_entry_write_end(struct pmtu_entry *e)
-{
-    __atomic_fetch_add(&e->seq, 1, __ATOMIC_RELEASE);
-}
-
 static struct pmtu_entry_snapshot pmtu_entry_snapshot_load(struct pmtu_entry *e)
 {
     struct pmtu_entry_snapshot snap;
 
-    for (;;) {
-        u32 seq0 = __atomic_load_n(&e->seq, __ATOMIC_ACQUIRE);
-        if (seq0 & 1)
-            continue;
-
-        snap.dest = ipv4_addr_from_raw(
-            ((u32) __atomic_load_n(&e->dest.addr[0], __ATOMIC_RELAXED) << 24) |
-            ((u32) __atomic_load_n(&e->dest.addr[1], __ATOMIC_RELAXED) << 16) |
-            ((u32) __atomic_load_n(&e->dest.addr[2], __ATOMIC_RELAXED) << 8) |
-            (u32) __atomic_load_n(&e->dest.addr[3], __ATOMIC_RELAXED));
+    u32 seq;
+    do {
+        seq = seqcount_read_begin(&e->seq);
+        snap.dest =
+            ipv4_addr_new(__atomic_load_n(&e->dest.addr[0], __ATOMIC_RELAXED),
+                          __atomic_load_n(&e->dest.addr[1], __ATOMIC_RELAXED),
+                          __atomic_load_n(&e->dest.addr[2], __ATOMIC_RELAXED),
+                          __atomic_load_n(&e->dest.addr[3], __ATOMIC_RELAXED));
         snap.pmtu = __atomic_load_n(&e->pmtu, __ATOMIC_RELAXED);
         snap.valid = __atomic_load_n(&e->valid, __ATOMIC_RELAXED);
         snap.updated_ms = __atomic_load_n(&e->updated_ms, __ATOMIC_RELAXED);
+    } while (seqcount_read_retry(&e->seq, seq));
+    return snap;
+}
 
-        u32 seq1 = __atomic_load_n(&e->seq, __ATOMIC_ACQUIRE);
-        if (seq0 == seq1)
-            return snap;
-    }
+static inline bool pmtu_entry_is_stale(u64 now, u64 updated_ms)
+{
+    /* Signed age: an update on another hart can publish a stamp later than the
+     * caller's now, which is a fresh entry, not one ~2^64 ms old.
+     */
+    return (i64) (now - updated_ms) >= (i64) PMTU_CACHE_AGE_MS;
 }
 
 static void pmtu_entry_set(struct pmtu_entry *e,
@@ -549,12 +537,13 @@ static void pmtu_entry_set(struct pmtu_entry *e,
                            u16 pmtu,
                            u64 now)
 {
-    pmtu_entry_write_begin(e);
-    e->dest = dest;
-    e->pmtu = pmtu;
-    e->valid = true;
-    e->updated_ms = now;
-    pmtu_entry_write_end(e);
+    seqcount_write_begin(&e->seq);
+    for (sz i = 0; i < countof(dest.addr); i++)
+        __atomic_store_n(&e->dest.addr[i], dest.addr[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&e->pmtu, pmtu, __ATOMIC_RELAXED);
+    __atomic_store_n(&e->valid, true, __ATOMIC_RELAXED);
+    __atomic_store_n(&e->updated_ms, now, __ATOMIC_RELAXED);
+    seqcount_write_end(&e->seq);
 }
 
 u16 pmtu_update(struct ipv4_addr dest, u16 new_mtu)
@@ -571,18 +560,19 @@ u16 pmtu_update(struct ipv4_addr dest, u16 new_mtu)
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++) {
         if (pmtu_cache[i].valid &&
             ipv4_addr_is_equal(pmtu_cache[i].dest, dest)) {
-            if (now - pmtu_cache[i].updated_ms >= PMTU_CACHE_AGE_MS) {
+            if (pmtu_entry_is_stale(now, pmtu_cache[i].updated_ms)) {
                 /* Expired: treat as fresh insert (RFC 1191 §6.3). */
                 pmtu_entry_set(&pmtu_cache[i], dest, new_mtu, now);
                 goto out;
             }
             /* Not expired: never increase (RFC 1191 §6.1). */
-            pmtu_entry_write_begin(&pmtu_cache[i]);
+            seqcount_write_begin(&pmtu_cache[i].seq);
             if (new_mtu < pmtu_cache[i].pmtu)
-                pmtu_cache[i].pmtu = new_mtu;
-            pmtu_cache[i].updated_ms = now;
+                __atomic_store_n(&pmtu_cache[i].pmtu, new_mtu,
+                                 __ATOMIC_RELAXED);
+            __atomic_store_n(&pmtu_cache[i].updated_ms, now, __ATOMIC_RELAXED);
             ret = pmtu_cache[i].pmtu;
-            pmtu_entry_write_end(&pmtu_cache[i]);
+            seqcount_write_end(&pmtu_cache[i].seq);
             goto out;
         }
     }
@@ -590,7 +580,7 @@ u16 pmtu_update(struct ipv4_addr dest, u16 new_mtu)
     /* Insert into first free or expired slot. */
     for (sz i = 0; i < PMTU_CACHE_SIZE; i++) {
         if (!pmtu_cache[i].valid ||
-            now - pmtu_cache[i].updated_ms >= PMTU_CACHE_AGE_MS) {
+            pmtu_entry_is_stale(now, pmtu_cache[i].updated_ms)) {
             pmtu_entry_set(&pmtu_cache[i], dest, new_mtu, now);
             goto out;
         }
@@ -617,7 +607,7 @@ u16 pmtu_lookup(struct ipv4_addr dest)
             pmtu_entry_snapshot_load(&pmtu_cache[i]);
         if (!snap.valid || !ipv4_addr_is_equal(snap.dest, dest))
             continue;
-        if (now - snap.updated_ms >= PMTU_CACHE_AGE_MS)
+        if (pmtu_entry_is_stale(now, snap.updated_ms))
             return 0;
         return snap.pmtu;
     }

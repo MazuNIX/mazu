@@ -24,11 +24,13 @@ static bool eventlog_contains(char *buf, sz len, struct str needle)
 
 static i32 test_eventlog_format(void)
 {
-    /* Drain any existing klog data for a clean start. Bound the loop to avoid
-     * livelock if other harts keep emitting KTRACE records.
+    /* Drain any existing klog data for a clean start. Bound the loop, at twice
+     * the ring size so a full ring empties, to avoid livelock if other harts
+     * keep emitting KTRACE records.
      */
     char drain_buf[2048];
-    for (int drain_pass = 0; drain_pass < 16 && klog_has_data(); drain_pass++)
+    sz drain_passes = 2 * KLOG_SIZE / (sz) sizeof(drain_buf);
+    for (sz pass = 0; pass < drain_passes && klog_has_data(); pass++)
         klog_drain(drain_buf, sizeof(drain_buf));
 
     /* Emit a known KTRACE event. fmt + klog_write is synchronous, so the event
