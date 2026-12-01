@@ -81,6 +81,16 @@ void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     lockdep_spin_unlock_irqrestore(&wq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
+bool wait_reblock(struct wait_queue_head *wq, struct wait_queue_entry *e)
+{
+    u64 flags = lockdep_spin_lock_irqsave(&wq->lock, LOCK_LEVEL_WAITQ);
+    bool block = !wait_should_exit(e->reason);
+    if (block)
+        sched_set_task_state(e->task, TD_STATE_BLOCKED);
+    lockdep_spin_unlock_irqrestore(&wq->lock, LOCK_LEVEL_WAITQ, flags);
+    return block;
+}
+
 /* Remove task from the wait queue after the condition is met.
  *
  * If the task broke out of wait_event before yielding, prepare_to_wait already

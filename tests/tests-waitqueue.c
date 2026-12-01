@@ -200,3 +200,31 @@ static i32 test_wait_queue_reason_preserve(void)
     return 0;
 }
 DEFINE_SELFTEST(wait_queue_reason_preserve, test_wait_queue_reason_preserve);
+
+/* Test 6: a waiter that is still queued blocks again only while no wakeup has
+ * arrived, and the reason of one that has is kept.
+ */
+static i32 test_wait_queue_reblock(void)
+{
+    struct wait_queue_head wq;
+    init_waitqueue_head(&wq);
+    struct wait_queue_entry wqe = {.task = sched_current_task()};
+    list_init(&wqe.node);
+
+    /* Interrupts stay off, so this task is never switched out while blocked. */
+    u64 irq = intr_disable();
+    prepare_to_wait(&wq, &wqe);
+    bool idle_blocked = wait_reblock(&wq, &wqe);
+    wake_up(&wq, 1);
+    bool woken_blocked = wait_reblock(&wq, &wqe);
+    enum wait_unblock_reason reason = wqe.reason;
+    finish_wait(&wq, &wqe);
+    intr_restore(irq);
+    sched_yield_trap(); /* the wake left this running task READY */
+
+    SELFTEST_ASSERT(idle_blocked, 1);
+    SELFTEST_ASSERT(!woken_blocked, 2);
+    SELFTEST_ASSERT(reason == WAIT_UNBLOCK_WAKEUP, 3);
+    return 0;
+}
+DEFINE_SELFTEST(wait_queue_reblock, test_wait_queue_reblock);

@@ -37,10 +37,14 @@ i32 condvar_wait(struct condvar *cv, struct pi_mutex *mtx)
     list_init(&wqe.node);
 
     /* Add to wait queue BEFORE releasing the mutex. The wq.lock serializes with
-     * condvar_signal, preventing lost wakeups.
+     * condvar_signal, preventing lost wakeups. Interrupts stay off across both:
+     * once marked blocked, a task switched out stays off its hart until
+     * signaled, and the signaller needs the mutex it would still hold.
      */
+    u64 irq = intr_disable();
     prepare_to_wait(&cv->wq, &wqe);
     pi_mutex_unlock(mtx);
+    intr_restore(irq);
 
     sched_yield_trap();
 
@@ -98,6 +102,8 @@ i32 condvar_wait_timeout(struct condvar *cv,
     callout_init(&tmo);
     wqe.timeout_callout = &tmo;
 
+    /* As in condvar_wait, no switch between queueing and the unlock. */
+    u64 irq = intr_disable();
     prepare_to_wait(&cv->wq, &wqe);
 
     /* Arm the timeout callout before dropping the mutex so expiry and signal
@@ -109,14 +115,14 @@ i32 condvar_wait_timeout(struct condvar *cv,
     callout_set_ticks(&tmo, ticks, condvar_timeout_fn, &wqe);
 
     pi_mutex_unlock(mtx);
+    intr_restore(irq);
 
     for (;;) {
         sched_yield_trap();
         if (realtime_clock_wait_should_restart(wqe.task))
             break;
-        if (wait_should_exit(wqe.reason))
+        if (!wait_reblock(&cv->wq, &wqe))
             break;
-        prepare_to_wait(&cv->wq, &wqe);
     }
 
     /* Ensure the timeout callback has completed before destroying wqe. */
