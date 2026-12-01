@@ -34,16 +34,16 @@ static void barrier_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     assert(task);
     assert(ctx);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->barrier->lock);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&ctx->barrier->lock, LOCK_LEVEL_WAITQ);
     if (ctx->waiter->node.next != &ctx->waiter->node) {
         list_del_init(&ctx->waiter->node);
         ctx->barrier->count++;
         ctx->barrier->active_waiters--;
         ctx->waiter->destroyed = true;
     }
-    spin_unlock_irqrestore(&ctx->barrier->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->barrier->lock, LOCK_LEVEL_WAITQ,
+                                   flags);
 }
 
 void barrier_init(struct barrier *b, u32 count)
@@ -85,16 +85,14 @@ i32 barrier_wait_interruptible(struct barrier *b)
 {
     DEBUG_ASSERT(!in_interrupt_context());
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
 
     b->active_waiters++;
     b->count--;
     if (b->count == 0) {
         i32 ret = barrier_trip_locked(b);
         b->active_waiters--;
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return ret;
     }
 
@@ -128,8 +126,7 @@ i32 barrier_wait_interruptible(struct barrier *b)
                 b->count++;
                 b->active_waiters--;
             }
-            spin_unlock_irqrestore(&b->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
             return abort;
         }
         if (w.destroyed) {
@@ -149,13 +146,11 @@ i32 barrier_wait_interruptible(struct barrier *b)
         }
         if (b->generation != w.wait_gen)
             break;
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
 
         sched_yield_trap();
 
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        flags = spin_lock_irqsave(&b->lock);
+        flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
     }
 
     list_del_init(&w.node);
@@ -165,25 +160,21 @@ i32 barrier_wait_interruptible(struct barrier *b)
     b->active_waiters--;
 
     i32 ret = w.result;
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
     return ret;
 }
 
 i32 barrier_destroy(struct barrier *b)
 {
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&b->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&b->lock, LOCK_LEVEL_WAITQ);
 
     if (!list_empty(&b->waiters) || b->active_waiters > 0) {
-        spin_unlock_irqrestore(&b->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EBUSY;
     }
 
     b->in_use = false;
-    spin_unlock_irqrestore(&b->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&b->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
 }
 

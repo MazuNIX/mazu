@@ -3,8 +3,8 @@
  * Wait queues: universal blocking primitive.
  *
  * Lock ordering: wq->lock (irqsave) -> pcpu_runq_lock (via
- * sched_enqueue_ready). All wq->lock acquisitions use spin_lock_irqsave to
- * prevent ISR deadlock when wake_up is called from callout callbacks or
+ * sched_enqueue_ready). All wq->lock acquisitions use lockdep_spin_lock_irqsave
+ * to prevent ISR deadlock when wake_up is called from callout callbacks or
  * interrupt context.
  */
 
@@ -35,15 +35,13 @@ static void waitqueue_block_cleanup(struct sched_task *task, void *ctx_ptr)
     if (e->timeout_callout)
         callout_cancel_sync(e->timeout_callout);
 
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    spin_lock(&e->cleanup_wq->lock);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&e->cleanup_wq->lock, LOCK_LEVEL_WAITQ);
     if (e->node.next != &e->node)
         list_del_init(&e->node);
     e->reason = WAIT_UNBLOCK_DESTROY;
-    spin_unlock(&e->cleanup_wq->lock);
-    lockdep_release(LOCK_LEVEL_WAITQ);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&e->cleanup_wq->lock, LOCK_LEVEL_WAITQ,
+                                   flags);
 }
 
 void init_waitqueue_head(struct wait_queue_head *wq)
@@ -65,9 +63,7 @@ void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     assert(e->task);
     DEBUG_ASSERT(!in_interrupt_context());
 
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    spin_lock(&wq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&wq->lock, LOCK_LEVEL_WAITQ);
 
     /* Only add if not already on this queue (idempotent). */
     if (e->node.next == &e->node)
@@ -82,9 +78,7 @@ void prepare_to_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     e->cleanup_self = e;
     sched_set_block_cleanup(e->task, waitqueue_block_cleanup, e);
 
-    spin_unlock(&wq->lock);
-    lockdep_release(LOCK_LEVEL_WAITQ);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&wq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* Remove task from the wait queue after the condition is met.
@@ -100,9 +94,7 @@ void finish_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
     assert(wq);
     assert(e);
 
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    spin_lock(&wq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&wq->lock, LOCK_LEVEL_WAITQ);
     list_del_init(&e->node);
     sched_clear_block_cleanup(e->task);
     e->cleanup_wq = NULL;
@@ -111,9 +103,7 @@ void finish_wait(struct wait_queue_head *wq, struct wait_queue_entry *e)
         e->reason = WAIT_UNBLOCK_CONDITION;
     if (e->task->state == TD_STATE_BLOCKED)
         sched_set_task_state(e->task, TD_STATE_RUNNING);
-    spin_unlock(&wq->lock);
-    lockdep_release(LOCK_LEVEL_WAITQ);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&wq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* Wake up waiters in queue order. prepare_to_wait inserts by descending
@@ -128,9 +118,7 @@ static int wake_up_reason(struct wait_queue_head *wq,
     assert(reason != WAIT_UNBLOCK_NONE);
 
     int woken = 0;
-    u64 wq_flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    spin_lock(&wq->lock);
+    u64 wq_flags = lockdep_spin_lock_irqsave(&wq->lock, LOCK_LEVEL_WAITQ);
     struct wait_queue_entry *e;
 
     list_for_each_entry_safe (&wq->head, e, struct wait_queue_entry, node) {
@@ -155,9 +143,7 @@ static int wake_up_reason(struct wait_queue_head *wq,
         woken++;
     }
 
-    spin_unlock(&wq->lock);
-    lockdep_release(LOCK_LEVEL_WAITQ);
-    intr_restore(wq_flags);
+    lockdep_spin_unlock_irqrestore(&wq->lock, LOCK_LEVEL_WAITQ, wq_flags);
     return woken;
 }
 
@@ -169,20 +155,17 @@ int wake_up(struct wait_queue_head *wq, int nr)
 void wait_timeout_fn(void *arg)
 {
     struct wait_timeout_arg *a = arg;
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&a->wq->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&a->wq->lock, LOCK_LEVEL_WAITQ);
 
     if (a->wqe->node.next == &a->wqe->node ||
         a->wqe->task->state != TD_STATE_BLOCKED) {
-        spin_unlock_irqrestore(&a->wq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&a->wq->lock, LOCK_LEVEL_WAITQ, flags);
         return;
     }
 
     a->wqe->reason = WAIT_UNBLOCK_TIMEOUT;
     sched_wake_ready(a->wqe->task);
-    spin_unlock_irqrestore(&a->wq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&a->wq->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 /* Internal helpers for the wait_event macro. */

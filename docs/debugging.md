@@ -25,7 +25,12 @@ it.
 in release builds. A per-CPU `held_locks` bitmask tracks which
 lock levels are currently held. `lockdep_acquire()` asserts that no
 same-or-higher-level lock is held before acquiring; `lockdep_release()`
-asserts the lock was actually held (catches double-release). The lock
+asserts the lock was actually held (catches double-release). Take an
+annotated lock with `lockdep_spin_lock_irqsave()`, which marks the level
+only while interrupts are off: the bitmask is per hart, so a mark made
+with interrupts on could be seen by an interrupt handler or left behind
+by a migrating task. The debug selftest runner fails a test if a level is
+still marked on the runner's hart when the test returns. The lock
 hierarchy is:
 
 ```

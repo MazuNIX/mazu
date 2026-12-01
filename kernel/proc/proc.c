@@ -56,57 +56,38 @@ static i32 proc_detach_thread_cap_slot_locked(struct sched_task *td)
     return slot;
 }
 
-/* Interrupts go off before lockdep_acquire and back on after lockdep_release:
- * lockdep state is per hart, and a preemptible syscall could otherwise migrate
- * between the two and leave the level marked held on the wrong hart.
- */
 u64 proc_table_lock_irqsave(void)
 {
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_PROC);
-    spin_lock(&proc_table_lock);
-    return flags;
+    return lockdep_spin_lock_irqsave(&proc_table_lock, LOCK_LEVEL_PROC);
 }
 
 void proc_table_unlock_irqrestore(u64 flags)
 {
-    spin_unlock(&proc_table_lock);
-    lockdep_release(LOCK_LEVEL_PROC);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&proc_table_lock, LOCK_LEVEL_PROC, flags);
 }
 
 u64 proc_fd_lock_irqsave(struct proc *p)
 {
     assert(p);
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_FD);
-    spin_lock(&p->fd_lock);
-    return flags;
+    return lockdep_spin_lock_irqsave(&p->fd_lock, LOCK_LEVEL_FD);
 }
 
 void proc_fd_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock(&p->fd_lock);
-    lockdep_release(LOCK_LEVEL_FD);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&p->fd_lock, LOCK_LEVEL_FD, flags);
 }
 
 u64 proc_sig_lock_irqsave(struct proc *p)
 {
     assert(p);
-    u64 flags = intr_disable();
-    lockdep_acquire(LOCK_LEVEL_SIG);
-    spin_lock(&p->sig_lock);
-    return flags;
+    return lockdep_spin_lock_irqsave(&p->sig_lock, LOCK_LEVEL_SIG);
 }
 
 void proc_sig_unlock_irqrestore(struct proc *p, u64 flags)
 {
     assert(p);
-    spin_unlock(&p->sig_lock);
-    lockdep_release(LOCK_LEVEL_SIG);
-    intr_restore(flags);
+    lockdep_spin_unlock_irqrestore(&p->sig_lock, LOCK_LEVEL_SIG, flags);
 }
 
 static u16 proc_alloc_pid_locked(void)
@@ -620,6 +601,20 @@ void proc_for_each(proc_iter_cb_t cb, void *ctx)
             cb(&proc_table[i], ctx);
     }
     proc_table_unlock_irqrestore(flags);
+}
+
+struct sched_task *proc_find_thread_locked(u32 tid)
+{
+    for (sz i = 0; i < PROC_MAX; i++) {
+        if (proc_table[i].state == PROC_STATE_FREE)
+            continue;
+        for (u8 t = 0; t < PROC_THREAD_MAX; t++) {
+            struct sched_task *td = proc_table[i].tasks[t];
+            if (td && td->id == tid && td->state != TD_STATE_TERMINATING)
+                return td;
+        }
+    }
+    return NULL;
 }
 
 /* The first zombie that is parent's child by pid and generation, or NULL. After

@@ -165,12 +165,10 @@ struct sched_task *pi_mutex_refresh_wait_chain(struct pi_mutex *mtx)
     if (!mtx)
         return NULL;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mtx->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mtx->lock, LOCK_LEVEL_WAITQ);
     pi_mutex_refresh_waiters_locked(mtx, NULL);
     struct sched_task *owner = mtx->owner;
-    spin_unlock_irqrestore(&mtx->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
     return owner;
 }
 
@@ -183,8 +181,7 @@ static void pi_mutex_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     if (ctx->timeout_callout)
         callout_cancel_sync(ctx->timeout_callout);
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->mtx->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->mtx->lock, LOCK_LEVEL_WAITQ);
     if (ctx->waiter->node.next != &ctx->waiter->node)
         list_del_init(&ctx->waiter->node);
     pi_mutex_refresh_waiters_locked(ctx->mtx, NULL);
@@ -192,8 +189,7 @@ static void pi_mutex_wait_cleanup(struct sched_task *task, void *ctx_ptr)
     if (owner)
         pi_recompute_prio(owner);
 
-    spin_unlock_irqrestore(&ctx->mtx->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->mtx->lock, LOCK_LEVEL_WAITQ, flags);
     pi_refresh_owner_chain(owner);
 }
 
@@ -220,8 +216,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
     struct sched_task *walked = NULL; /* owner whose chain was last boosted */
 
     for (;;) {
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        u64 flags = spin_lock_irqsave(&mtx->lock);
+        u64 flags = lockdep_spin_lock_irqsave(&mtx->lock, LOCK_LEVEL_WAITQ);
 
         i32 abort = wait_abort_error_current();
         if (abort < 0 && w.node.next != &w.node && !w.granted) {
@@ -233,8 +228,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
             pi_waiter_resume(self);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             pi_refresh_owner_chain(owner);
             return abort;
         }
@@ -253,8 +247,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
             if (mtx->pi_held.next == &mtx->pi_held)
                 list_add(&self->pi_held_mutexes, &mtx->pi_held);
             task_pi_unlock(self, pf);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             return 0;
         }
 
@@ -275,8 +268,7 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
             u64 pf = task_pi_lock(self);
             list_add(&self->pi_held_mutexes, &mtx->pi_held);
             task_pi_unlock(self, pf);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             return 0;
         }
 
@@ -295,16 +287,14 @@ i32 pi_mutex_lock_interruptible(struct pi_mutex *mtx)
          * BLOCKED it would not run again to finish a transitive boost.
          */
         if (owner != walked) {
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             pi_refresh_owner_chain(owner);
             walked = owner;
             continue;
         }
         sched_set_task_state(self, TD_STATE_BLOCKED);
         sched_set_block_cleanup(self, pi_mutex_wait_cleanup, &cleanup);
-        spin_unlock_irqrestore(&mtx->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
 
         sched_yield_trap();
     }
@@ -326,8 +316,7 @@ static void pi_mutex_timeout_fn(void *arg)
 {
     struct pi_mutex_timeout_ctx *ctx = arg;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&ctx->mtx->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&ctx->mtx->lock, LOCK_LEVEL_WAITQ);
 
     if (ctx->waiter->node.next != &ctx->waiter->node && !ctx->waiter->granted &&
         ctx->waiter->task->state != TD_STATE_TERMINATING) {
@@ -338,14 +327,13 @@ static void pi_mutex_timeout_fn(void *arg)
             pi_recompute_prio(owner);
         ctx->timed_out = true;
         sched_wake_ready(ctx->waiter->task);
-        spin_unlock_irqrestore(&ctx->mtx->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&ctx->mtx->lock, LOCK_LEVEL_WAITQ,
+                                       flags);
         pi_refresh_owner_chain(owner);
         return;
     }
 
-    spin_unlock_irqrestore(&ctx->mtx->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&ctx->mtx->lock, LOCK_LEVEL_WAITQ, flags);
 }
 
 i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
@@ -369,8 +357,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
     struct sched_task *walked = NULL; /* owner whose chain was last boosted */
 
     for (;;) {
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        u64 flags = spin_lock_irqsave(&mtx->lock);
+        u64 flags = lockdep_spin_lock_irqsave(&mtx->lock, LOCK_LEVEL_WAITQ);
 
         i32 abort = wait_abort_error_current();
         if (w.granted) {
@@ -381,8 +368,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
             if (mtx->pi_held.next == &mtx->pi_held)
                 list_add(&self->pi_held_mutexes, &mtx->pi_held);
             task_pi_unlock(self, pf);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             callout_cancel_sync(&tmo);
             return 0;
         }
@@ -395,8 +381,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
             pi_waiter_resume(self);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             callout_cancel_sync(&tmo);
             pi_refresh_owner_chain(owner);
             return abort;
@@ -405,8 +390,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
             pi_clear_wait_dependency(self);
             sched_clear_block_cleanup(self);
             pi_waiter_resume(self);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             callout_cancel_sync(&tmo);
             return -(i32) ETIMEDOUT;
         }
@@ -425,8 +409,7 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
             u64 pf = task_pi_lock(self);
             list_add(&self->pi_held_mutexes, &mtx->pi_held);
             task_pi_unlock(self, pf);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             callout_cancel_sync(&tmo);
             return 0;
         }
@@ -448,16 +431,14 @@ i32 pi_mutex_lock_timed(struct pi_mutex *mtx, struct time_ms timeout)
          * BLOCKED it would not run again to finish a transitive boost.
          */
         if (owner != walked) {
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             pi_refresh_owner_chain(owner);
             walked = owner;
             continue;
         }
         sched_set_task_state(self, TD_STATE_BLOCKED);
         sched_set_block_cleanup(self, pi_mutex_wait_cleanup, &cleanup);
-        spin_unlock_irqrestore(&mtx->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
 
         sched_yield_trap();
     }
@@ -467,12 +448,10 @@ i32 pi_mutex_trylock(struct pi_mutex *mtx)
 {
     struct sched_task *self = sched_current_task();
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mtx->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mtx->lock, LOCK_LEVEL_WAITQ);
 
     if (mtx->owner) {
-        spin_unlock_irqrestore(&mtx->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
         return -(i32) EBUSY;
     }
 
@@ -480,8 +459,7 @@ i32 pi_mutex_trylock(struct pi_mutex *mtx)
     u64 pf = task_pi_lock(self);
     list_add(&self->pi_held_mutexes, &mtx->pi_held);
     task_pi_unlock(self, pf);
-    spin_unlock_irqrestore(&mtx->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
     return 0;
 }
 
@@ -489,8 +467,7 @@ void pi_mutex_unlock(struct pi_mutex *mtx)
 {
     struct sched_task *self = sched_current_task();
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&mtx->lock);
+    u64 flags = lockdep_spin_lock_irqsave(&mtx->lock, LOCK_LEVEL_WAITQ);
 
     /* Check ownership under the lock so unlock stays serialized with concurrent
      * lockers and wakeups on other harts.
@@ -510,8 +487,7 @@ void pi_mutex_unlock(struct pi_mutex *mtx)
 
     if (list_empty(&mtx->waiters)) {
         mtx->owner = NULL;
-        spin_unlock_irqrestore(&mtx->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
         pi_refresh_owner_chain(old_owner);
         return;
     }
@@ -540,8 +516,7 @@ void pi_mutex_unlock(struct pi_mutex *mtx)
     task_pi_unlock(w->task, wpf);
     sched_wake_ready(w->task);
 
-    spin_unlock_irqrestore(&mtx->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
     pi_refresh_owner_chain(old_owner);
 }
 
@@ -565,15 +540,13 @@ void pi_mutex_release_all(struct sched_task *task)
             list_entry(task->pi_held_mutexes.next, struct pi_mutex, pi_held);
         task_pi_unlock(task, pf);
 
-        lockdep_acquire(LOCK_LEVEL_WAITQ);
-        u64 flags = spin_lock_irqsave(&mtx->lock);
+        u64 flags = lockdep_spin_lock_irqsave(&mtx->lock, LOCK_LEVEL_WAITQ);
 
         if (mtx->owner != task) {
             u64 pf2 = task_pi_lock(task);
             list_del_init(&mtx->pi_held);
             task_pi_unlock(task, pf2);
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             continue;
         }
 
@@ -584,8 +557,7 @@ void pi_mutex_release_all(struct sched_task *task)
         if (list_empty(&mtx->waiters)) {
             mtx->owner = NULL;
             mtx->top_waiter_prio = 0;
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             continue;
         }
 
@@ -600,8 +572,7 @@ void pi_mutex_release_all(struct sched_task *task)
         if (!w) {
             mtx->owner = NULL;
             mtx->top_waiter_prio = 0;
-            spin_unlock_irqrestore(&mtx->lock, flags);
-            lockdep_release(LOCK_LEVEL_WAITQ);
+            lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
             continue;
         }
 
@@ -615,8 +586,7 @@ void pi_mutex_release_all(struct sched_task *task)
         task_pi_unlock(w->task, wpf);
         sched_wake_ready(w->task);
 
-        spin_unlock_irqrestore(&mtx->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&mtx->lock, LOCK_LEVEL_WAITQ, flags);
     }
 }
 

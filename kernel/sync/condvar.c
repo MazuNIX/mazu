@@ -60,8 +60,8 @@ static void condvar_timeout_fn(void *arg)
     if (!wqe->cleanup_wq || wqe->cleanup_self != wqe)
         return;
 
-    lockdep_acquire(LOCK_LEVEL_WAITQ);
-    u64 flags = spin_lock_irqsave(&wqe->cleanup_wq->lock);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&wqe->cleanup_wq->lock, LOCK_LEVEL_WAITQ);
 
     /* Only wake the task if it is still blocked and no terminal reason has been
      * recorded. A killed task (TD_STATE_TERMINATING) must not be revived — the
@@ -69,8 +69,8 @@ static void condvar_timeout_fn(void *arg)
      */
     if (!wqe->task || wait_should_exit(wqe->reason) ||
         wqe->task->state != TD_STATE_BLOCKED) {
-        spin_unlock_irqrestore(&wqe->cleanup_wq->lock, flags);
-        lockdep_release(LOCK_LEVEL_WAITQ);
+        lockdep_spin_unlock_irqrestore(&wqe->cleanup_wq->lock, LOCK_LEVEL_WAITQ,
+                                       flags);
         return;
     }
 
@@ -78,8 +78,8 @@ static void condvar_timeout_fn(void *arg)
     wqe->reason = WAIT_UNBLOCK_TIMEOUT;
     sched_wake_ready(wqe->task);
 
-    spin_unlock_irqrestore(&wqe->cleanup_wq->lock, flags);
-    lockdep_release(LOCK_LEVEL_WAITQ);
+    lockdep_spin_unlock_irqrestore(&wqe->cleanup_wq->lock, LOCK_LEVEL_WAITQ,
+                                   flags);
 }
 
 i32 condvar_wait_timeout(struct condvar *cv,

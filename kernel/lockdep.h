@@ -12,9 +12,11 @@
  *   IRQ(0) < PROC(1) < FD(2) < SIG(3) < WAITQ(4) < TCP(5) < SCHED(6)
  *          < CALLOUT(7) < ALLOC(8)
  *
- * Usage: call lockdep_acquire(level) before spin_lock, lockdep_release(level)
- * after spin_unlock at each annotated lock site. Unannotated locks use
- * LOCK_LEVEL_NONE and are not checked.
+ * Usage: take an annotated lock with lockdep_spin_lock_irqsave() and drop it
+ * with lockdep_spin_unlock_irqrestore(). A second lock at the same level, taken
+ * inside that region, uses plain spin_lock. The bitmask is per hart, so
+ * lockdep_acquire() and lockdep_release() require interrupts off. Unannotated
+ * locks use LOCK_LEVEL_NONE and are not checked.
  *
  * Ref: externals/sotOS/kernel/src/sync/lock_order.rs
  */
@@ -23,6 +25,7 @@
 #define MAZU_LOCKDEP_H
 
 #include <mazu/base.h>
+#include <mazu/spinlock.h>
 
 enum lock_level {
     LOCK_LEVEL_IRQ = 0,     /* irqdesc table */
@@ -39,9 +42,17 @@ enum lock_level {
 
 #if __DEBUG__ > 0
 
+#include <mazu/asm.h>
 #include <mazu/assert.h>
 #include <mazu/pcpu.h>
 #include <mazu/print.h>
+
+static inline void lockdep_assert_irqs_off(void)
+{
+    u64 sstatus;
+    __asm__ volatile("csrr %0, sstatus" : "=r"(sstatus));
+    DEBUG_ASSERT(!(sstatus & SSTATUS_SIE));
+}
 
 /* Check that no lock at level >= 'level' is currently held on this CPU.
  * Acquiring a lock at 'level' while holding a same-or-higher level lock
@@ -51,6 +62,7 @@ static inline void lockdep_acquire(enum lock_level level)
 {
     if (level == LOCK_LEVEL_NONE)
         return;
+    lockdep_assert_irqs_off();
     struct pcpu *pc = get_pcpu();
     u16 violation_mask = (u16) (0xFFFFU << level);
     if (pc->held_locks & violation_mask) {
@@ -70,6 +82,7 @@ static inline void lockdep_release(enum lock_level level)
 {
     if (level == LOCK_LEVEL_NONE)
         return;
+    lockdep_assert_irqs_off();
     struct pcpu *pc = get_pcpu();
     if (!(pc->held_locks & (1U << level))) {
         printk(KERN_ERR,
@@ -86,5 +99,28 @@ static inline void lockdep_acquire(enum lock_level level __unused) {}
 static inline void lockdep_release(enum lock_level level __unused) {}
 
 #endif /* __DEBUG__ */
+
+/* Take sl at level with interrupts off. Interrupts go off before lockdep marks
+ * the level held and come back on only after it is cleared, so neither an ISR
+ * nor a preemption can run in between: an ISR taking the same level would
+ * assert, and a preempted task would leave the bit set on the hart it left.
+ */
+static inline u64 lockdep_spin_lock_irqsave(spinlock_t *sl,
+                                            enum lock_level level)
+{
+    u64 flags = intr_disable();
+    lockdep_acquire(level);
+    spin_lock(sl);
+    return flags;
+}
+
+static inline void lockdep_spin_unlock_irqrestore(spinlock_t *sl,
+                                                  enum lock_level level,
+                                                  u64 flags)
+{
+    spin_unlock(sl);
+    lockdep_release(level);
+    intr_restore(flags);
+}
 
 #endif /* MAZU_LOCKDEP_H */

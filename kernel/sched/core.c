@@ -356,11 +356,11 @@ void sched_enqueue_ready(struct sched_task *task)
     sched_decay_sleeping_load(task);
 #endif
     u32 cpu = sched_select_cpu(task);
-    lockdep_acquire(LOCK_LEVEL_SCHED);
-    u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpu]);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED);
     sched_enqueue_claimed_locked(task, cpu);
-    spin_unlock_irqrestore(&pcpu_runq_lock[cpu], flags);
-    lockdep_release(LOCK_LEVEL_SCHED);
+    lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED,
+                                   flags);
 }
 
 /* Ask hart cpu to run its scheduler again (it may be this hart). */
@@ -403,9 +403,8 @@ void sched_set_effective_prio(struct sched_task *task, u8 prio)
     bool moved = false;
     if (slot != 0) {
         u32 cpu = slot - 1;
-        u64 irq = intr_disable();
-        lockdep_acquire(LOCK_LEVEL_SCHED);
-        spin_lock(&pcpu_runq_lock[cpu]);
+        u64 irq =
+            lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED);
         u8 np = __atomic_load_n(&task->td_prio, __ATOMIC_SEQ_CST);
         if (task->td_rq_slot == slot) {
             moved = true;
@@ -430,9 +429,8 @@ void sched_set_effective_prio(struct sched_task *task, u8 prio)
                 }
             }
         }
-        spin_unlock(&pcpu_runq_lock[cpu]);
-        lockdep_release(LOCK_LEVEL_SCHED);
-        intr_restore(irq);
+        lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpu], LOCK_LEVEL_SCHED,
+                                       irq);
     }
     if (moved)
         return;
@@ -781,8 +779,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
     }
 
     /* Per-CPU critical section: enqueue old and pick next. */
-    lockdep_acquire(LOCK_LEVEL_SCHED);
-    u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED);
 
     switch (old->state) {
     case TD_STATE_YIELDING:
@@ -814,8 +812,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
      * WAITQ-level locks (lower ordering).
      */
     if (old_needs_free) {
-        spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
-        lockdep_release(LOCK_LEVEL_SCHED);
+        lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED,
+                                       flags);
 
         if (old->td_block_cleanup) {
             sched_block_cleanup_fn_t fn = old->td_block_cleanup;
@@ -826,8 +824,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
         pi_mutex_release_all(old);
 
         /* Re-acquire to pick next with the woken tasks on the queue. */
-        lockdep_acquire(LOCK_LEVEL_SCHED);
-        flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
+        flags =
+            lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED);
     }
 
     struct sched_task *next = sched_pick_next_local(cpuid);
@@ -836,8 +834,8 @@ struct sched_task *sched_schedule(struct sched_task *old)
     u8 switch_prio = __atomic_load_n(&next->td_prio, __ATOMIC_SEQ_CST);
     DEBUG_ASSERT(next->td_prio < CONFIG_SCHED_NPRIO);
 
-    spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
-    lockdep_release(LOCK_LEVEL_SCHED);
+    lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED,
+                                   flags);
 
     /* Free the stack of the task that terminated on the previous switch. */
     if (sched_deferred_free[cpuid]) {
@@ -1773,11 +1771,11 @@ void sched_enter_secondary(void)
     u32 cpuid = pc->cpuid;
     struct sched_task *idle = &idle_tasks[cpuid];
 
-    lockdep_acquire(LOCK_LEVEL_SCHED);
-    u64 flags = spin_lock_irqsave(&pcpu_runq_lock[cpuid]);
+    u64 flags =
+        lockdep_spin_lock_irqsave(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED);
     sched_init_idle(idle, pc);
-    spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], flags);
-    lockdep_release(LOCK_LEVEL_SCHED);
+    lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[cpuid], LOCK_LEVEL_SCHED,
+                                   flags);
 
     /* Set curthread and mark RUNNING - entering the idle loop directly (not via
      * sret), so the pre-built trapframe is unused until the first context
@@ -2455,8 +2453,8 @@ static void sched_load_balance(void *ctx __unused)
         /* Lock busiest CPU and steal one migratable task with the highest
          * load_avg (most impactful migration).
          */
-        lockdep_acquire(LOCK_LEVEL_SCHED);
-        u64 flags = spin_lock_irqsave(&pcpu_runq_lock[busiest_cpu]);
+        u64 flags = lockdep_spin_lock_irqsave(&pcpu_runq_lock[busiest_cpu],
+                                              LOCK_LEVEL_SCHED);
         struct sched_task *victim = NULL;
         u64 victim_load = 0;
         for (int p = SCHED_PRIO_NORMAL; p < CONFIG_SCHED_NPRIO; p++) {
@@ -2488,16 +2486,16 @@ static void sched_load_balance(void *ctx __unused)
             (void) sched_dequeue_task_locked(victim, busiest_cpu);
             victim->td_wakeup_ticks = woke;
         }
-        spin_unlock_irqrestore(&pcpu_runq_lock[busiest_cpu], flags);
-        lockdep_release(LOCK_LEVEL_SCHED);
+        lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[busiest_cpu],
+                                       LOCK_LEVEL_SCHED, flags);
 
         if (victim) {
             /* Enqueue to idlest CPU and wake it. */
-            lockdep_acquire(LOCK_LEVEL_SCHED);
-            flags = spin_lock_irqsave(&pcpu_runq_lock[idlest_cpu]);
+            flags = lockdep_spin_lock_irqsave(&pcpu_runq_lock[idlest_cpu],
+                                              LOCK_LEVEL_SCHED);
             sched_enqueue_claimed_locked(victim, idlest_cpu);
-            spin_unlock_irqrestore(&pcpu_runq_lock[idlest_cpu], flags);
-            lockdep_release(LOCK_LEVEL_SCHED);
+            lockdep_spin_unlock_irqrestore(&pcpu_runq_lock[idlest_cpu],
+                                           LOCK_LEVEL_SCHED, flags);
         }
     }
 }

@@ -376,6 +376,11 @@ static inline bool proc_child_matches_parent(const struct proc *child,
 typedef void (*proc_iter_cb_t)(struct proc *p, void *ctx);
 void proc_for_each(proc_iter_cb_t cb, void *ctx);
 
+/* The attached, non-terminating thread with this TID, or NULL. The caller holds
+ * proc_table_lock, which keeps the result attached until it is dropped.
+ */
+struct sched_task *proc_find_thread_locked(u32 tid);
+
 /* Allocate a physical page, map it at vaddr with the given perms (PT_FLAG_*),
  * and record it in proc->user_pages for cleanup.
  */
