@@ -1,4 +1,4 @@
-# Host-native unit tests for Mazu network stack (Task 9e).
+# Host-native unit tests for the Mazu network stack and string parsers.
 #
 # Compiles and runs on the build host -- no QEMU, no cross-compiler.
 # Shadow headers in tests/host/mazu/ override arch-specific RISC-V headers

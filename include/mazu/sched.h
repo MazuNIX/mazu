@@ -24,17 +24,8 @@
 #include <mazu/waitqueue.h>
 
 /* Direct defconfig copies may omit implicit Kconfig defaults. Keep scheduler
- * buildable by providing the canonical defaults here. Mazu is a hard-RT kernel:
- * preemption is mandatory, not optional.
+ * buildable by providing the canonical defaults here.
  */
-#ifndef CONFIG_SCHED_PREEMPTIVE
-#define CONFIG_SCHED_PREEMPTIVE 1
-#endif
-
-#if !CONFIG_SCHED_PREEMPTIVE
-#error "Mazu requires CONFIG_SCHED_PREEMPTIVE=y for hard-RT behavior"
-#endif
-
 #ifndef CONFIG_SCHED_NPRIO
 #define CONFIG_SCHED_NPRIO 4
 #endif
@@ -728,6 +719,9 @@ struct sched_dl_stats {
     u64 nr_throttles;
     u64 nr_replenishments;
 };
+
+/* Snapshot the admission and enforcement counters. */
+void sched_dl_get_stats(struct sched_dl_stats *out);
 #endif /* CONFIG_SCHED_DEADLINE */
 
 #ifdef CONFIG_MIXED_CRIT

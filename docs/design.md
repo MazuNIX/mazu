@@ -26,13 +26,13 @@ backward-compatibility layers.
 
 From Plan 9, Mazu borrows the idea that system state belongs in the
 filesystem namespace. Three synthetic filesystems (`/dev` with null, zero,
-console, time, sysname; `/proc` with meminfo, uptime, cpuinfo; `/net` with
-arp, iface, tcp/stats) generate their content on each read with no
-pre-computed state and no heap allocation. The VFS mount table uses
-longest-prefix matching to dispatch reads to the correct filesystem vtable.
-The result: `cat /proc/meminfo` or `cat /net/tcp/stats` works the same way
-whether called from a shell task or the REST API, with no special-purpose
-monitoring code.
+console, time, sysname; `/proc` with meminfo, uptime, cpuinfo, and sched
+when EDF is built; `/net` with arp, iface, tcp/stats) generate their
+content on each read with no pre-computed state and no heap allocation.
+The VFS mount table uses longest-prefix matching to dispatch reads to the
+correct filesystem vtable. The result: `cat /proc/meminfo` or `cat
+/net/tcp/stats` works the same way whether called from a shell task or the
+REST API, with no special-purpose monitoring code.
 
 What Mazu explicitly does not take: Linux's loadable modules, VFS page
 cache, socket layer, and process isolation model; Plan 9's network stack
@@ -63,15 +63,14 @@ enforced at runtime through lockdep assertions
 (`DEBUG_ASSERT` on every acquire and release in debug builds; zero
 cost in release).
 
-The scheduler is unconditionally preemptive: `CONFIG_SCHED_PREEMPTIVE` is
-mandatory, and the build fails if someone tries to disable it. Every trap
-exit drains `need_resched` via an atomic exchange. Priority levels
-dominate dispatch, and equal-priority peers rotate by bounded
-timer-driven quanta. EDF deadline scheduling with admission control and
-budget enforcement targets hard-deadline workloads. Mixed-criticality
-scheduling domains partition CPU time between high-criticality (control)
-and low-criticality (web/telemetry) task groups with automatic escalation
-and recovery.
+The scheduler is unconditionally preemptive: there is no option to turn
+preemption off. Every trap exit drains `need_resched` via an atomic
+exchange. Priority levels dominate dispatch, and equal-priority peers
+rotate by bounded timer-driven quanta. EDF deadline scheduling with
+admission control and budget enforcement targets hard-deadline
+workloads. Mixed-criticality scheduling domains partition CPU time
+between high-criticality (control) and low-criticality (web/telemetry)
+task groups with automatic escalation and recovery.
 
 ## Networking and real-time in the same kernel
 

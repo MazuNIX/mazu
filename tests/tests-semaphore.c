@@ -152,68 +152,71 @@ static i32 test_sem_contention(void)
 }
 DEFINE_SELFTEST(sem_contention, test_sem_contention);
 
-/* K5: a waiter woken without the token must block again, and one whose wait
+/* A waiter woken without the token must block again, and one whose wait
  * sched_cancel_blocked tore down must return. A kernel task stands in for a
  * thread with cancellation disabled, so only the primitive can end the wait.
  */
-static struct semaphore k5_sem;
+static struct semaphore reblock_sem;
 
 /* Parked: blocked, its cleanup installed, and switched off its hart. The three
  * fields change separately, so the check must hold twice, 2 ms apart.
  */
-static bool k5_parked_once(struct sched_task *td, enum td_state blocked)
+static bool reblock_parked_once(struct sched_task *td, enum td_state blocked)
 {
     return __atomic_load_n(&td->state, __ATOMIC_ACQUIRE) == blocked &&
            __atomic_load_n(&td->td_block_cleanup, __ATOMIC_ACQUIRE) &&
            !__atomic_load_n(&td->td_on_cpu, __ATOMIC_ACQUIRE);
 }
 
-static bool k5_parked(struct sched_task *td, enum td_state blocked)
+static bool reblock_parked(struct sched_task *td, enum td_state blocked)
 {
-    if (!k5_parked_once(td, blocked))
+    if (!reblock_parked_once(td, blocked))
         return false;
     sleep_ms(time_ms_new(2));
-    return k5_parked_once(td, blocked);
+    return reblock_parked_once(td, blocked);
 }
 
 /* After a spurious wake the waiter must run, block again, and stay blocked. */
-static i32 k5_expect_reblock(struct sched_task *td,
-                             enum td_state blocked,
-                             volatile bool *done)
+static i32 reblock_expect_reblock(struct sched_task *td,
+                                  enum td_state blocked,
+                                  volatile bool *done)
 {
     i32 i = 0;
-    while (!k5_parked(td, blocked)) {
+    while (!reblock_parked(td, blocked)) {
         if (++i > 200 || __atomic_load_n(done, __ATOMIC_ACQUIRE))
             return 1;
         sleep_ms(time_ms_new(1));
     }
     sleep_ms(time_ms_new(20));
-    return (__atomic_load_n(done, __ATOMIC_ACQUIRE) || !k5_parked(td, blocked))
+    return (__atomic_load_n(done, __ATOMIC_ACQUIRE) ||
+            !reblock_parked(td, blocked))
                ? 2
                : 0;
 }
 
-static struct sched_task *volatile k5_sem_task;
-static volatile i32 k5_sem_rc;
-static volatile bool k5_sem_done;
+static struct sched_task *volatile reblock_sem_task;
+static volatile i32 reblock_sem_rc;
+static volatile bool reblock_sem_done;
 
-static void k5_sem_waiter(void *ctx)
+static void reblock_sem_waiter(void *ctx)
 {
-    __atomic_store_n(&k5_sem_task, get_curthread(), __ATOMIC_RELEASE);
-    k5_sem_rc = sem_timedwait(&k5_sem, time_ms_new((u64) (uptr) ctx));
-    __atomic_store_n(&k5_sem_done, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&reblock_sem_task, get_curthread(), __ATOMIC_RELEASE);
+    reblock_sem_rc = sem_timedwait(&reblock_sem, time_ms_new((u64) (uptr) ctx));
+    __atomic_store_n(&reblock_sem_done, true, __ATOMIC_RELEASE);
 }
 
-static i32 k5_sem_start(u64 timeout_ms)
+static i32 reblock_sem_start(u64 timeout_ms)
 {
-    sem_init(&k5_sem, 0);
-    __atomic_store_n(&k5_sem_task, NULL, __ATOMIC_RELAXED);
-    __atomic_store_n(&k5_sem_done, false, __ATOMIC_RELAXED);
-    if (sched_create_task(k5_sem_waiter, (void *) (uptr) timeout_ms).is_error)
+    sem_init(&reblock_sem, 0);
+    __atomic_store_n(&reblock_sem_task, NULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&reblock_sem_done, false, __ATOMIC_RELAXED);
+    if (sched_create_task(reblock_sem_waiter, (void *) (uptr) timeout_ms)
+            .is_error)
         return 1;
     for (i32 i = 0; i < 200; i++) {
-        struct sched_task *td = __atomic_load_n(&k5_sem_task, __ATOMIC_ACQUIRE);
-        if (td && k5_parked(td, TD_STATE_SEM_WAIT))
+        struct sched_task *td =
+            __atomic_load_n(&reblock_sem_task, __ATOMIC_ACQUIRE);
+        if (td && reblock_parked(td, TD_STATE_SEM_WAIT))
             return 0;
         sleep_ms(time_ms_new(5));
     }
@@ -225,30 +228,30 @@ static i32 test_sem_wait_reblocks(void)
     /* Cancel with cancellation disabled: the wait goes on, blocked, and still
      * takes a later post.
      */
-    SELFTEST_ASSERT(k5_sem_start(2000) == 0, 1);
-    sched_cancel_blocked(k5_sem_task);
-    SELFTEST_ASSERT(
-        k5_expect_reblock(k5_sem_task, TD_STATE_SEM_WAIT, &k5_sem_done) == 0,
-        2);
-    sem_post(&k5_sem);
-    SELFTEST_ASSERT(!selftest_poll_flag(&k5_sem_done, 40, 5), 3);
-    SELFTEST_ASSERT(k5_sem_rc == 0, 9);
+    SELFTEST_ASSERT(reblock_sem_start(2000) == 0, 1);
+    sched_cancel_blocked(reblock_sem_task);
+    SELFTEST_ASSERT(reblock_expect_reblock(reblock_sem_task, TD_STATE_SEM_WAIT,
+                                           &reblock_sem_done) == 0,
+                    2);
+    sem_post(&reblock_sem);
+    SELFTEST_ASSERT(!selftest_poll_flag(&reblock_sem_done, 40, 5), 3);
+    SELFTEST_ASSERT(reblock_sem_rc == 0, 9);
 
     /* Its timeout, which the cleanup cancelled, is armed again. */
-    SELFTEST_ASSERT(k5_sem_start(300) == 0, 10);
-    sched_cancel_blocked(k5_sem_task);
-    SELFTEST_ASSERT(!selftest_poll_flag(&k5_sem_done, 100, 10), 11);
-    SELFTEST_ASSERT(k5_sem_rc == -(i32) ETIMEDOUT, 12);
+    SELFTEST_ASSERT(reblock_sem_start(300) == 0, 10);
+    sched_cancel_blocked(reblock_sem_task);
+    SELFTEST_ASSERT(!selftest_poll_flag(&reblock_sem_done, 100, 10), 11);
+    SELFTEST_ASSERT(reblock_sem_rc == -(i32) ETIMEDOUT, 12);
 
     /* Spurious wake: the waiter blocks again and still takes a later post. */
-    SELFTEST_ASSERT(k5_sem_start(2000) == 0, 4);
-    sched_wake_ready(k5_sem_task);
-    SELFTEST_ASSERT(
-        k5_expect_reblock(k5_sem_task, TD_STATE_SEM_WAIT, &k5_sem_done) == 0,
-        5);
-    sem_post(&k5_sem);
-    SELFTEST_ASSERT(!selftest_poll_flag(&k5_sem_done, 40, 5), 7);
-    SELFTEST_ASSERT(k5_sem_rc == 0, 8);
+    SELFTEST_ASSERT(reblock_sem_start(2000) == 0, 4);
+    sched_wake_ready(reblock_sem_task);
+    SELFTEST_ASSERT(reblock_expect_reblock(reblock_sem_task, TD_STATE_SEM_WAIT,
+                                           &reblock_sem_done) == 0,
+                    5);
+    sem_post(&reblock_sem);
+    SELFTEST_ASSERT(!selftest_poll_flag(&reblock_sem_done, 40, 5), 7);
+    SELFTEST_ASSERT(reblock_sem_rc == 0, 8);
     return 0;
 }
 DEFINE_SELFTEST(sem_wait_reblocks, test_sem_wait_reblocks);

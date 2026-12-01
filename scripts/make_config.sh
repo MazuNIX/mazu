@@ -81,7 +81,7 @@ fi
 while IFS='=' read -r key value; do
     if [ -n "$key" ] && [ "${key###}" = "$key" ]; then
         # Kconfig booleans: convert "y" to "1" for C headers so that
-        # #if CONFIG_FOO works correctly.
+        # #if CONFIG_<name> works correctly.
         if [ "$format" = "header" ] && [ "$value" = "y" ]; then
             value="1"
         fi

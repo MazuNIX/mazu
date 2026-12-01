@@ -26,8 +26,8 @@ static i32 selftest_uaccess_validation(void)
         assert(src[i] == dst[i]);
 
     /* Kernel address must be rejected. */
-    assert(copy_to_user(CONFIG_KERN_BASE_VADDR, buf, 4) < 0);
-    assert(copy_from_user(buf, CONFIG_KERN_BASE_VADDR, 4) < 0);
+    assert(copy_to_user(CONFIG_KERN_BASE_PADDR, buf, 4) < 0);
+    assert(copy_from_user(buf, CONFIG_KERN_BASE_PADDR, 4) < 0);
 
     /* Cross-page boundary past user-space limit must be rejected. */
     assert(copy_to_user(USER_STACK_TOP - 8, src, 16) == -(i64) EFAULT);

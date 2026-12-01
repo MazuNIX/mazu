@@ -165,6 +165,9 @@ jobs:
       - name: Security checks
         run: .ci/check-security.sh
 
+      - name: Kconfig symbol consistency
+        run: .ci/check-kconfig.py
+
       - name: Static analysis (cppcheck)
         run: .ci/check-cppcheck.sh
 
@@ -564,6 +567,12 @@ jobs:
             esac
           done
           exit "$missing"
+
+      - name: Host unit tests
+        run: make test-host
+
+      - name: Host tool smoke tests
+        run: make test-tools
 
       - name: Run integration check (make check, SLIRP)
         env:

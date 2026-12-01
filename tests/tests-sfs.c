@@ -151,7 +151,7 @@ static i32 selftest_sfs_fsck(void)
 }
 DEFINE_SELFTEST(sfs_fsck, selftest_sfs_fsck);
 
-/* F4: a write whose range is invalid (negative offset, overflowing, past the
+/* A write whose range is invalid (negative offset, overflowing, past the
  * on-disk u32 size, or larger than the data area) must fail before it touches
  * anything: the bitmap, the directory entry and every sector stay as they were.
  * Seeking to 2^32 and writing one byte used to truncate the new size to a few

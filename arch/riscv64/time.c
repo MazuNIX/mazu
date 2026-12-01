@@ -37,7 +37,7 @@ static u64 global_time_base;
 
 static void time_init_hart(void);
 
-/* Fixed-point multiplier for division-free tick conversion (Q12).
+/* Fixed-point multiplier for division-free tick conversion.
  *
  * To convert ticks to target units (ms or us):
  *   result = ticks * numerator / denominator

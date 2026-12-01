@@ -4,18 +4,6 @@
 #include <mazu/selftest.h>
 #include <mazu/time.h>
 
-/* Test-only helpers, kept out of the kernel proper. */
-
-static void sched_dl_get_stats(struct sched_dl_stats *out)
-{
-    out->nr_admitted = __atomic_load_n(&dl_nr_admitted, __ATOMIC_RELAXED);
-    out->nr_deadline_misses =
-        __atomic_load_n(&dl_stat_misses, __ATOMIC_RELAXED);
-    out->nr_throttles = __atomic_load_n(&dl_stat_throttles, __ATOMIC_RELAXED);
-    out->nr_replenishments =
-        __atomic_load_n(&dl_stat_replenishments, __ATOMIC_RELAXED);
-}
-
 /* Test: admission control rejects over-utilization. */
 static i32 test_dl_admission_reject(void)
 {

@@ -15,6 +15,7 @@
 .DELETE_ON_ERROR:
 .PHONY: all clean distclean run check check-selftest check-smp indent check-indent
 .PHONY: config defconfig oldconfig savedefconfig analyze install-hooks test-host
+.PHONY: check-kconfig test-tools
 
 DEBUG      ?= 0
 ARCH       ?= riscv64
@@ -30,20 +31,22 @@ else
 Q := @
 endif
 
-# Build framework
-include mk/toolchain.mk
+# Build framework. toolchain.mk comes after .config below, because the
+# compiler flags it sets depend on CONFIG_STACK_PROTECTOR and CONFIG_UBSAN.
 include mk/kconfig.mk
 
 # Configuration (via Kconfiglib)
 ifeq ($(wildcard .config),)
 # Allow config targets to run without .config; all others require it.
-ifeq ($(filter config defconfig oldconfig clean distclean indent check-indent,$(MAKECMDGOALS)),)
+ifeq ($(filter config defconfig oldconfig clean distclean indent check-indent check-kconfig test-host test-tools,$(MAKECMDGOALS)),)
 $(info No .config found; run 'make defconfig' first.)
 $(error .config required — see configs/ for available defconfigs)
 endif
 else
 -include .config
 endif
+
+include mk/toolchain.mk
 
 # Config header generation
 $(HEADER_CONFIG): .config | $(BUILD_DIR)
@@ -163,9 +166,11 @@ all: $(KERNEL_ELF)
 	    $(MAKE) --no-print-directory install-hooks; \
 	fi
 
-$(KERNEL_ELF): $(OBJS) $(ROOTFS_OBJ) | $(BUILD_DIR)
+# Relink when the linker script changes. A change to the compiler or link flags
+# still needs a clean build.
+$(KERNEL_ELF): $(OBJS) $(ROOTFS_OBJ) $(LDSCRIPT) | $(BUILD_DIR)
 	@echo "  LD      $@"
-	$(Q)$(LD) $(ARCH_LDFLAGS) -o $@ $^ $(LIBGCC)
+	$(Q)$(LD) $(ARCH_LDFLAGS) -o $@ $(filter %.o,$^) $(LIBGCC)
 
 -include $(DEPS)
 
@@ -452,6 +457,10 @@ endif
 test-host:
 	@$(MAKE) --no-print-directory -C tests/host
 
+# Smoke-test the host-side Python tools (mksfs.py, wcrt_check.py).
+test-tools:
+	@scripts/test_tools.sh
+
 # --- compile_commands.json (for clang-tidy, cppcheck, IDEs) -------------------
 
 COMPDB := compile_commands.json
@@ -516,6 +525,10 @@ indent:
 	$(Q)black -q $(INDENT_PY)
 	$(Q)shfmt -i 4 -ci -w $(INDENT_SH)
 	$(Q)python3 scripts/indent_ld.py $(INDENT_LD)
+
+# Every config symbol has a reader, and every CONFIG_ name has a config entry.
+check-kconfig:
+	$(Q)python3 .ci/check-kconfig.py
 
 check-indent:
 	$(require-formatters)

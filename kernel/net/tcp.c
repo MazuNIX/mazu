@@ -38,7 +38,7 @@ static bool global_tcp_is_initialized;
  */
 static spinlock_t tcp_pool_lock = SPINLOCK_INITIALIZER;
 
-/* Observability counters (item 22). */
+/* Observability counters. */
 static sz global_tcp_stats_bytes_tx;
 static sz global_tcp_stats_bytes_rx;
 static sz global_tcp_stats_retransmits;
@@ -666,11 +666,10 @@ static inline const struct tcp_notify *tcp_notify_get(struct tcp_conn *conn)
  * module-internal pointer. The default instance wires to real platform
  * functions; kernel selftests can swap in a mock.
  */
-const struct net_ops net_ops_default = {
+static const struct net_ops net_ops_default = {
     .current_ms = time_current_ms,
     .rdtime = time_rdtime,
-    .timebase_freq = time_get_timebase_freq,
-    .ip_send = ipv4_send_packet,
+    .ip_send = ipv4_send_packet_from,
     .ip_route_addr = ipv4_route_interface_addr,
     .ip_route_mtu = ipv4_route_mtu,
 };
@@ -1611,8 +1610,8 @@ static struct result tcp_send_segment_noqueue_raw(struct ipv4_addr host_addr,
     assert(byte_buf_append(buf, byte_view_new((void *) &hdr, sizeof(hdr))) ==
            sizeof(hdr));
 
-    return ipv4_send_packet_from(host_addr, peer_addr, IPV4_PROTOCOL_TCP, sb,
-                                 tmp);
+    return tcp_net_ops->ip_send(host_addr, peer_addr, IPV4_PROTOCOL_TCP, sb,
+                                tmp);
 }
 
 static struct result tcp_send_segment_noqueue(struct tcp_conn *conn,

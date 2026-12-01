@@ -37,16 +37,16 @@
 #define SYS_SET_ROBUST_LIST 24
 #define SYS_GET_ROBUST_LIST 25
 
-/* PSE51 clock and nanosleep (item 15) */
+/* PSE51 clock and nanosleep */
 #define SYS_CLOCK_GETTIME 26
 #define SYS_CLOCK_GETRES 27
 #define SYS_NANOSLEEP 28
 
-/* PSE51 memory locking -- no-ops on bare metal (item 15e) */
+/* PSE51 memory locking -- no-ops on bare metal */
 #define SYS_MLOCKALL 29
 #define SYS_MUNLOCKALL 30
 
-/* PSE51 synchronization syscalls (item 15a) */
+/* PSE51 synchronization syscalls */
 #define SYS_MUTEX_INIT 31
 #define SYS_MUTEX_LOCK 32
 #define SYS_MUTEX_TRYLOCK 33
@@ -62,19 +62,19 @@
 #define SYS_SEM_POST 43
 #define SYS_SEM_TIMEDWAIT 44
 
-/* PSE51 scheduling syscalls (item 17) */
+/* PSE51 scheduling syscalls */
 #define SYS_SCHED_GET_PRIORITY_MIN 45
 #define SYS_SCHED_GET_PRIORITY_MAX 46
 #define SYS_SCHED_YIELD 47
 #define SYS_SCHED_SETPARAM 48
 #define SYS_SCHED_GETPARAM 49
 
-/* POSIX barriers (item 15i) */
+/* POSIX barriers */
 #define SYS_BARRIER_INIT 50
 #define SYS_BARRIER_WAIT 51
 #define SYS_BARRIER_DESTROY 52
 
-/* POSIX rwlocks (item 15j) */
+/* POSIX rwlocks */
 #define SYS_RWLOCK_INIT 53
 #define SYS_RWLOCK_RDLOCK 54
 #define SYS_RWLOCK_WRLOCK 55
@@ -85,26 +85,26 @@
 #define SYS_RWLOCK_TIMEDWRLOCK 60
 #define SYS_RWLOCK_DESTROY 61
 
-/* POSIX message queues (item 15b) */
+/* POSIX message queues */
 #define SYS_MQ_OPEN 62
 #define SYS_MQ_CLOSE 63
 #define SYS_MQ_SEND 64
 #define SYS_MQ_RECEIVE 65
 #define SYS_MQ_TIMEDRECEIVE 66
 
-/* PSE51 thread management (item 15d) */
+/* PSE51 thread management */
 #define SYS_THREAD_CREATE 67
 #define SYS_THREAD_JOIN 68
 #define SYS_THREAD_DETACH 69
 #define SYS_THREAD_EXIT 70
 #define SYS_THREAD_SELF 71
 
-/* Signals (item 16) */
+/* Signals */
 #define SYS_KILL 72
 #define SYS_SIGACTION 73
 #define SYS_SIGRETURN 74
 
-/* PSE51 interval timers (item 15f) */
+/* PSE51 interval timers */
 #define SYS_TIMER_CREATE 75
 #define SYS_TIMER_SETTIME 76
 #define SYS_TIMER_DELETE 77

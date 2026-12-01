@@ -6,6 +6,8 @@
  *   /proc/meminfo   free/used page counts from the kernel allocator
  *   /proc/uptime    system uptime in seconds and milliseconds
  *   /proc/cpuinfo   per-hart summary (hartid, online status)
+ *   /proc/sched     EDF admission and enforcement counters, only with
+ *                   CONFIG_SCHED_DEADLINE
  */
 
 #ifndef MAZU_PROCFS_H

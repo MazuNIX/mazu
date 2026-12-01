@@ -42,8 +42,8 @@
 #define DEBUG_ASSERT(cond) ((void) 0)
 #endif
 
-/* Magic-number validation macro for kernel structures (Q2). Checks in debug
- * builds, compiles to nothing otherwise.
+/* Magic-number validation macro for kernel structures. Checks in debug builds,
+ * compiles to nothing otherwise.
  */
 #define MAGIC_CHECK(obj, expected)                                         \
     do {                                                                   \

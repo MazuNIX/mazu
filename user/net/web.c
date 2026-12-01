@@ -24,7 +24,7 @@
 #include "../../lib/sha1.h"
 #endif
 
-/* Per-connection resource limits (Task 9y).
+/* Per-connection resource limits.
  *
  *   Limit                     Value   Rejection
  *   -------------------------+-------+----------------------------------
@@ -165,7 +165,7 @@ static enum http_content_type http_get_content_type_from_extension(
 
 /* URL normalization
  *
- * Maximum request path length (Task 30). Paths longer than this return 414.
+ * Maximum request path length. Paths longer than this return 414.
  */
 #define WEB_MAX_REQUEST_PATH 2048
 
@@ -619,7 +619,7 @@ static struct result http_build_header(enum http_status status,
     return result_ok();
 }
 
-/* Observability counters (item 22). */
+/* Observability counters. */
 static u64 global_web_stats_4xx;
 static u64 global_web_stats_5xx;
 
@@ -631,7 +631,7 @@ static struct result http_build_response(enum http_status status,
 {
     assert(response_buf);
 
-    /* Track 4xx and 5xx responses for the observability endpoint (item 22). */
+    /* Track 4xx and 5xx responses for the observability endpoint. */
     if (status >= 400 && status < 500)
         __atomic_add_fetch(&global_web_stats_4xx, 1, __ATOMIC_RELAXED);
     else if (status >= 500)
@@ -773,7 +773,7 @@ static struct str etag_format(u32 etag, char buf[10])
 
 /* Build a minimal HTTP 304 Not Modified response (no body) including the ETag
  * header so clients can update their cached copy's validator. Used by
- * http_serve_file() for conditional GET (Task 32).
+ * http_serve_file() for conditional GET.
  */
 static struct result http_build_304(u32 etag,
                                     bool keep_alive,
@@ -859,10 +859,10 @@ static struct str method_not_allowed_body =
                          "supported for static "
                          "files.</p>"));
 
-/* Serve a static file from the RAM filesystem (Task 32: ETag/304 support).
+/* Serve a static file from the RAM filesystem (ETag/304 support).
  * 'if_none_match' is the client's If-None-Match header value (may be empty).
  * 'norm_buf' is an arena-allocated scratch buffer of at least
- * WEB_MAX_REQUEST_PATH bytes used for URL normalization (Task 29).
+ * WEB_MAX_REQUEST_PATH bytes used for URL normalization.
  */
 static struct result http_serve_file(struct ram_fs_node *root,
                                      struct str path,
@@ -880,8 +880,8 @@ static struct result http_serve_file(struct ram_fs_node *root,
         path = STR("/index.html");
     }
 
-    /* Task 29: normalize path (percent-decode + dot-segment collapse + reject
-     * forbidden encodings). The normalized result replaces path.
+    /* Normalize path (percent-decode + dot-segment collapse + reject forbidden
+     * encodings). The normalized result replaces path.
      */
     sz norm_len = 0;
     if (!http_normalize_path(path, norm_buf, norm_cap, &norm_len)) {
@@ -947,9 +947,9 @@ static struct result http_serve_file(struct ram_fs_node *root,
         http_get_content_type_from_extension(extension);
     struct byte_view body = byte_view_from_buf(file_node->data);
 
-    /* Zero-copy optimization (P2.9f): build headers into response_buf but pass
-     * file body as a separate byte_view referencing ramfs data directly. The
-     * send state machine transmits headers first, then the file body without an
+    /* Zero-copy optimization: build headers into response_buf but pass file
+     * body as a separate byte_view referencing ramfs data directly. The send
+     * state machine transmits headers first, then the file body without an
      * intermediate memcpy.
      */
     struct result res = http_build_header(HTTP_STATUS_OK, content_type,
@@ -1316,8 +1316,8 @@ static bool http_request_keep_alive(struct str request_data,
                                   STR("close"));
 }
 
-/* /debug endpoint (Task 34) Guarded by CONFIG_DEBUG_ENDPOINT; never compiled in
- * release builds.
+/* /debug endpoint, guarded by CONFIG_DEBUG_ENDPOINT; never compiled in release
+ * builds.
  */
 
 #if CONFIG_DEBUG_ENDPOINT
@@ -1334,8 +1334,8 @@ static void debug_task_cb(struct sched_task_info info, void *ctx_ptr)
         (u64) (uptr) info.callback);
 }
 
-/* Serve a live kernel introspection page (Task 34). Reports: task list, TCP
- * pool stats, kvalloc free pages. No heap allocations beyond the arena.
+/* Serve a live kernel introspection page. Reports: task list, TCP pool stats,
+ * kvalloc free pages. No heap allocations beyond the arena.
  */
 static struct result http_serve_debug(bool keep_alive,
                                       struct byte_buf *response_buf,
@@ -1788,8 +1788,7 @@ static struct result http_handle_request(struct ram_fs_node *root,
     bool keep_alive = http_request_keep_alive(request_data, req.version);
     *keep_alive_out = keep_alive;
 
-    /* Task 30: reject oversized request paths immediately (414 URI Too Long).
-     */
+    /* Reject oversized request paths immediately (414 URI Too Long). */
     if (req.path.len > WEB_MAX_REQUEST_PATH) {
         pr_warn(STR("Request path too long (%ld > %d). Returning 414.\n"),
                 req.path.len, WEB_MAX_REQUEST_PATH);
@@ -1817,8 +1816,9 @@ static struct result http_handle_request(struct ram_fs_node *root,
 
     if (str_is_equal(path, STR("/api/shell/in")) &&
         (req.method == HTTP_METHOD_GET || req.method == HTTP_METHOD_POST)) {
-        /* Shell polling is bursty and competes with the fixed 8-slot web
-         * server. Do not keep these connections idle between requests.
+        /* Shell polling is bursty and competes for the web server's
+         * WEB_MAX_CONNS slots. Do not keep these connections idle between
+         * requests.
          */
         *keep_alive_out = false;
         struct str body = str_new(NULL, 0);
@@ -1889,11 +1889,11 @@ static struct result http_handle_request(struct ram_fs_node *root,
                                    byte_view_from_str(method_not_allowed_body),
                                    keep_alive, response_buf);
 
-    /* Task 32: extract If-None-Match for conditional GET (ETag). */
+    /* Extract If-None-Match for conditional GET (ETag). */
     struct str if_none_match = http_header_value(request_data, STR("If-None-"
                                                                    "Match"));
 
-    /* Allocate scratch buffer for URL normalization (Task 29). Size is
+    /* Allocate scratch buffer for URL normalization. Size is
      * WEB_MAX_REQUEST_PATH + 1 to allow writing '\0' for safety.
      */
     char *norm_buf = arena_alloc(&tmp, WEB_MAX_REQUEST_PATH + 1);
@@ -1910,13 +1910,13 @@ static bool http_is_complete_header(struct str request_data)
 
 /* Connection handling
  *
- * Explicit header-size cap (item 19): 8 KB is enough for any reasonable
- * request, including large cookie and query-string headers.
+ * Explicit header-size cap: 8 KB is enough for any reasonable request,
+ * including large cookie and query-string headers.
  */
 #define WEB_MAX_REQUEST_HEADER 8192
-/* Total timeout for receiving a complete request header (item 19). */
+/* Total timeout for receiving a complete request header. */
 #define WEB_REQUEST_TIMEOUT_MS 5000
-/* Per-route POST body cap for shell commands (item 19). */
+/* Per-route POST body cap for shell commands. */
 #define WEB_SHELL_POST_BODY_MAX 4096
 
 /* Extra arena space per connection beyond WEB_MAX_RESPONSE_SIZE. This covers
@@ -2000,7 +2000,7 @@ static struct result web_respond(struct tcp_conn *conn,
     return result_ok();
 }
 
-/* WebSocket upgrade path (item 17, CONFIG_WEBSOCKET) */
+/* WebSocket upgrade path (CONFIG_WEBSOCKET) */
 
 #if CONFIG_WEBSOCKET
 

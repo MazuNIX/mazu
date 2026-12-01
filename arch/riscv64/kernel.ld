@@ -14,7 +14,7 @@ PHDRS
 
 SECTIONS
 {
-    . = 0x80200000;
+    . = KERN_BASE_PADDR; /* CONFIG_KERN_BASE_PADDR, passed by the Makefile */
 
     /* Section boundaries for the W^X kernel mapping in paging.c. Each is
      * 4 KiB aligned so text, rodata, and data never share a page.
@@ -22,8 +22,8 @@ SECTIONS
     _text_start = .;
 
     .text : {
-        /* Trap entry must be first so stvec (direct mode) hits it near start. */
-        *(.text.entry)
+        /* _start must be first: it sits at KERN_BASE_PADDR, where OpenSBI jumps. */
+        KEEP(*(.head.text))
         *(.text*)
     } :text
 
@@ -75,12 +75,19 @@ SECTIONS
 
     . = ALIGN(8);
 
-    /* Embedded rootfs archive. */
+    /* Embedded rootfs archive. Only the symbols below refer to it, so KEEP it
+     * from --gc-sections. */
     .rootfs_archive : {
         _rootfs_archive_start = .;
-        *(.rootfs_archive*);
+        KEEP(*(.rootfs_archive*));
         _rootfs_archive_end = .;
     } :data
+
+    /* Nothing above is loaded past this point, so the image must end below
+     * the dynamic region that the page allocator hands out.
+     */
+    ASSERT(_start == KERN_BASE_PADDR, "_start is not at the kernel load address")
+    ASSERT(. <= KERN_DYN_PADDR, "kernel image overlaps the dynamic memory region")
 
     /* Linker symbols consumed by print.c for output column alignment.
      * These are conservative upper bounds; the x86 build computes exact values

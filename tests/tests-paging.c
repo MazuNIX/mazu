@@ -558,12 +558,11 @@ static i32 selftest_kernel_image_wx(void)
 }
 DEFINE_SELFTEST(kernel_image_wx, selftest_kernel_image_wx);
 
-/* Every process's address range must lie outside every kernel mapping (TODO
- * X11): a user stack or guard page placed over an identity-mapped device window
- * would replace the kernel's view of those registers. Allocates every free
- * process slot and walks its real [va_code_base, va_stack_top) in the live page
- * table, at 2 MiB steps plus each stack and guard page, for any kernel (non-U)
- * leaf.
+/* Every process's address range must lie outside every kernel mapping: a user
+ * stack or guard page placed over an identity-mapped device window would
+ * replace the kernel's view of those registers. Allocates every free process
+ * slot and walks its real [va_code_base, va_stack_top) in the live page table,
+ * at 2 MiB steps plus each stack and guard page, for any kernel (non-U) leaf.
  */
 static bool user_va_has_kernel_leaf(u64 va)
 {

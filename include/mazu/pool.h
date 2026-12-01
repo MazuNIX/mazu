@@ -92,10 +92,10 @@ static inline void pool_free(struct pool *pool, void *block)
 }
 
 /* Type-safe pool allocation macros. POOL_TYPED_ALLOC casts the void* return to
- * the correct type. POOL_TYPED_FREE validates the magic number (Q2) before
- * returning the block to the pool. The magic constant is passed explicitly
- * because type names (struct tcp_conn) do not map cleanly to constant names
- * (TCP_MAGIC) via token pasting.
+ * the correct type. POOL_TYPED_FREE validates the magic number before returning
+ * the block to the pool. The magic constant is passed explicitly because type
+ * names (struct tcp_conn) do not map cleanly to constant names (TCP_MAGIC) via
+ * token pasting.
  */
 #define POOL_TYPED_ALLOC(type, pool) ((type *) pool_alloc(pool))
 
