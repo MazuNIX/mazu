@@ -274,7 +274,7 @@ void sched_dl_enqueue(struct sched_task *task, u32 cpu)
         bool preempt = cur->td_policy != SCHED_POLICY_DEADLINE ||
                        task->dl.dl_abs_deadline < cur->dl.dl_abs_deadline;
         if (preempt)
-            __atomic_store_n(&pc->need_resched, 1, __ATOMIC_RELEASE);
+            sched_flag_resched(cpu);
     }
 
     /* Telemetry. */

@@ -462,11 +462,19 @@ void sched_enter_secondary(void);
  */
 void sched_enqueue_ready(struct sched_task *task);
 
-/* Change a task's effective (possibly boosted) priority. A READY task moves to
- * the matching run-queue list, and the hart running something lower is told to
- * reschedule. Every td_prio write after creation goes through here.
+/* Change a task's effective (possibly boosted) priority. A queued task moves to
+ * the matching run-queue list: on this hart it preempts if it now outranks the
+ * running task, and a raise on another hart tells that hart to reschedule. For
+ * a task that is running or about to run, its hart is told too. Every td_prio
+ * write after creation goes through here.
  */
 void sched_set_effective_prio(struct sched_task *task, u8 prio);
+
+/* Have hart cpu preempt its current task, because a task that outranks it
+ * became ready. On this hart, a syscall is left to switch as it returns. For
+ * another hart this only sets the flag, and the caller sends the IPI.
+ */
+void sched_flag_resched(u32 cpu);
 
 /* Return the currently running task (wrapper around get_pcpu()->curthread). */
 struct sched_task *sched_current_task(void);
